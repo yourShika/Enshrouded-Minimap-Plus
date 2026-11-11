@@ -59,6 +59,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;MINIMAPMOD_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
     </ClCompile>
@@ -77,6 +78,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;MINIMAPMOD_EXPORTS;_WINDOWS;_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
     </ClCompile>
@@ -91,13 +93,33 @@
   <ItemGroup>
     <ClInclude Include="src\pch.h" />
     <ClInclude Include="src\live_markers.h" />
+    <ClInclude Include="src\rework\exe_image.h" />
+    <ClInclude Include="src\rework\map_coords.h" />
+    <ClInclude Include="src\rework\live_fog.h" />
+    <ClInclude Include="src\rework\live_map_markers.h" />
+    <ClInclude Include="src\rework\live_waypoint.h" />
+    <ClInclude Include="src\rework\live_altars.h" />
+    <ClInclude Include="src\rework\map_layers.h" />
+    <ClInclude Include="src\rework\gpu_minimap.h" />
+    <ClInclude Include="src\rework\vk_min.h" />
+    <ClInclude Include="src\rework\minimap_shaders_spv.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\dllmain.cpp" />
+    <ClCompile Include="src\rework\live_fog.cpp" />
+    <ClCompile Include="src\rework\live_map_markers.cpp" />
+    <ClCompile Include="src\rework\live_waypoint.cpp" />
+    <ClCompile Include="src\rework\live_altars.cpp" />
+    <ClCompile Include="src\rework\map_layers.cpp" />
+    <ClCompile Include="src\rework\gpu_minimap.cpp" />
     <ClCompile Include="src\pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="shaders\pergament_map.hlsl" />
+    <None Include="shaders\pergament_sprite.hlsl" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />

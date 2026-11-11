@@ -22,7 +22,7 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
     <OutDir>$(MSBuildProjectDirectory)\..\build\tests\</OutDir>
-    <IntDir>$(MSBuildProjectDirectory)\..\build\obj\tests\</IntDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\build\obj\renderer_test\</IntDir>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
@@ -41,6 +41,12 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="renderer_test.cpp" />
+    <ClCompile Include="..\src\rework\live_fog.cpp" />
+    <ClCompile Include="..\src\rework\live_map_markers.cpp" />
+    <ClCompile Include="..\src\rework\live_waypoint.cpp" />
+    <ClCompile Include="..\src\rework\live_altars.cpp" />
+    <ClCompile Include="..\src\rework\map_layers.cpp" />
+    <ClCompile Include="..\src\rework\gpu_minimap.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

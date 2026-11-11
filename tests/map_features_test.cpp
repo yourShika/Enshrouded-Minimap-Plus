@@ -9,24 +9,35 @@ namespace
         if (!ok) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
         std::cout << "PASS: " << message << '\n';
     }
-    template<class T> void Put(void* data, std::size_t offset, T value)
-    { std::memcpy(static_cast<std::uint8_t*>(data) + offset, &value, sizeof(value)); }
     std::int64_t Fixed(int value) { return static_cast<std::int64_t>(value) * 4294967296LL; }
-    std::vector<std::uint8_t> state(DEATH_MAP_ARRAY_OFFSET + 32);
-    std::array<std::uint8_t, WORLD_MAP_MARKER_STRIDE * 5> world{};
-    std::array<std::uint8_t, WORLD_MAP_MARKER_STRIDE> custom{};
-    void Entry(void* data, std::size_t index, int x, int z, std::uint32_t key)
+
+    // Stand-in for MinimapMarkers::CopySnapshot (the capture itself is covered by
+    // tests/rework_markers_test.cpp); exercises the classic and Pergament adapters.
+    MinimapMarkers::Snapshot fakeSnapshot;
+    bool __cdecl FakeSnapshotSource(MinimapMarkers::Snapshot& out, DWORD now)
     {
-        const auto offset = index * WORLD_MAP_MARKER_STRIDE;
-        Put(data, offset + 0x10, Fixed(x)); Put(data, offset + 0x18, Fixed(200));
-        Put(data, offset + 0x20, Fixed(z)); Put(data, offset + 0x30, key);
+        if (!fakeSnapshot.valid || now - fakeSnapshot.captureTick > MinimapMarkers::kSnapshotMaxAgeMs)
+            return false;
+        out = fakeSnapshot;
+        return true;
     }
-    void __fastcall InitMap(void* ctx, void* record, std::uint32_t size)
+    MinimapMarkers::MapMarker Marker(MinimapMarkers::Category category, int x, int z, std::uint32_t key, std::uint8_t visibility = 2)
     {
-        if (size != 16) std::exit(2);
-        static_cast<uintptr_t*>(ctx)[1] = 999;
-        static_cast<uintptr_t*>(record)[1] = reinterpret_cast<uintptr_t>(state.data());
+        MinimapMarkers::MapMarker marker{};
+        marker.category = category; marker.x = static_cast<float>(x); marker.y = 200.0f;
+        marker.z = static_cast<float>(z); marker.key = key; marker.visibility = visibility;
+        return marker;
     }
+    void Publish(std::vector<MinimapMarkers::MapMarker> markers, DWORD tick, bool valid = true)
+    {
+        fakeSnapshot.markers = std::move(markers);
+        fakeSnapshot.captureTick = tick;
+        fakeSnapshot.valid = valid;
+        ++fakeSnapshot.sequence;
+    }
+    constexpr std::uint32_t TOMBSTONE = 0x1AD8F96E;
+    using Category = MinimapMarkers::Category;
+
     struct Pixel { float r = 0, g = 0, b = 0; } pixels[320][512];
     int clears = 0;
     void Raster(void*, std::uint32_t, const VkClearAttachment* a, std::uint32_t count, const VkClearRect* rects)
@@ -58,24 +69,16 @@ namespace
     }
     void CheckDeaths(VulkanMinimapRenderer& renderer)
     {
-        std::array<std::uint8_t, WORLD_MAP_MARKER_STRIDE * 3> deaths{};
-        const uintptr_t ui = reinterpret_cast<uintptr_t>(state.data());
         const DWORD now = GetTickCount();
-        Entry(deaths.data(), 0, 1020, 1000, 0x1AD8F96E);
-        Entry(deaths.data(), 1, 1000, 1040, 0x1AD8F96E);
-        Entry(deaths.data(), 2, -10000, 1000, 0x1AD8F96E);
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET, reinterpret_cast<uintptr_t>(deaths.data()));
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET + 8, std::uint64_t{3});
+        g_debugRevealMap = true; // the fog gate is checked in CheckPergamentMarkers
+        const auto main = Marker(Category::Main, 1200, 1000, 0x5104E8D1);
+        Publish({ main, Marker(Category::Death, 1020, 1000, TOMBSTONE), Marker(Category::Death, 1000, 1040, TOMBSTONE) }, now);
         g_deathMarkerLayoutSupported = g_worldMapLayoutSupported = true;
-        CaptureWorldMapMarkers(ui, now);
-        Check(CopyDeathMarkers(now).size() == 2, "multiple tombstones are captured; invalid coordinates are omitted");
-        Check(CopyWorldMapMarkers(now).size() == 1, "death capture preserves existing POIs");
+        Check(CopyDeathMarkers(now).size() == 2, "multiple tombstones reach the death layer");
+        Check(CopyWorldMapMarkers(now).size() == 1, "tombstones stay out of the POI list");
         Check(CopyDeathMarkers(now + 2001).empty(), "interrupted tombstone feed expires");
-        CaptureWorldMapMarkers(ui, 0xFFFFFFF0u);
-        Check(CopyDeathMarkers(0x10).size() == 2, "tombstone freshness survives tick wrap");
-        Entry(deaths.data(), 0, 1050, 1000, 0x1AD8F96E);
-        CaptureWorldMapMarkers(ui, now);
-        Check(CopyDeathMarkers(now)[0].x == Fixed(1050), "tombstone positions update from each completed snapshot");
+        Publish({ main, Marker(Category::Death, 1050, 1000, TOMBSTONE), Marker(Category::Death, 1000, 1040, TOMBSTONE) }, now);
+        Check(CopyDeathMarkers(now)[0].x == Fixed(1050), "tombstone positions update from each snapshot");
         g_showDeathMarkers = false;
         Check(CopyDeathMarkers(now).empty(), "death visibility toggle hides existing tombstones");
         g_showDeathMarkers = true;
@@ -83,8 +86,7 @@ namespace
 
         // Exercise the real draw path: ordinary POI limits and visibility cannot
         // suppress deaths; even coincident tombstones remain separate records.
-        Entry(deaths.data(), 1, 1050, 1000, 0x1AD8F96E);
-        CaptureWorldMapMarkers(ui, GetTickCount());
+        Publish({ main, Marker(Category::Death, 1050, 1000, TOMBSTONE), Marker(Category::Death, 1050, 1000, TOMBSTONE) }, GetTickCount());
         g_showWorldMarkers = false; g_minimapMaxDrawnPoints = 8;
         std::memset(pixels, 0, sizeof(pixels)); clears = 0;
         DrawLiveMarkers(renderer, nullptr, {}, 1000, 1000, 1, 0, 160, 160, 130);
@@ -95,9 +97,7 @@ namespace
         Check(clears == 0, "disabled death layer issues no draw commands");
         g_showDeathMarkers = true; g_showWorldMarkers = true;
         g_minimapMaxDrawnPoints = MINIMAP_DEFAULT_MAX_DRAWN_POINTS;
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET + 8, std::uint64_t{1});
-        Entry(deaths.data(), 0, 9000, 1000, 0x1AD8F96E);
-        CaptureWorldMapMarkers(ui, GetTickCount());
+        Publish({ Marker(Category::Death, 9000, 1000, TOMBSTONE) }, GetTickCount());
         for (float heading : {0.0f, 1.5707963f, 3.1415926f, 4.7123889f})
         {
             for (float zoom : {0.5f, 12.0f})
@@ -110,79 +110,121 @@ namespace
                 Check(clears == 2 && !outside, "distant skull remains inside the rim through rotation and zoom");
             }
         }
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET + 8, std::uint64_t{0});
-        CaptureWorldMapMarkers(ui, now);
-        Check(CopyDeathMarkers(now).empty(), "recovering the final tombstone removes its marker");
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET + 8, std::uint64_t{1});
-        CaptureWorldMapMarkers(ui, now);
-        Check(CopyDeathMarkers(now).size() == 1, "a later death creates a fresh marker");
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET + 8, std::uint64_t{DEATH_MAP_MAX_ENTRIES + 1});
-        CaptureWorldMapMarkers(ui, now);
-        Check(CopyDeathMarkers(now).empty() && CopyWorldMapMarkers(now).size() == 1,
-            "oversized death array clears only deaths and preserves POIs");
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET + 8, std::uint64_t{1});
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET, uintptr_t{1});
-        CaptureWorldMapMarkers(ui, now);
-        Check(CopyDeathMarkers(now).empty() && CopyWorldMapMarkers(now).size() == 1,
-            "unreadable death array clears only deaths and preserves POIs");
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET, reinterpret_cast<uintptr_t>(deaths.data()));
-        CaptureWorldMapMarkers(ui, now);
-        ClearLiveMarkers();
-        Check(CopyDeathMarkers(now).empty(), "world exit clears tombstones");
+        Publish({ main }, now);
+        Check(CopyDeathMarkers(now).empty() && CopyWorldMapMarkers(now).size() == 1, "recovering the final tombstone removes its marker");
+        Publish({ main, Marker(Category::Death, 1000, 1040, TOMBSTONE) }, now);
         g_deathMarkerLayoutSupported = false;
-        CaptureWorldMapMarkers(ui, now);
         Check(CopyDeathMarkers(now).empty() && CopyWorldMapMarkers(now).size() == 1,
-            "unsupported death layout leaves existing POI capture working");
-        Put(state.data(), DEATH_MAP_ARRAY_OFFSET + 8, std::uint64_t{0});
-        ClearLiveMarkers();
+            "unsupported death layout leaves the POI feed working");
+        g_debugRevealMap = false;
         g_deathMarkerLayoutSupported = true;
+        Publish({}, now, false);
     }
 
-    void CheckClientLayout(const char* path)
+    void CheckPergamentMarkers()
     {
-        std::ifstream input(path, std::ios::binary | std::ios::ate);
-        Check(input.good(), "open optional client executable read-only");
-        std::vector<char> file(static_cast<std::size_t>(input.tellg())); input.seekg(0);
-        Check(input.read(file.data(), file.size()).good() && file.size() > sizeof(IMAGE_DOS_HEADER), "read client executable");
-        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(file.data());
-        Check(dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 &&
-            static_cast<std::size_t>(dos->e_lfanew) + sizeof(IMAGE_NT_HEADERS64) < file.size(), "client PE header bounds");
-        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(file.data() + dos->e_lfanew);
-        Check(nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC &&
-            nt->OptionalHeader.SizeOfImage < 512 * 1024 * 1024, "client image is bounded x64 PE");
-        std::vector<std::uint8_t> image(nt->OptionalHeader.SizeOfImage);
-        const auto* sections = IMAGE_FIRST_SECTION(nt);
-        for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i)
-        {
-            const auto& s = sections[i];
-            Check(static_cast<std::uint64_t>(s.PointerToRawData) + s.SizeOfRawData <= file.size() &&
-                static_cast<std::uint64_t>(s.VirtualAddress) + s.SizeOfRawData <= image.size(), "client section bounds");
-            std::memcpy(image.data() + s.VirtualAddress, file.data() + s.PointerToRawData, s.SizeOfRawData);
-        }
-        const auto savedBase = g_exeBase; const auto savedSize = g_exeImageSize; const auto savedInit = g_iterInit;
-        g_exeBase = reinterpret_cast<uintptr_t>(image.data()); g_exeImageSize = image.size();
-        for (const auto rva : { 0x1D45390, 0x1D47820, 0x1D4C100 })
-            for (int word : { 0, 2 })
-            {
-                uintptr_t value = 0; std::memcpy(&value, image.data() + rva + word * 8, 8);
-                value = value - nt->OptionalHeader.ImageBase + g_exeBase;
-                Put(image.data(), rva + word * 8, value);
-            }
-        g_iterInit = reinterpret_cast<IterInitFn>(g_exeBase + 0x8DA7C0);
-        Check(HasVerifiedWorldMapLayout(), "production layout gate matches installed Steam executable");
-        Check(HasVerifiedDeathMarkerLayout(), "death layout gate matches the installed Steam executable");
-        for (auto rva : {0x29DE49, 0x2A9D8F, 0x2A9DB0, 0x29C3F3})
-        {
-            image[rva] ^= 1;
-            Check(!HasVerifiedDeathMarkerLayout() && HasVerifiedWorldMapLayout(),
-                "changed tombstone layout disables deaths without disabling POIs");
-            image[rva] ^= 1;
-        }
-        image[0x2A0D34] ^= 1;
-        Check(!HasVerifiedWorldMapLayout(), "changed marker stride disables the reader");
-        image[0x2A0D34] ^= 1; image[0x29DE3B] ^= 1;
-        Check(!HasVerifiedWorldMapLayout(), "changed UI array layout disables the reader");
-        g_exeBase = savedBase; g_exeImageSize = savedSize; g_iterInit = savedInit;
+        const DWORD now = GetTickCount();
+        Publish({ Marker(Category::Main, 1000, 1000, 0x5104E8D1), Marker(Category::Custom, 1100, 1000, 0x5104E8D1),
+            Marker(Category::Death, 1200, 1000, TOMBSTONE), Marker(Category::Extra, 1300, 1000, 0x4ECE72CC, 1),
+            Marker(Category::Main, 1400, 1000, WORLD_MAP_PING) }, now);
+        g_worldMapLayoutSupported = g_deathMarkerLayoutSupported = true;
+        g_liveMarkerLayoutSupported = false;
+        std::vector<MinimapGpu::MarkerInput> markers;
+        AppendPergamentWorldMapMarkers(markers, now);
+        const auto kindAt = [&](std::size_t i) { return markers[i].kind; };
+        Check(markers.size() == 5 && kindAt(0) == MinimapGpu::MarkerKind::MapMarker && kindAt(1) == MinimapGpu::MarkerKind::CustomPin &&
+            kindAt(2) == MinimapGpu::MarkerKind::Death && kindAt(3) == MinimapGpu::MarkerKind::HintArea &&
+            kindAt(4) == MinimapGpu::MarkerKind::Ping, "Pergament maps every world-map category to its sprite kind");
+        Check(markers[3].visibility == 1 && markers[0].x == 1000.0f && markers[4].key == 0, "visibility, position and ping key are carried over");
+        Check(markers[1].markerFlags == (MinimapGpu::MarkerNoCap | MinimapGpu::MarkerRimClamp) && markers[0].markerFlags == 0 &&
+            markers[2].markerFlags == 0 && markers[3].markerFlags == 0 && markers[4].markerFlags == 0,
+            "custom pins are uncapped rim-tick candidates; other kinds keep no flags");
+        g_pinRimTicks = 0; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.size() == 5 && markers[1].markerFlags == MinimapGpu::MarkerNoCap, "pin_rim_ticks=0 keeps custom pins uncapped without rim ticks");
+        g_pinRimTicks = 3; g_pinRimClamp = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.size() == 5 && markers[1].markerFlags == MinimapGpu::MarkerNoCap, "pin_rim_clamp=false disables custom-pin rim ticks");
+        g_pinRimClamp = true;
+        g_liveMarkerLayoutSupported = true; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.size() == 4, "dedicated ping capture replaces the world-map ping entry");
+        g_liveMarkerLayoutSupported = false;
+        g_showWorldMarkers = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.size() == 1 && markers[0].kind == MinimapGpu::MarkerKind::Death, "hidden world markers keep the death layer");
+        g_showWorldMarkers = true; g_showDeathMarkers = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.size() == 4, "hidden death markers keep the world layer");
+        g_showDeathMarkers = true; markers.clear(); AppendPergamentWorldMapMarkers(markers, now + 2001);
+        Check(markers.empty(), "stale world-map snapshot draws no POIs (no static fallback)");
+        g_worldMapSnapshotSource = &CopyWorldMapSnapshotFromModule; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.empty() && CopyWorldMapMarkers(now).empty(), "module without a decoded layout yields no POIs");
+        g_worldMapSnapshotSource = &FakeSnapshotSource;
+
+        // Fog gate: while the fog feed is down everything counts as unexplored, so discovered
+        // map markers (Visible, Completed) stay hidden; hints and the Extra hint-area list point
+        // into unexplored land and stay, as do custom pins, tombstones and pings.
+        // debug_reveal_map lifts the gate (used by the checks above).
+        Publish({ Marker(Category::Main, 1000, 1000, 0x5104E8D1), Marker(Category::Custom, 1100, 1000, 0x5104E8D1),
+            Marker(Category::Death, 1200, 1000, TOMBSTONE), Marker(Category::Extra, 1300, 1000, 0x4ECE72CC, 1),
+            Marker(Category::Main, 1400, 1000, WORLD_MAP_PING), Marker(Category::Main, 1500, 1000, 0x5104E8D1, 1),
+            Marker(Category::Main, 1600, 1000, 0x5104E8D1, 3) }, now);
+        g_debugRevealMap = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(!MinimapFog::IsLive() && markers.size() == 5 && kindAt(0) == MinimapGpu::MarkerKind::CustomPin &&
+            kindAt(1) == MinimapGpu::MarkerKind::Death && kindAt(2) == MinimapGpu::MarkerKind::HintArea &&
+            kindAt(3) == MinimapGpu::MarkerKind::Ping && kindAt(4) == MinimapGpu::MarkerKind::MapMarker && markers[4].visibility == 1,
+            "Pergament hides discovered map markers under fog, keeps hints, hint areas, pins, tombstones and pings");
+        Check(CopyWorldMapMarkers(now).size() == 4, "classic feed hides discovered map markers under fog and keeps hints");
+        g_showHintMarkers = false;
+        Check(CopyWorldMapMarkers(now).size() == 2, "show_hint_markers=false still drops hints that pass the fog gate");
+        g_showHintMarkers = true;
+        g_debugRevealMap = true; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.size() == 7 && CopyWorldMapMarkers(now).size() == 6, "debug_reveal_map lifts the fog gate");
+        Publish({}, now, false);
+
+        Check(ComputePergamentRadius(1920, 1080) == 125, "1080p disc radius is the 125 px design size");
+        g_minimapSizePercent = 160;
+        Check(ComputePergamentRadius(1920, 1080) == 200, "minimap_size scales the disc");
+        g_minimapSizePercent = 100;
+        Check(ComputePergamentRadius(3840, 2160) == 240 && ComputePergamentRadius(800, 600) == 80, "disc radius is clamped to 80..240 px");
+        Check(!MinimapFog::IsLive() && !IsWorldPointRevealedByFogOfWar(3746, 1430), "classic fog test is unexplored while the fog feed is down");
+    }
+
+    // docs/pins-altars.md 3: config rounding, hook timing and the fail-closed feeds.
+    void CheckPinsAltarsIntegration()
+    {
+        Check(ParseAltarZoneFallback("0") == 0 && ParseAltarZoneFallback("40") == 40 && ParseAltarZoneFallback("100") == 120 &&
+            ParseAltarZoneFallback("19") == 0 && ParseAltarZoneFallback("20") == 40 && ParseAltarZoneFallback("999") == 160 &&
+            ParseAltarZoneFallback("-40") == 0 && ParseAltarZoneFallback("abc") == 0, "altar_zone_fallback rounds to 0/40/80/120/160");
+
+        ResetHookTimingSlots();
+        g_hookTimingEnabled = false;
+        { ScopedTiming timing(kTimingMarks); }
+        Check(g_timingSlots[kTimingMarks].calls.load() == 0, "hook timing measures nothing while debug_logging is off");
+        g_hookTimingEnabled = true;
+        { ScopedTiming timing(kTimingMarks); Sleep(2); }
+        { ScopedTiming timing(kTimingMarks); }
+        Check(g_timingSlots[kTimingMarks].calls.load() == 2 && g_timingSlots[kTimingMarks].total.load() >= g_timingSlots[kTimingMarks].max.load() &&
+            g_timingSlots[kTimingMarks].max.load() > 0, "hook timing counts calls, total and max per slot");
+        g_hookTimingWindowStart = 0;
+        LogHookTimingIfDue(5000);
+        Check(g_timingSlots[kTimingMarks].calls.load() == 0 && g_hookTimingWindowStart == 5000, "a new timing window starts with empty slots");
+        { ScopedTiming timing(kTimingCamera); }
+        LogHookTimingIfDue(5000 + HOOK_TIMING_WINDOW_MS);
+        Check(g_timingSlots[kTimingCamera].calls.load() == 0 && g_hookTimingWindowStart == 5000 + HOOK_TIMING_WINDOW_MS,
+            "the 15 s timing line resets the slots");
+        g_hookTimingEnabled = false;
+        LogHookTimingIfDue(90000);
+        Check(g_hookTimingWindowStart == 0, "turning debug_logging off closes the timing window");
+
+        // Without a decoded layout (no game here) both feeds stay off and publish nothing.
+        MinimapWaypoint::SetEnabled(true);
+        MinimapAltars::SetEnabled(true);
+        MinimapWaypoint::Tick(GetTickCount(), 0.0f, 0.0f, false);
+        MinimapAltars::Tick(GetTickCount());
+        MinimapWaypoint::Waypoint waypoint{};
+        MinimapAltars::Snapshot altars;
+        Check(!MinimapWaypoint::CopyWaypoint(waypoint, GetTickCount()) && !MinimapAltars::CopySnapshot(altars, GetTickCount()) &&
+            altars.zones.empty() && !MinimapWaypoint::GetStatus().initialized && !MinimapAltars::GetStatus().initialized,
+            "uninitialised waypoint and altar feeds draw nothing");
+        ClearLiveMarkers();
+        Check(!MinimapWaypoint::CopyWaypoint(waypoint, GetTickCount()), "ClearLiveMarkers resets the waypoint feed");
     }
 }
 
@@ -195,58 +237,46 @@ int main(int argc, char** argv)
     const auto iconKey = nativeIcon->key;
     Check(std::count(nativeIcon->glyph.begin(), nativeIcon->glyph.end(), 1) > 0 &&
         std::count(nativeIcon->glyph.begin(), nativeIcon->glyph.end(), 1) < 200, "native glyph excludes its dark tile background");
-    Entry(world.data(), 0, 1000, 1000, WORLD_MAP_FLAME_ALTAR);
-    Entry(world.data(), 1, 1100, 1000, 0);
-    Entry(world.data(), 2, 1200, 1000, iconKey);
-    Entry(world.data(), 3, 1300, 1000, WORLD_MAP_PING);
-    Entry(world.data(), 4, 1400, 1000, 0xDEADBEEF);
-    Entry(custom.data(), 0, 1500, 1000, iconKey);
-    Put(state.data(), WORLD_MAP_ARRAY_OFFSET, reinterpret_cast<uintptr_t>(world.data()));
-    Put(state.data(), WORLD_MAP_ARRAY_OFFSET + 8, std::uint64_t{5});
-    Put(state.data(), CUSTOM_MAP_ARRAY_OFFSET, reinterpret_cast<uintptr_t>(custom.data()));
-    Put(state.data(), CUSTOM_MAP_ARRAY_OFFSET + 8, std::uint64_t{1});
+
+    g_worldMapSnapshotSource = &FakeSnapshotSource;
+    g_debugRevealMap = true; // adapter checks; the fog gate has its own checks
     const DWORD now = GetTickCount();
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), now);
-    Check(CopyWorldMapMarkers(now).size() == 6, "both completed map lists are captured");
-    g_worldMapLayoutSupported = g_liveMarkerLayoutSupported = true;
+    const std::vector<MinimapMarkers::MapMarker> lists = {
+        Marker(Category::Main, 1000, 1000, WORLD_MAP_FLAME_ALTAR), Marker(Category::Main, 1100, 1000, 0),
+        Marker(Category::Main, 1200, 1000, iconKey), Marker(Category::Main, 1300, 1000, WORLD_MAP_PING),
+        Marker(Category::Main, 1400, 1000, 0xDEADBEEF), Marker(Category::Custom, 1500, 1000, iconKey) };
+    Publish(lists, now);
+    g_worldMapLayoutSupported = true;
+    Check(CopyWorldMapMarkers(now).size() == 6, "main and custom world-map lists are captured");
+    Check(CopyWorldMapMarkers(now)[0].custom, "custom pins come first");
+    g_liveMarkerLayoutSupported = true;
     std::vector<MinimapWorldPoint> points;
     BuildWorldPoints(points, {}, {}, {});
     Check(points.size() == 5, "world-map mirror excludes the dedicated live ping duplicate");
     const auto countKind = [&](std::uint32_t kind) { return std::count_if(points.begin(), points.end(), [kind](const auto& p) { return p.kind == kind; }); };
     Check(countKind(11) == 1 && countKind(12) == 1 && countKind(31) == 1 && countKind(iconKey) == 1 && countKind(55) == 1,
         "custom pin, NPC fallback, altar, native icon and unknown fallback remain distinct");
-    Entry(custom.data(), 0, 1200, 1000, iconKey);
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), now);
+    auto coincident = lists; coincident[5].x = 1200.0f;
+    Publish(coincident, now);
     points.clear(); BuildWorldPoints(points, {}, {}, {});
     Check(points.size() == 4 && countKind(11) == 1 && countKind(iconKey) == 0, "custom pin takes priority over coincident POI");
     Check(CopyWorldMapMarkers(now + 2001).empty(), "interrupted world-map feed expires");
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), 0xFFFFFFF0u);
-    Check(CopyWorldMapMarkers(0x10).size() == 6, "world-map freshness survives tick wrap");
-    Put(state.data(), WORLD_MAP_ARRAY_OFFSET + 8, std::uint64_t{0});
-    Put(state.data(), CUSTOM_MAP_ARRAY_OFFSET + 8, std::uint64_t{0});
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), now);
-    Check(g_worldMapValid && CopyWorldMapMarkers(now).empty(), "empty frame removes all earlier map markers");
-    Put(state.data(), WORLD_MAP_ARRAY_OFFSET + 8, std::uint64_t{WORLD_MAP_MAX_ENTRIES + 1});
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), now);
-    Check(!g_worldMapValid && CopyWorldMapMarkers(now).empty(), "oversized array is rejected before allocation or traversal");
-    Put(state.data(), WORLD_MAP_ARRAY_OFFSET + 8, std::uint64_t{1});
-    Put(state.data(), WORLD_MAP_ARRAY_OFFSET, uintptr_t{1});
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), now);
-    Check(!g_worldMapValid, "unreadable marker pointer clears the feed");
-    Put(state.data(), WORLD_MAP_ARRAY_OFFSET, reinterpret_cast<uintptr_t>(world.data()));
-    Entry(world.data(), 0, -10000, 1000, iconKey);
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), now);
-    Check(g_worldMapValid && CopyWorldMapMarkers(now).empty(), "out-of-world coordinates are omitted");
-    Entry(world.data(), 0, 1000, 1000, iconKey);
-    uintptr_t context[] = { 0x1234, 7 };
-    g_iterInit = InitMap; g_lastWorldMapCaptureTick = GetTickCount() - 100;
-    CaptureWorldMapHook(context, nullptr, nullptr, nullptr);
-    Check(context[1] == 7 && CopyWorldMapMarkers(GetTickCount()).size() == 1, "named entry hook uses a private iterator context");
+    Publish({}, now);
+    Check(CopyWorldMapMarkers(now).empty(), "empty snapshot removes all earlier map markers");
+    Publish(lists, now, false);
+    Check(CopyWorldMapMarkers(now).empty(), "invalid snapshot draws no POIs");
+    Publish({ Marker(Category::Main, 1000, 1000, iconKey, 1), Marker(Category::Extra, 1100, 1000, iconKey, 2) }, now);
+    Check(CopyWorldMapMarkers(now).size() == 2, "hint markers and the extra list reach the classic feed");
+    g_showHintMarkers = false;
+    Check(CopyWorldMapMarkers(now).size() == 1, "show_hint_markers=false drops hint markers");
+    g_showHintMarkers = true;
     g_worldMapLayoutSupported = false;
-    ClearLiveMarkers(); CaptureWorldMapHook(context, nullptr, nullptr, nullptr);
-    Check(CopyWorldMapMarkers(GetTickCount()).empty(), "unsupported layout does not invoke the reader");
-    CaptureWorldMapMarkers(reinterpret_cast<uintptr_t>(state.data()), now); ClearLiveMarkers();
-    Check(CopyWorldMapMarkers(now).empty(), "world exit clears world-map snapshots");
+    Check(CopyWorldMapMarkers(now).empty(), "unsupported layout does not read the snapshot");
+    g_worldMapLayoutSupported = true;
+    g_liveMarkerLayoutSupported = false;
+    CheckPergamentMarkers();
+    CheckPinsAltarsIntegration();
+    Publish({}, now, false);
 
     ModContext config{};
     config.config.GetString = [](const char*, const char* key, std::string fallback) {
@@ -277,6 +307,31 @@ int main(int argc, char** argv)
 
     Check(g_showDeathMarkers, "death markers default to enabled without configuration");
 
+    config.config.GetString = [](const char*, const char* key, std::string fallback) {
+        if (std::strcmp(key, "map_style") == 0) return std::string("Classic");
+        if (std::strcmp(key, "flame_level") == 0) return std::string("5");
+        if (std::strcmp(key, "minimap_size") == 0) return std::string("999");
+        if (std::strcmp(key, "allow_static_poi_fallback") == 0) return std::string("true");
+        if (std::strcmp(key, "show_hint_markers") == 0) return std::string("false");
+        if (std::strcmp(key, "animate_fog") == 0) return std::string("off");
+        if (std::strcmp(key, "debug_reveal_map") == 0) return std::string("1");
+        return fallback;
+    };
+    RefreshMinimapConfig(&config);
+    Check(!g_mapStylePergament && g_flameLevel == 5 && g_minimapSizePercent == 160 && g_allowStaticPoiFallback &&
+        !g_showHintMarkers && !g_animateFog && g_debugRevealMap && !g_legacyRenderHooks, "Pergament options are read and bounded");
+    config.config.GetString = [](const char*, const char* key, std::string fallback) {
+        return std::strcmp(key, "flame_level") == 0 ? std::string("-1") : fallback;
+    };
+    RefreshMinimapConfig(&config);
+    Check(g_mapStylePergament && g_flameLevel == 0 && g_minimapSizePercent == 100 && !g_allowStaticPoiFallback &&
+        g_showHintMarkers && g_animateFog && !g_debugRevealMap, "Pergament defaults: pergament style, all shroud blue, no static POIs");
+    VulkanMinimapRenderer styled{};
+    styled.ready = true; styled.mapStylePergament = false;
+    SwapchainRuntimeInfo sameSwapchain{};
+    Check(RendererMatchesSwapchain(styled, sameSwapchain, 0, 0, 0) && styled.mapStylePergament != g_mapStylePergament,
+        "a map_style change keeps the swapchain resources (only the Pergament renderer is swapped)");
+
     float r = 0.2f, g = 0.3f, b = 0.4f;
     ApplyMapLighting(r, g, b, 0.0f, 0);
     Check(std::fabs(r - 0.208f) < 0.0001f && std::fabs(b - 0.412f) < 0.0001f, "zero lighting retains original terrain treatment");
@@ -288,6 +343,27 @@ int main(int argc, char** argv)
     VulkanMinimapRenderer renderer{};
     renderer.width = 512; renderer.height = 320; renderer.fns.cmdClearAttachments = Raster;
     CheckDeaths(renderer);
+
+    // Classic fallback map: unexplored terrain is smoke, and all of it while the fog feed is down.
+    g_debugRevealMap = false;
+    std::memset(pixels, 0, sizeof(pixels));
+    DrawRealMap(renderer, nullptr, 160, 160, 100, 3746, 1430, 1, 0);
+    bool allSmoke = true;
+    for (int y = 70; y <= 250; ++y) for (int x = 70; x <= 250; ++x)
+        if ((x - 160) * (x - 160) + (y - 160) * (y - 160) <= 90 * 90 &&
+            (std::fabs(pixels[y][x].r - 8.0f / 48.0f) > 0.001f || std::fabs(pixels[y][x].b - 8.0f / 48.0f) > 0.001f))
+            allSmoke = false;
+    Check(!MinimapFog::IsLive() && allSmoke, "classic map shows only smoke while the fog feed is down");
+    g_debugRevealMap = true;
+    std::memset(pixels, 0, sizeof(pixels));
+    DrawRealMap(renderer, nullptr, 160, 160, 100, 3746, 1430, 1, 0);
+    bool anyTerrain = false;
+    for (int y = 70; y <= 250; ++y) for (int x = 70; x <= 250; ++x)
+        if ((x - 160) * (x - 160) + (y - 160) * (y - 160) <= 90 * 90 && std::fabs(pixels[y][x].r - 8.0f / 48.0f) > 0.02f)
+            anyTerrain = true;
+    Check(anyTerrain, "debug_reveal_map shows the classic terrain");
+    g_debugRevealMap = false;
+    std::memset(pixels, 0, sizeof(pixels));
     Check(SmoothMapHeading(renderer, 3.1f, true, 100) == 3.1f, "first heading is immediate");
     Check(std::abs(SmoothMapHeading(renderer, -3.1f, true, 116)) > 3, "heading smoothing crosses the short arc at north");
     Check(SmoothMapHeading(renderer, 1, true, 2000) == 1, "stale heading resets after a pause");
@@ -321,7 +397,7 @@ int main(int argc, char** argv)
     Check(!outside, "gold diamond and glyph stay clipped to the circular map");
     g_worldMapIconStyle = false;
     Check(TryDrawMinimapRasterIcon(renderer, nullptr, 64, 64, 40, 64, 64, iconKey, false), "original icon style remains available");
-    if (argc > 1) CheckClientLayout(argv[1]);
+    (void)argv; // argv[1] used to name a 1076226 client exe; DecodeLayout is tested in rework_markers_test
     if (argc > 2)
     {
         std::memset(pixels, 0, sizeof(pixels));

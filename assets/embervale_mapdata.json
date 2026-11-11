@@ -1,0 +1,58 @@
+{
+  "kfcVersion": "1287369|^/game38/branches/release_1.0|2026-11-04T11:17:54.051725Z",
+  "guid": "01bcbd07-bdbf-41c0-9999-5d58fb1a3aa1",
+  "generatedUtc": "2026-11-08T19:12:33.998Z",
+  "tool": "tools/mapdata/extract_mapdata.js",
+  "tileCount": [
+    10,
+    10
+  ],
+  "worldSize": 10240,
+  "files": [
+    {
+      "name": "embervale_shroud_1280.bin",
+      "bytes": 3276832,
+      "crc32": "0x49bb601e",
+      "payloadCrc32": "0x1c0b055b"
+    },
+    {
+      "name": "embervale_height_1280.u16",
+      "bytes": 3276832,
+      "crc32": "0x3f5c27f5",
+      "payloadCrc32": "0x6ec8a186"
+    }
+  ],
+  "levelHistogram": {
+    "0": 693581,
+    "1": 4109,
+    "2": 22477,
+    "3": 21100,
+    "4": 18966,
+    "5": 36349,
+    "6": 9915,
+    "7": 9594,
+    "8": 4888,
+    "9": 15374,
+    "10": 26065,
+    "15": 775982
+  },
+  "height": {
+    "size": 1280,
+    "minValue": 8415,
+    "maxValue": 38692
+  },
+  "sourceCheckHistogram2560R128": {
+    "0": 28994,
+    "1": 9779,
+    "2": 64895,
+    "3": 62528,
+    "4": 60720,
+    "5": 106345,
+    "6": 32623,
+    "7": 29128,
+    "8": 13681,
+    "9": 44343,
+    "10": 66356,
+    "16": 3037153
+  }
+}

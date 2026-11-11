@@ -1,0 +1,14 @@
+{
+    "file_format_version": "1.1.2",
+    "layer": {
+        "name": "VK_LAYER_EMBERVALE_minimap",
+        "type": "GLOBAL",
+        "library_path": ".\\minimap_layer.dll",
+        "api_version": "1.4.351",
+        "implementation_version": "1",
+        "description": "Embervale minimap bridge for Enshrouded (pass-through in other programs)",
+        "disable_environment": {
+            "DISABLE_EMBERVALE_MINIMAP_LAYER": "1"
+        }
+    }
+}

@@ -34,12 +34,35 @@ if (Test-Path -LiteralPath (Join-Path $targetDir "minimap_mod.dll")) {
   }
 }
 
+# Files earlier versions shipped that the mod no longer reads (the backup keeps a copy).
+$obsoleteFiles = @("embervale_fowr.bin")
+foreach ($name in $obsoleteFiles) {
+  $obsolete = Join-Path $targetDir $name
+  if (Test-Path -LiteralPath $obsolete) {
+    Remove-Item -LiteralPath $obsolete -Force
+    Write-Host "Removed obsolete $name"
+  }
+}
+
 Copy-Item -LiteralPath $sourceDll -Destination (Join-Path $targetDir "minimap_mod.dll") -Force
 Get-ChildItem -LiteralPath $assetsDir -File | ForEach-Object {
   Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $targetDir $_.Name) -Force
 }
 Get-ChildItem -LiteralPath $assetsDir -Directory | ForEach-Object {
   Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $targetDir $_.Name) -Recurse -Force
+}
+
+# Vulkan layer bridge (unchanged by the Pergament rework; it must stay installed).
+$layerFiles = @(
+  @{ Source = (Join-Path $root "build\layer\minimap_layer.dll"); Name = "minimap_layer.dll" },
+  @{ Source = (Join-Path $root "src\vk_layer\minimap_layer.json"); Name = "minimap_layer.json" }
+)
+foreach ($layer in $layerFiles) {
+  if (Test-Path -LiteralPath $layer.Source) {
+    Copy-Item -LiteralPath $layer.Source -Destination (Join-Path $targetDir $layer.Name) -Force
+  } elseif (-not (Test-Path -LiteralPath (Join-Path $targetDir $layer.Name))) {
+    Write-Warning "$($layer.Name) is missing; the minimap draws only through the Vulkan layer bridge"
+  }
 }
 
 Write-Host "Installed minimap_mod to $targetDir"

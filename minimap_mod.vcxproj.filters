@@ -9,6 +9,16 @@
       <UniqueIdentifier>{656B3ED9-52D8-41F0-8919-C63D80D0E7D7}</UniqueIdentifier>
       <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
     </Filter>
+    <Filter Include="Source Files\rework">
+      <UniqueIdentifier>{3C1F0B7E-2D4A-4E8B-9A61-5F2E7C0D9B14}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Header Files\rework">
+      <UniqueIdentifier>{8E5D2A41-6B3C-4F17-B2D8-0A9C4E6F1D25}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Shaders">
+      <UniqueIdentifier>{C47A9E02-1F5B-4D63-8E2A-7B0D3F9C5A16}</UniqueIdentifier>
+      <Extensions>hlsl</Extensions>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\dllmain.cpp">
@@ -16,6 +26,24 @@
     </ClCompile>
     <ClCompile Include="src\pch.cpp">
       <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\live_fog.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\live_map_markers.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\live_waypoint.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\live_altars.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\map_layers.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\gpu_minimap.cpp">
+      <Filter>Source Files\rework</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
@@ -25,5 +53,43 @@
     <ClInclude Include="src\live_markers.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\rework\exe_image.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\map_coords.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\live_fog.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\live_map_markers.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\live_waypoint.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\live_altars.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\map_layers.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\gpu_minimap.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\vk_min.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\minimap_shaders_spv.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="shaders\pergament_map.hlsl">
+      <Filter>Shaders</Filter>
+    </None>
+    <None Include="shaders\pergament_sprite.hlsl">
+      <Filter>Shaders</Filter>
+    </None>
   </ItemGroup>
 </Project>

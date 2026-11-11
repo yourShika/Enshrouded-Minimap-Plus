@@ -10,7 +10,9 @@ namespace
         bool pending[2] = {};
         bool signaled[2] = { true, true };
         bool invalidReset = false, invalidSubmit = false, idle = false, destroyedBeforeIdle = false;
-        int commandResets = 0, fenceResets = 0, submissions = 0, destroyedFences = 0;
+        int commandResets = 0, fenceResets = 0, submissions = 0, destroyedFences = 0, fenceWaits = 0;
+        bool invalidWait = false;
+        std::int32_t waitResult = 0;
         bool recordFault = false, submitFault = false, faultScopeUnwound = false;
         std::int32_t statusResult = 0, commandResetResult = 0, beginResult = 0, endResult = 0, fenceResetResult = 0, submitResult = 0;
     } gpu;
@@ -209,5 +211,79 @@ int main()
     DestroyVulkanMinimapRendererLocked();
     Check(gpu.destroyedFences == 1 && !gpu.destroyedBeforeIdle && !g_renderer.submissionFailed,
         "partial fence allocation cleans up valid handles and clears failure state");
+
+    // Pergament on a fake device: no resolver yields a complete device API, so the GPU
+    // renderer is never created and the classic widget keeps drawing in the same pass.
+    Setup();
+    g_renderer.renderPass = 0x600;
+    g_renderer.images = { 0x910, 0x911 };
+    g_renderer.width = 1920; g_renderer.height = 1080; g_renderer.format = 37;
+    MinimapGpu::DeviceApi fakeApi{};
+    Check(!MinimapGpu::LoadDeviceApi(fakeApi, reinterpret_cast<void*>(0x1), nullptr) && !fakeApi.Ready(),
+        "Pergament device API refuses a missing resolver");
+    Check(!TryCreatePergamentRendererLocked(g_renderer) && !g_renderer.pergament && !g_renderer.pergamentReady,
+        "fake device fails the Pergament renderer cleanly");
+    Check(Submit() && gpu.submissions == 1 && !g_renderer.submissionFailed, "classic widget still submits after the Pergament failure");
+
+    // map_style on a live swapchain: only the Pergament renderer is swapped, after our own
+    // fences. No vkDeviceWaitIdle, and the classic objects and present semaphores stay.
+    Setup();
+    g_renderer.renderPass = 0x600;
+    g_renderer.swapchain = 0x900; g_renderer.swapchainGeneration = 7;
+    g_renderer.images = { 0x910, 0x911 };
+    g_renderer.width = 1920; g_renderer.height = 1080; g_renderer.format = 37;
+    g_renderer.mapStylePergament = true;
+    Check(Submit() && gpu.pending[0], "overlay work is in flight before the style change");
+    g_renderer.pergament = std::make_unique<MinimapGpu::Renderer>();
+    g_renderer.pergamentReady = true;
+    g_renderer.fns.waitForFences = [](void*, std::uint32_t count, void* const* fences, std::uint32_t waitAll, std::uint64_t timeout) -> std::int32_t {
+        ++gpu.fenceWaits;
+        gpu.invalidWait |= count != 2 || waitAll != 1 || timeout == 0 ||
+            fences[0] != reinterpret_cast<void*>(0x300) || fences[1] != reinterpret_cast<void*>(0x301);
+        if (gpu.waitResult == VK_SUCCESS) { Complete(0); Complete(1); }
+        return gpu.waitResult;
+    };
+    SwapchainRuntimeInfo live{};
+    live.device = g_renderer.device; live.handle = 0x900; live.generation = 7;
+    live.width = 1920; live.height = 1080; live.format = 37; live.images = g_renderer.images;
+    g_mapStylePergament = false;
+    Check(BuildVulkanMinimapRendererLocked(live) && g_renderer.ready && !g_renderer.pergament && !g_renderer.pergamentReady &&
+        !g_renderer.mapStylePergament && gpu.fenceWaits == 1 && !gpu.invalidWait && !gpu.idle && gpu.destroyedFences == 0 &&
+        g_renderer.renderCompleteSemaphores.size() == 2 && g_renderer.commandBuffers.size() == 2,
+        "map_style=classic drops only the Pergament renderer after waiting on the overlay fences");
+    Check(Submit() && gpu.submissions == 2 && !gpu.invalidSubmit, "classic widget submits right after the style change");
+    g_mapStylePergament = true;
+    Check(BuildVulkanMinimapRendererLocked(live) && g_renderer.ready && g_renderer.mapStylePergament && !g_renderer.pergamentReady &&
+        gpu.fenceWaits == 1 && !gpu.idle && gpu.destroyedFences == 0,
+        "map_style=pergament creates the GPU renderer without an idle wait (fails cleanly on the fake device)");
+    Check(BuildVulkanMinimapRendererLocked(live) && gpu.fenceWaits == 1, "an unchanged style does not wait again");
+    g_renderer.pergament = std::make_unique<MinimapGpu::Renderer>();
+    g_renderer.pergamentReady = true;
+    gpu.waitResult = 2; // VK_TIMEOUT
+    g_mapStylePergament = false;
+    Check(BuildVulkanMinimapRendererLocked(live) && g_renderer.pergament && !g_renderer.pergamentReady &&
+        !g_renderer.mapStylePergament && gpu.fenceWaits == 2 && !gpu.idle,
+        "unfinished overlay work keeps the Pergament objects alive and the classic widget draws");
+    g_renderer.fns.waitForFences = nullptr;
+    g_mapStylePergament = true;
+    Check(BuildVulkanMinimapRendererLocked(live) && g_renderer.pergament && !g_renderer.pergamentReady && !gpu.idle,
+        "without vkWaitForFences the Pergament objects are never destroyed on the present thread");
+    DestroyVulkanMinimapRendererLocked();
+    Check(gpu.idle && !g_renderer.pergament, "the full teardown still waits for the device");
+
+    // A renderer that threw while being built never reached a queue: no device-wide wait.
+    Setup();
+    g_renderer.ready = false;
+    HandleMinimapFrameExceptionLocked();
+    Check(g_minimapPresentDisabled.load() && !gpu.idle && gpu.destroyedFences == 2 && g_renderer.submissionFences.empty(),
+        "build exception tears the renderer down without vkDeviceWaitIdle and disables drawing");
+    g_minimapPresentDisabled = false;
+    Setup();
+    g_renderer.ready = false;
+    g_renderer.frameSubmitted = true;
+    HandleMinimapFrameExceptionLocked();
+    Check(g_minimapPresentDisabled.load() && !gpu.idle && gpu.destroyedFences == 0,
+        "submitted objects are left for the unload teardown instead of an idle wait on the present thread");
+    g_minimapPresentDisabled = false;
     return 0;
 }

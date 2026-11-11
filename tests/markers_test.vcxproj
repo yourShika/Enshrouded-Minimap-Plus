@@ -29,6 +29,6 @@
     </ClCompile>
     <Link><SubSystem>Console</SubSystem></Link>
   </ItemDefinitionGroup>
-  <ItemGroup><ClCompile Include="markers_test.cpp" /></ItemGroup>
+  <ItemGroup><ClCompile Include="markers_test.cpp" /><ClCompile Include="..\src\rework\live_fog.cpp" /><ClCompile Include="..\src\rework\live_map_markers.cpp" /><ClCompile Include="..\src\rework\live_waypoint.cpp" /><ClCompile Include="..\src\rework\live_altars.cpp" /><ClCompile Include="..\src\rework\map_layers.cpp" /><ClCompile Include="..\src\rework\gpu_minimap.cpp" /></ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
