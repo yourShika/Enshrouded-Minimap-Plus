@@ -45,6 +45,21 @@
     <ClCompile Include="src\rework\gpu_minimap.cpp">
       <Filter>Source Files\rework</Filter>
     </ClCompile>
+    <ClCompile Include="src\rework\game_input.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\loot_menu.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\menu_labels.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\gpu_menu.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\cave_detect.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\pch.h">
@@ -76,6 +91,36 @@
     </ClInclude>
     <ClInclude Include="src\rework\gpu_minimap.h">
       <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\output_color.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\game_input.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\camera_iterators.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\local_player_layout.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\loot_menu.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\menu_labels.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\gpu_menu.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\cave_halls_table.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\cave_detect.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="include\embervale_loot_shared.h">
+      <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\rework\vk_min.h">
       <Filter>Header Files\rework</Filter>

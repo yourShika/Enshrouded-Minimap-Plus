@@ -65,9 +65,16 @@ namespace MinimapVk
     constexpr std::uint32_t VK_FORMAT_R8G8B8A8_SRGB = 43;
     constexpr std::uint32_t VK_FORMAT_B8G8R8A8_UNORM = 44;
     constexpr std::uint32_t VK_FORMAT_B8G8R8A8_SRGB = 50;
+    constexpr std::uint32_t VK_FORMAT_A8B8G8R8_UNORM_PACK32 = 51;
+    constexpr std::uint32_t VK_FORMAT_A2R10G10B10_UNORM_PACK32 = 58;
+    constexpr std::uint32_t VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 64;
     constexpr std::uint32_t VK_FORMAT_R16_SFLOAT = 76;
     constexpr std::uint32_t VK_FORMAT_R16G16_SFLOAT = 83;
     constexpr std::uint32_t VK_FORMAT_R32_SFLOAT = 100;
+
+    // ---- surface color spaces (VkColorSpaceKHR) ----
+    constexpr std::uint32_t VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0;
+    constexpr std::uint32_t VK_COLOR_SPACE_HDR10_ST2084_EXT = 1000104008;
 
     // ---- images, buffers, memory ----
     constexpr std::uint32_t VK_IMAGE_TYPE_2D = 1;

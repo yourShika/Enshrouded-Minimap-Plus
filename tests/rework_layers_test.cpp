@@ -239,16 +239,24 @@ namespace
         CHECK(HeightRejects(flags, "rows are not north-up"));
     }
 
-    // Shipped assets: optional (skipped with a message when absent).
+    // CRC of the payload as stored in the file header; the loader has compared it with the payload.
+    std::uint32_t StoredCrc(const std::filesystem::path& path)
+    {
+        std::uint32_t crc = 0;
+        std::ifstream file(path, std::ios::binary);
+        file.seekg(28);
+        file.read(reinterpret_cast<char*>(&crc), sizeof(crc));
+        return crc;
+    }
+
+    // Shipped assets: required (missing files fail the shroud and height checks). The CRCs are the ones of the
+    // game data 1313305 (build 27054636); tools/mapdata/verify_mapdata.js checks the realmaps.
     void TestShippedAssets(const std::filesystem::path& root)
     {
         const auto shroudPath = root / "assets" / "embervale_shroud_1280.bin";
         const auto heightPath = root / "assets" / "embervale_height_1280.u16";
         if (!std::filesystem::exists(shroudPath) || !std::filesystem::exists(heightPath))
-        {
-            std::printf("skip shipped assets: not found under %s\n", (root / "assets").string().c_str());
-            return;
-        }
+            std::printf("shipped assets: not found under %s (give the repository root)\n", (root / "assets").string().c_str());
 
         MinimapLayers::ShroudLayer shroud;
         std::string error;
@@ -259,6 +267,7 @@ namespace
         if (shroudOk)
         {
             CHECK(shroud.size == MinimapCoords::kLayerSize);
+            CHECK(StoredCrc(shroudPath) == 0x848C2B11u);
             std::size_t histogram[16] = {};
             for (std::uint8_t v : shroud.level)
                 ++histogram[v];
@@ -282,6 +291,7 @@ namespace
         {
             std::printf("shipped height: %u^2 min %u max %u\n", height.size, height.minValue, height.maxValue);
             CHECK(height.size == MinimapCoords::kLayerSize);
+            CHECK(StoredCrc(heightPath) == 0xA625D85Bu);
             CHECK(height.minValue == 8415 && height.maxValue == 38692);
         }
     }

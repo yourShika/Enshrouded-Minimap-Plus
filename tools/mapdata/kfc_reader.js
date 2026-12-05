@@ -2,7 +2,7 @@
 // Read-only reader for Enshrouded's KFC4 pack directory (enshrouded.kfc), its zstd
 // resource blob (enshrouded.kfc_resources) and the raw content in enshrouded_NNN.dat.
 //
-// The layout was worked out from the files (shroud investigation, build 26404966):
+// The layout was worked out from the files (shroud investigation, build 26404966; also right for 27054636):
 //   0x00 "KFC4"; every header field at 0x10..0x88 is {int32 rel, u32 count}, rel counted
 //   from the field's own position.
 //   0x10 version string (count = length)
@@ -107,6 +107,10 @@ function isInside(child, parent) {
 function assertWritableOutsideGame(gameDir, target, label) {
     if (isInside(target, gameDir))
         fail(`refusing to write ${label} under the game folder: ${target}`);
+    assertOutsideSteam(target, label);
+}
+
+function assertOutsideSteam(target, label) {
     const parts = canonicalPath(target).split(path.sep);
     if (parts.includes('steamapps') || parts.some((part) => part === 'steam'))
         fail(`refusing to write ${label} under a Steam folder: ${target}`);
@@ -309,4 +313,5 @@ module.exports = {
     canonicalPath,
     isInside,
     assertWritableOutsideGame,
+    assertOutsideSteam,
 };

@@ -11,7 +11,7 @@
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_marks.cpp src\rework\live_waypoint.cpp
 //      src\rework\live_altars.cpp src\rework\live_map_markers.cpp /Fe:build\tools\validate_marks.exe
 
-#include "common/game_process.h"
+#include "common/exe_builds.h"
 #include "rework/live_altars.h"
 #include "rework/live_map_markers.h"
 #include "rework/live_waypoint.h"
@@ -81,6 +81,8 @@ namespace
     void DecodeAll(const MinimapImage::ImageView& view, Decoded& decoded)
     {
         std::string failure;
+        const ExeBuilds::Build* build = ExeBuilds::Find(view);
+        std::printf("build %s\n", ExeBuilds::Name(build));
         decoded.markersOk = MinimapMarkers::DecodeLayout(view, decoded.markers, failure);
         if (decoded.markersOk)
         {
@@ -99,22 +101,17 @@ namespace
             std::printf("waypoint: %s | iter_init=0x%llX | entity=0x%X | player_pos=0x%X\n",
                 MinimapWaypoint::DescribeLayout(w).c_str(), static_cast<unsigned long long>(w.iterInitRva), w.entityOffset,
                 w.playerPosOffset);
-            const bool expected = w.systemRva == 0x314000 && w.iterInitRva == 0x9C7B80 && w.arrayOffset == 0x4642C0 &&
-                w.stride == 0x240 && w.positionOffset == 0x50 && w.flagOffset == 0x68;
-            std::printf("          W1-W5 match build 26404966 expectation: %s\n", YesNo(expected));
+            std::printf("          W1-W5 values match: %s\n", YesNo(ExeBuilds::WaypointMatches(build, w)));
         }
         else
-            std::printf("waypoint: DecodeLayout FAILED: %s\n", decoded.markersOk ? failure.c_str() : "marker layout unavailable");
+            std::printf("waypoint: DecodeLayout FAILED: %s\n", decoded.markersOk ? failure.c_str() : "UI state unknown");
 
         decoded.altarsOk = MinimapAltars::DecodeLayout(view, decoded.altars, failure);
         if (decoded.altarsOk)
         {
             const MinimapAltars::Layout& a = decoded.altars;
             std::printf("altars  : %s | id=0x%X\n", MinimapAltars::DescribeLayout(a).c_str(), a.idOffset);
-            const bool expected = a.uiBaseNameRva == 0x31A240 && a.updateRva == 0x31CF20 && a.listOffset == 0x44B810 &&
-                a.baseStride == 0xBC8 && a.subData == 0x28 && a.subCount == 0x30 && a.subCap == 0x38 &&
-                a.elementStride == 0x48 && a.levelOffset == 0x20 && a.positionOffset == 0x28;
-            std::printf("          A1-A6 match build 26404966 expectation: %s\n", YesNo(expected));
+            std::printf("          A1-A6 values match: %s\n", YesNo(ExeBuilds::AltarsMatch(build, a)));
         }
         else
             std::printf("altars  : DecodeLayout FAILED: %s\n", failure.c_str());
@@ -171,11 +168,12 @@ int wmain(int argc, wchar_t** argv)
     std::printf("source: exe file (preferred base 0x%llX, size 0x%zX)\n", static_cast<unsigned long long>(view.runtimeBase), view.size);
     Decoded decoded;
     DecodeAll(view, decoded);
-    const bool decodeOk = decoded.markersOk && decoded.waypointOk && decoded.altarsOk;
+    const bool mainOk = decoded.markersOk && decoded.markers.mainHeader != 0;
+    const bool decodeOk = mainOk && decoded.waypointOk && decoded.altarsOk;
     if (options.state == 0)
         return decodeOk ? 0 : 3;
-    if (!decoded.markersOk || (!decoded.waypointOk && !decoded.altarsOk))
-        return 3;
+    if (!mainOk || (!decoded.waypointOk && !decoded.altarsOk))
+        return 3;                                                // the main list verifies --state
 
     MinimapTools::GameProcess game;
     if (!MinimapTools::OpenGameProcess(L"enshrouded.exe", game, error))

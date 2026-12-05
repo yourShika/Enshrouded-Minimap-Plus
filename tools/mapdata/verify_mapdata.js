@@ -6,9 +6,13 @@
 // Checks (exit code 1 when one fails):
 //   * both files parse with the same rules as MinimapLayers (magic, size, CRC, levels, min/max)
 //     and their CRCs match embervale_mapdata.json;
+//   * all three realmaps are the ones render_realmap.js makes from this height layer, byte for
+//     byte, and match their manifest entries (an outdated, damaged or mixed set fails);
 //   * height alignment: the realmap is a gradient/isoline/hillshade render of baseHeight, so the
 //     gradient magnitudes of both must correlate best within one texel of (0, 0), the raw
-//     luminance must follow the height, and both must be far worse with the rows flipped;
+//     luminance must follow the height, and both must be far worse with the rows flipped. Both
+//     must also be high enough for a current map, also in the north alone (the realmap of
+//     2026-04 showed an older north and passed the alignment);
 //   * shroud alignment and plausibility: zones fill valleys, so the share of zone texels lying in
 //     a local depression of the height layer must be high and peak within one texel of (0, 0).
 // Previews (never written into the asset folder):
@@ -17,9 +21,16 @@
 const fs = require('fs');
 const path = require('path');
 const common = require('./mapdata_common.js');
+const realmap = require('./render_realmap.js');
 
 const kContourStep = 520;           // MapPush.heightInfo.z
 const kMaxShift = 4;
+const kNorthRows = 448;             // z > 6656
+// Outdated realmap of 2026-04 / current one: gradient 0.18 / 0.45, luminance 0.70 / 0.90, in the
+// north 0.07 / 0.50 and 0.38 / 0.81.
+const kMinGradient = 0.30;
+const kMinLuminance = 0.80;
+const kMinNorthLuminance = 0.60;
 const kLevelColors = [               // preview legend, level 1..10
     [64, 160, 255], [56, 200, 220], [60, 210, 140], [150, 220, 70], [230, 220, 60],
     [250, 170, 50], [240, 110, 50], [220, 60, 90], [180, 60, 200], [120, 70, 230],
@@ -50,6 +61,17 @@ function correlationAtShift(a, b, size, dx, dy, flipY = false) {
             const vb = b[by * size + x + dx];
             n++; sa += va; sb += vb; saa += va * va; sbb += vb * vb; sab += va * vb;
         }
+    }
+    const cov = sab / n - (sa / n) * (sb / n);
+    return cov / Math.sqrt(Math.max(1e-12, (saa / n - (sa / n) ** 2) * (sbb / n - (sb / n) ** 2)));
+}
+
+// Pearson correlation over the texels that pass the filter.
+function correlationWhere(a, b, filter) {
+    let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (let i = 0; i < a.length; i++) {
+        if (!filter(i)) continue;
+        n++; sa += a[i]; sb += b[i]; saa += a[i] * a[i]; sbb += b[i] * b[i]; sab += a[i] * b[i];
     }
     const cov = sab / n - (sa / n) * (sb / n);
     return cov / Math.sqrt(Math.max(1e-12, (saa / n - (sa / n) ** 2) * (sbb / n - (sb / n) ** 2)));
@@ -164,8 +186,9 @@ function run(options) {
     check(true, `${shroudName}: ${shroud.size}^2, ${shroudBuffer.length} bytes, payload crc 0x${shroudBuffer.readUInt32LE(28).toString(16)}`);
     check(true, `${heightName}: ${height.size}^2, min ${height.minValue}, max ${height.maxValue}`);
     const manifestPath = path.join(assets, 'embervale_mapdata.json');
+    let manifest = null;
     if (fs.existsSync(manifestPath)) {
-        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         for (const [name, buffer] of [[shroudName, shroudBuffer], [heightName, heightBuffer]]) {
             const entry = manifest.files.find((f) => f.name === name);
             const crc = '0x' + common.crc32(buffer).toString(16).padStart(8, '0');
@@ -173,6 +196,17 @@ function run(options) {
         }
     } else {
         check(false, 'embervale_mapdata.json present');
+    }
+
+    if (height.size === 1280) {
+        const rendered = realmap.renderAll(height.values);
+        const expected = realmap.manifestEntry(rendered, heightBuffer);
+        check(manifest !== null && JSON.stringify(manifest.realmap) === JSON.stringify(expected),
+            'manifest entry for the realmaps matches (renderer, height layer, sizes and CRCs)');
+        for (const f of rendered) {
+            const file = f.size === 1280 ? realmapPath : path.join(assets, f.name);
+            check(fs.existsSync(file) && fs.readFileSync(file).equals(f.data), `${f.name} is the current render of ${heightName}`);
+        }
     }
 
     const histogram = new Array(16).fill(0);
@@ -204,6 +238,13 @@ function run(options) {
     console.log(`realmap luminance vs height: r ${raw0.toFixed(4)}, flipped rows ${rawFlip.toFixed(4)}`);
     check(Math.abs(hBest.dx) <= 1 && Math.abs(hBest.dy) <= 1 && h0 > hFlip + 0.1 && raw0 > 0.5 && raw0 > rawFlip + 0.3,
         'height layer aligned with the realmap (gradient correlation peaks within 1 texel of 0, flipped much worse)');
+    check(h0 >= kMinGradient && raw0 >= kMinLuminance, `the realmap shows the current world (gradient >= ${kMinGradient}, luminance >= ${kMinLuminance})`);
+    const north = (i) => i < kNorthRows * M && level[i] !== common.kLevelOutside;
+    const northGradient = correlationWhere(gradMap, gradHeight, north);
+    const northLuminance = correlationWhere(luminance, heights, north);
+    console.log(`in-world north (z > ${common.kWorldSize - kNorthRows * 8}): gradient r ${northGradient.toFixed(4)}, luminance r ${northLuminance.toFixed(4)}`);
+    check(northGradient >= kMinGradient && northLuminance >= kMinNorthLuminance,
+        `and also in the north alone (gradient >= ${kMinGradient}, luminance >= ${kMinNorthLuminance})`);
 
     // Alignment 2 and plausibility: share of zone texels whose (shifted) height lies below its
     // 33x33 local mean.

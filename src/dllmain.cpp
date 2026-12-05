@@ -7,7 +7,14 @@
 #include "rework/live_waypoint.h"
 #include "rework/live_altars.h"
 #include "rework/map_layers.h"
+#include "rework/cave_detect.h"
 #include "rework/gpu_minimap.h"
+#include "rework/gpu_menu.h"
+#include "rework/minimap_shaders_spv.h"
+#include "rework/output_color.h"
+#include "rework/loot_menu.h"
+#include "rework/camera_iterators.h"
+#include "rework/local_player_layout.h"
 
 #include <shroudtopia.h>
 #include <memory_utils.h>
@@ -29,22 +36,9 @@
 
 namespace
 {
-    constexpr uintptr_t RVA_LOCAL_PLAYER_UI_RENDER_SETUP = 0x300390;
-    constexpr uintptr_t RVA_PLAYER_WAYPOINTS_UI = 0x29CFF0;
-    constexpr uintptr_t RVA_KNOWLEDGE_QUERY_MAPMARKER_VISIBILITY = 0x381350;
-    constexpr uintptr_t RVA_KNOWLEDGE_QUERY_MAPMARKER_VISIBILITY_LOOP = RVA_KNOWLEDGE_QUERY_MAPMARKER_VISIBILITY + 0x37;
-    constexpr uintptr_t RVA_RENDER_PRESENT_FRAME = 0xDCFAE0;
-    constexpr uintptr_t RVA_VULKAN_DEVICE_TABLE_INIT = 0xDDBDE0;
-    constexpr uintptr_t RVA_ITER_INIT = 0x8CD000;
-    constexpr uintptr_t RVA_ITER_NEXT = 0x8C84E0;
-    constexpr uintptr_t HOOK_PATTERN_SCAN_RADIUS = 0x400000;
-
     constexpr std::size_t LOCAL_PLAYER_UI_RENDER_SETUP_STOLEN_SIZE = 13;
-    constexpr std::size_t PLAYER_WAYPOINTS_UI_STOLEN_SIZE = 15;
     constexpr std::size_t KNOWLEDGE_QUERY_MAPMARKER_VISIBILITY_STOLEN_SIZE = 11;
     constexpr std::size_t KNOWLEDGE_QUERY_MAPMARKER_VISIBILITY_LOOP_STOLEN_SIZE = 5;
-    constexpr std::size_t RENDER_PRESENT_FRAME_STOLEN_SIZE = 16;
-    constexpr std::size_t VULKAN_DEVICE_TABLE_INIT_STOLEN_SIZE = 15;
     constexpr std::size_t UI_RENDER_SETUP_SOURCE_OFFSET = 0x10;
     constexpr std::size_t UI_RENDER_SETUP_STATE_OFFSET = 0x20;
     constexpr std::size_t WAYPOINT_STATE_PTR_OFFSET = 0x10;
@@ -105,7 +99,9 @@ namespace
     constexpr int MINIMAP_MAX_ZOOM = 7;
     constexpr std::uint32_t WORLD_MAP_FLAME_ALTAR = 0xA447CBA3;
     static_assert(MinimapAltars::kFlameAltarKey == WORLD_MAP_FLAME_ALTAR, "altar zones join the flame-altar markers");
-    constexpr std::uint32_t WORLD_MAP_PING = 0x813080BC;
+    // The Awakening Chamber flame: the registry gives it the flame altar's icon
+    // (docs/minimap-build-27054636.md, section 5). Older versions took it for a ping.
+    constexpr std::uint32_t WORLD_MAP_START_FLAME = 0x813080BC;
 
     constexpr double FIXED_32_32_TO_WORLD = 1.0 / 4294967296.0;
 
@@ -283,6 +279,7 @@ namespace
         uintptr_t source = 0;
         std::uint32_t offset = 0;
         std::uint32_t channel = 0;
+        std::uint32_t playerId = 0;   // entity id, only when the record matched LocalPlayerData (never a guess)
         float headingRadians = 0.0f;
         DWORD lastUpdateTick = 0;
         bool hasHeading = false;
@@ -342,6 +339,9 @@ namespace
         std::uint32_t clipped;
         void* oldSwapchain;
     };
+    static_assert(offsetof(VkSwapchainCreateInfoKHR, imageFormat) == 0x24 && offsetof(VkSwapchainCreateInfoKHR, imageColorSpace) == 0x28 &&
+        offsetof(VkSwapchainCreateInfoKHR, imageExtent) == 0x2C && offsetof(VkSwapchainCreateInfoKHR, oldSwapchain) == 0x60 &&
+        sizeof(VkSwapchainCreateInfoKHR) == 0x68, "VkSwapchainCreateInfoKHR layout");
 
     struct VkPresentInfoKHR
     {
@@ -930,7 +930,9 @@ namespace
         uintptr_t handle = 0;
         uintptr_t device = 0;
         std::uint64_t generation = 0;
+        bool createInfoKnown = false;               // format, color space and size are from vkCreateSwapchainKHR
         std::uint32_t format = 0;
+        std::uint32_t colorSpace = 0;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint32_t minImageCount = 0;
@@ -1063,6 +1065,27 @@ namespace
         }
     };
 
+    // Frame slots: each has its own command buffer, fence and staging memory, separate from the
+    // swapchain images (framebuffers and present semaphores stay per image). Two more slots
+    // than images keep an overlay submission that finishes late from costing the next frame on
+    // its image. The slots are used strictly in turn, so the next one always holds the oldest
+    // submission: one fence query decides. If that is still pending, the frame is skipped, so
+    // at most this many submissions are ever queued.
+    constexpr std::uint32_t MIN_FRAME_SLOTS = 4;
+    constexpr std::uint32_t MAX_FRAME_SLOTS = 16;             // limit of the GPU modules (kMaxSwapchainImages)
+
+    std::uint32_t FrameSlotCount(std::size_t imageCount)
+    {
+        const std::size_t wanted = imageCount + 2;
+        return wanted < MIN_FRAME_SLOTS ? MIN_FRAME_SLOTS :
+            wanted > MAX_FRAME_SLOTS ? MAX_FRAME_SLOTS : static_cast<std::uint32_t>(wanted);
+    }
+
+    std::uint32_t NextFrameSlot(std::uint32_t slot, std::size_t slotCount)
+    {
+        return slotCount == 0 || slot + 1 >= slotCount ? 0u : slot + 1;
+    }
+
     struct VulkanMinimapRenderer
     {
         bool ready = false;
@@ -1072,19 +1095,24 @@ namespace
         uintptr_t swapchain = 0;
         std::uint64_t swapchainGeneration = 0;
         float mapHeading = 0.0f;
-        DWORD mapHeadingTick = 0;
+        double mapHeadingMs = 0.0;                  // MonotonicMs of the last smoothing step
         std::uint64_t mapHeadingSession = 0;
         bool mapHeadingValid = false;
         std::uint32_t format = 0;
+        std::uint32_t colorSpace = 0;
+        MinimapColor::Output output = MinimapColor::Output::Off;
+        float hdrWhite = static_cast<float>(MinimapColor::kHdrWhiteDefault);   // hdr_white_nits, read once per recorded frame
+        std::unique_ptr<MinimapColor::Hdr10ColorCache> hdrColors;              // classic clear colours, Hdr10 only
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint32_t queueFamilyIndex = 0;
         std::vector<uintptr_t> images;
         std::vector<uintptr_t> imageViews;
         std::vector<uintptr_t> framebuffers;
-        std::vector<uintptr_t> commandBuffers;
-        std::vector<uintptr_t> renderCompleteSemaphores;
-        std::vector<uintptr_t> submissionFences;
+        std::vector<uintptr_t> renderCompleteSemaphores;      // per image, like imageViews and framebuffers
+        std::vector<uintptr_t> commandBuffers;                // per frame slot
+        std::vector<uintptr_t> submissionFences;              // per frame slot
+        std::uint32_t nextFrameSlot = 0;                      // holds the oldest submission
         uintptr_t renderPass = 0;
         uintptr_t commandPool = 0;
         uintptr_t frameTextureImage = 0;
@@ -1107,11 +1135,18 @@ namespace
         std::unique_ptr<MinimapGpu::Renderer> pergament;
         bool pergamentReady = false;
         bool mapStylePergament = true;              // map_style at build time; a change rebuilds
-        DWORD createdTick = 0;
+        double createdMs = 0.0;                     // MonotonicMs when the renderer was built
         std::vector<std::uint8_t> fogScratch;
         std::uint64_t fogVersion = 0;               // 0 = nothing uploaded; the fog module starts at 1
         std::vector<MinimapGpu::MarkerInput> markerScratch;
         std::vector<MinimapGpu::AltarZoneInput> altarScratch;
+        // Loot menu (docs/loot-menu.md 4.4): created on the first frame that draws the menu,
+        // so a session that never opens it allocates nothing. Independent of map_style and of
+        // the Pergament renderer; a failure leaves the minimap untouched.
+        std::unique_ptr<MinimapGpu::MenuRenderer> menu;
+        bool menuReady = false;
+        bool menuFailed = false;                    // create/record failed; no retry until a rebuild
+        LootMenu::MenuFrame menuFrame;              // fixed size, reused every frame (no allocation)
         VulkanRendererFns fns;
     };
 
@@ -1199,6 +1234,9 @@ namespace
     std::size_t g_exeImageSize = 0;
     IterInitFn g_iterInit = nullptr;
     IterNextFn g_iterNext = nullptr;
+    // Job frame offset of the iterated entity ids, decoded from the camera system
+    // (local_player_layout.h). 0 = unknown: no sample is ever verified.
+    std::uint32_t g_cameraEntityList = 0;
     bool g_directCameraTrackingSupported = false;
     Mem::Detour* g_playerCameraTransformHook = nullptr;
     std::array<std::uint8_t, 18> g_playerCameraTransformExpected = {
@@ -1206,10 +1244,7 @@ namespace
         0x48, 0x81, 0xEC, 0x28, 0x02, 0x00, 0x00
     };
     Mem::Detour* g_localPlayerUiRenderSetupHook = nullptr;
-    Mem::Detour* g_playerWaypointsUiHook = nullptr;
     Mem::Detour* g_mapMarkerVisibilityHook = nullptr;
-    Mem::Detour* g_renderPresentFrameHook = nullptr;
-    Mem::Detour* g_vulkanDeviceTableInitHook = nullptr;
 
     std::mutex g_waypointMutex;
     std::vector<CapturedWaypoint> g_waypoints;
@@ -1223,17 +1258,17 @@ namespace
     std::vector<MinimapLive::Marker> g_remotePlayers;
     std::vector<MinimapLive::Marker> g_pings;
     std::atomic<DWORD> g_lastWaypointTick{ 0 };
+    // Remote players, pings and the old waypoint feed: no layout is known for current clients, so
+    // nothing sets this and their handlers are not installed (only tests use them).
     bool g_liveMarkerLayoutSupported = false;
-    Mem::Detour* g_playerUiDataHook = nullptr;
     Mem::Detour* g_clearMapMarkersHook = nullptr;
-    // True while clear_map_markers_for_ui is hooked with a decoded layout; the
-    // snapshot itself lives in MinimapMarkers (rework/live_map_markers.h).
+    // True while clear_map_markers_for_ui is hooked and at least one list (the death list)
+    // decoded; the snapshot itself lives in MinimapMarkers (rework/live_map_markers.h).
     std::atomic<bool> g_worldMapLayoutSupported{ false };
     std::atomic<bool> g_deathMarkerLayoutSupported{ false };
     Mem::Detour* g_fogRevealHook = nullptr;
-    // legacy_render_hooks as read at Load; the game-internal render hooks are never
-    // installed or probed unless it was on then (the layer bridge replaces them).
-    bool g_legacyRenderHooksLoaded = false;
+    // The fog system's dungeon gate, decoded at Load (MinimapFog::DecodeRevealGate); rva 0 = missing.
+    MinimapFog::RevealGate g_fogGate;
     std::atomic<bool> g_pergamentFailureLogged{ false };
     // A C++ or structured exception on the present path; the frame is presented unchanged.
     std::atomic<bool> g_presentExceptionLogged{ false };
@@ -1289,6 +1324,9 @@ namespace
     std::vector<SwapchainRuntimeInfo> g_swapchains;
     std::uint64_t g_swapchainGeneration = 0; // Protected by g_swapchainMutex.
     VulkanMinimapRenderer g_renderer;
+    // The swapchain creation last logged as unsupported (under g_rendererMutex).
+    uintptr_t g_unsupportedOutputSwapchain = 0;
+    std::uint64_t g_unsupportedOutputGeneration = 0;
     std::mutex g_realMapMutex;
     RealMapTexture g_realMap;
     std::mutex g_staticPoiMutex;
@@ -1297,6 +1335,7 @@ namespace
     MinimapLayers::ShroudLayer g_shroudLayer;
     MinimapLayers::HeightLayer g_heightLayer;
     bool g_mapLayersAttempted = false;
+    std::string g_heightLayerStatus = "not loaded";       // "ok" or why not (under g_mapLayersMutex)
     std::mutex g_minimapIconMutex;
     MinimapIconAtlas g_minimapIcons;
     std::mutex g_minimapFrameMutex;
@@ -1314,6 +1353,20 @@ namespace
     // debug_force_frame: draw the widget without a player position to verify rendering.
     std::atomic<bool> g_debugForceFrame{ false };
     std::atomic<int> g_minimapToggleKey{ VK_F10 };
+    // Loot menu (docs/loot-menu.md 4.1): open key from mods.minimap_mod.loot_menu_key. The
+    // config poll stores it; Mod::Update hands it to LootMenu (loader thread).
+    std::atomic<UINT> g_lootMenuKey{ VK_F9 };
+    // FNV-1a of the last loot_menu_key text, so a rejected value is logged once. Atomic because
+    // the config poll runs on both the present and the loader thread.
+    std::atomic<std::uint32_t> g_lootMenuKeyRawHash{ 0 };
+    bool g_lootMenuInitialized = false;             // loader thread only
+    // Set when the menu renderer cannot draw; the present thread then keeps the menu closed
+    // (no invisible menu swallowing keys). Cleared when the renderer is rebuilt.
+    std::atomic<bool> g_lootMenuRendererFailed{ false };
+    DWORD g_lootMenuLastPublishTick = 0;            // present thread only
+    bool g_lootMenuLastUi = false;                  // present thread only
+    DWORD g_lootMenuOpenedTick = 0;                 // present thread only
+    DWORD g_lootMenuLastDrawTick = 0;               // present thread only (set under g_rendererMutex)
     std::atomic<bool> g_renderCameraFallbackEnabled{ true };
     std::atomic<bool> g_debugLoggingEnabled{ false };
     std::atomic<bool> g_showOtherPlayers{ true };
@@ -1333,8 +1386,11 @@ namespace
     std::atomic<bool> g_showHintMarkers{ true };
     std::atomic<bool> g_animateFog{ true };
     std::atomic<int> g_minimapSizePercent{ 100 };
+    std::atomic<int> g_hdrWhiteNits{ MinimapColor::kHdrWhiteDefault };
     std::atomic<bool> g_legacyRenderHooks{ false };
     std::atomic<bool> g_debugRevealMap{ false };
+    // cave_detect_log: log-only cave and Hollow Halls detector (docs/cave-detect.md).
+    std::atomic<bool> g_caveDetectLog{ true };
     // Marked point and altar zones (docs/pins-altars.md, section 3.1).
     std::atomic<bool> g_showPinHighlight{ true };
     std::atomic<bool> g_pinRimClamp{ true };
@@ -1367,12 +1423,6 @@ namespace
         0x48, 0x83, 0xEC, 0x50
     };
 
-    std::array<std::uint8_t, PLAYER_WAYPOINTS_UI_STOLEN_SIZE> g_playerWaypointsUiExpected = {
-        0x48, 0x89, 0x5C, 0x24, 0x08,
-        0x48, 0x89, 0x6C, 0x24, 0x10,
-        0x48, 0x89, 0x74, 0x24, 0x18
-    };
-
     std::array<std::uint8_t, KNOWLEDGE_QUERY_MAPMARKER_VISIBILITY_STOLEN_SIZE> g_mapMarkerVisibilityExpected = {
         0x40, 0x55,
         0x41, 0x56,
@@ -1384,25 +1434,16 @@ namespace
         0x48, 0x89, 0x74, 0x24, 0x68
     };
 
-    std::array<std::uint8_t, RENDER_PRESENT_FRAME_STOLEN_SIZE> g_renderPresentFrameExpected = {
-        0x4C, 0x89, 0x4C, 0x24, 0x20,
-        0x48, 0x89, 0x54, 0x24, 0x10,
-        0x55,
-        0x53,
-        0x56,
-        0x57,
-        0x41, 0x54
-    };
-
-    std::array<std::uint8_t, VULKAN_DEVICE_TABLE_INIT_STOLEN_SIZE> g_vulkanDeviceTableInitExpected = {
-        0x48, 0x89, 0x5C, 0x24, 0x08,
-        0x48, 0x89, 0x74, 0x24, 0x10,
-        0x48, 0x89, 0x7C, 0x24, 0x18
-    };
-
     bool TryInstallVulkanTableHooks(uintptr_t table);
     void RestoreVulkanTableHooks();
-    bool TryReadMinimapConfigStringFromFile(ModContext* modContext, const char* key, std::string& outValue, std::string& outSource);
+    struct MinimapConfigFile                                  // shroudtopia.json as of one read
+    {
+        std::string path, text;
+        std::size_t blockStart = 0, blockEnd = 0;             // the minimap_mod object in text
+        bool valid = false;
+    };
+    MinimapConfigFile ReadMinimapConfigFile(ModContext* modContext);
+    bool TryReadMinimapConfigString(const MinimapConfigFile& file, const char* key, std::string& outValue, std::string& outSource);
     void LogRendererThrottled(const std::string& message);
 
     void Log(const std::string& message)
@@ -1436,11 +1477,21 @@ namespace
         kTimingFogTick,
         kTimingMarks,
         kTimingPresent,
+        kTimingLootMenu,                                      // menu key edges and state, every frame (present thread)
+        kTimingLootMenuDraw,                                  // menu uploads, frame build and recording, only while open
+        kTimingFogPresent,                                    // fog reads the present thread had to do (TickIfOverdue)
+        kTimingFogUpload,                                     // new fog version: copy, staging write, recording (present thread)
+        kTimingSubmit,                                        // the overlay's vkQueueSubmit
+        kTimingConfig,                                        // config poll (Update thread)
+        kTimingFrameMapOn,                                    // time between two presents, minimap drawn (frames line)
+        kTimingFrameMapOff,                                   // the same without the minimap
         kTimingSlotCount
     };
+    constexpr int kTimingFirstFrameSlot = kTimingFrameMapOn;  // from here on: frames line, not hook timing line
 
-    constexpr const char* kTimingSlotNames[kTimingSlotCount] = {
-        "camera", "fog_reveal", "marker_clear", "fog_tick", "marks_tick", "present"
+    constexpr const char* kTimingSlotNames[kTimingFirstFrameSlot] = {
+        "camera", "fog_reveal", "marker_clear", "fog_tick", "marks_tick", "present", "loot_menu", "loot_menu_draw",
+        "fog_present", "fog_upload", "submit", "config"
     };
     constexpr DWORD HOOK_TIMING_WINDOW_MS = 15000;
 
@@ -1448,12 +1499,104 @@ namespace
     std::atomic<bool> g_hookTimingEnabled{ false };
     DWORD g_hookTimingWindowStart = 0;                        // Update thread only; 0 = no open window
 
+    // What became of the minimap in each presented frame (docs/minimap-performance.md).
+    enum MapFrameResult : int
+    {
+        kMapDrawn = 0,
+        kMapHidden,                                           // toggle key
+        kMapCursor,                                           // world map or another cursor UI
+        kMapNoPlayer,
+        kMapBusy,                                             // every frame slot still in flight on the GPU
+        kMapNotReady,                                         // no renderer yet, or a present it does not handle
+        kMapStopped,                                          // drawing off after an error
+        kMapError,                                            // exception in this frame
+        kMapFrameResultCount
+    };
+
+    constexpr const char* kMapFrameResultNames[kMapFrameResultCount] = {
+        "drawn", "hidden", "cursor", "no_player", "busy", "not_ready", "stopped", "error"
+    };
+
+    std::atomic<std::uint32_t> g_mapFrames[kMapFrameResultCount];
+    std::atomic<std::uint32_t> g_longFrames[2];               // [0] minimap drawn, [1] not drawn
+    std::atomic<bool> g_lastFrameHadMap{ false };
+
+    // Present thread; counts only while debug_logging is on.
+    void CountMapFrame(MapFrameResult result)
+    {
+        if (!g_hookTimingEnabled.load(std::memory_order_relaxed))
+            return;
+        g_mapFrames[result].fetch_add(1, std::memory_order_relaxed);
+        g_lastFrameHadMap.store(result == kMapDrawn, std::memory_order_relaxed);
+    }
+
+    void AddTiming(int index, std::uint64_t elapsed)
+    {
+        TimingSlot& slot = g_timingSlots[index];
+        slot.calls.fetch_add(1, std::memory_order_relaxed);
+        slot.total.fetch_add(elapsed, std::memory_order_relaxed);
+        std::uint64_t previous = slot.max.load(std::memory_order_relaxed);
+        while (elapsed > previous && !slot.max.compare_exchange_weak(previous, elapsed, std::memory_order_relaxed))
+        {
+        }
+    }
+
+    // Time between presents. Intervals above one second (loading, alt-tab) restart it.
+    struct FramePacing
+    {
+        std::int64_t last = 0;
+        std::int64_t average = 0;                             // running average over about 16 frames
+    };
+    struct FramePacingStep { std::int64_t interval = 0; bool isLong = false; }; // interval 0: nothing to count
+
+    // A frame is long when it takes more than twice the running average before it.
+    FramePacingStep StepFramePacing(FramePacing& pacing, std::int64_t now, std::int64_t ticksPerSecond)
+    {
+        FramePacingStep step;
+        const std::int64_t interval = now - pacing.last;
+        const bool valid = pacing.last != 0 && interval > 0 && interval <= ticksPerSecond;
+        pacing.last = now;
+        if (!valid)
+        {
+            pacing.average = 0;
+            return step;
+        }
+        step.interval = interval;
+        step.isLong = pacing.average != 0 && interval > 2 * pacing.average;
+        pacing.average = pacing.average == 0 ? interval : pacing.average + (interval - pacing.average) / 16;
+        return step;
+    }
+
+    FramePacing g_framePacing;                                // guarded by g_framePacingMutex
+    std::mutex g_framePacingMutex;                            // only taken while debug_logging is on
+
+    // Present thread, at the start of each present. The interval that ends here belongs to the
+    // previous frame, so it counts for what that frame drew.
+    void NotePresentFrame()
+    {
+        if (!g_hookTimingEnabled.load(std::memory_order_relaxed))
+            return;
+        LARGE_INTEGER now{}, frequency{};
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&frequency);
+        const bool hadMap = g_lastFrameHadMap.exchange(false, std::memory_order_relaxed);
+        std::unique_lock<std::mutex> lock(g_framePacingMutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return;
+        const FramePacingStep step = StepFramePacing(g_framePacing, now.QuadPart, frequency.QuadPart);
+        if (step.interval == 0)
+            return;
+        AddTiming(hadMap ? kTimingFrameMapOn : kTimingFrameMapOff, static_cast<std::uint64_t>(step.interval));
+        if (step.isLong)
+            g_longFrames[hadMap ? 0 : 1].fetch_add(1, std::memory_order_relaxed);
+    }
+
     class ScopedTiming
     {
     public:
-        explicit ScopedTiming(int slot) : m_slot(slot)
+        explicit ScopedTiming(int slot, bool measure = true) : m_slot(slot)
         {
-            if (g_hookTimingEnabled.load(std::memory_order_relaxed))
+            if (measure && g_hookTimingEnabled.load(std::memory_order_relaxed))
             {
                 LARGE_INTEGER counter{};
                 QueryPerformanceCounter(&counter);
@@ -1468,15 +1611,10 @@ namespace
                 return;
             LARGE_INTEGER counter{};
             QueryPerformanceCounter(&counter);
-            const std::uint64_t elapsed = counter.QuadPart > m_start ? static_cast<std::uint64_t>(counter.QuadPart - m_start) : 0;
-            TimingSlot& slot = g_timingSlots[m_slot];
-            slot.calls.fetch_add(1, std::memory_order_relaxed);
-            slot.total.fetch_add(elapsed, std::memory_order_relaxed);
-            std::uint64_t previous = slot.max.load(std::memory_order_relaxed);
-            while (elapsed > previous && !slot.max.compare_exchange_weak(previous, elapsed, std::memory_order_relaxed))
-            {
-            }
+            AddTiming(m_slot, counter.QuadPart > m_start ? static_cast<std::uint64_t>(counter.QuadPart - m_start) : 0);
         }
+
+        void Cancel() { m_active = false; }                   // nothing worth counting happened
 
         ScopedTiming(const ScopedTiming&) = delete;
         ScopedTiming& operator=(const ScopedTiming&) = delete;
@@ -1495,9 +1633,17 @@ namespace
             slot.total.store(0, std::memory_order_relaxed);
             slot.max.store(0, std::memory_order_relaxed);
         }
+        for (std::atomic<std::uint32_t>& count : g_mapFrames)
+            count.store(0, std::memory_order_relaxed);
+        for (std::atomic<std::uint32_t>& count : g_longFrames)
+            count.store(0, std::memory_order_relaxed);
     }
 
-    // Update thread. "camera=<calls>/<total ms>/<max us>" per slot, then the window restarts.
+    // Update thread, every 15 s while debug_logging is on; then the window restarts.
+    // Hook timing line: "camera=<calls>/<total ms>/<max us>" per slot.
+    // Minimap frames line: present_us=<average>/<max> (all of the mod's present work), then
+    // frame_ms per mode=<frames>/<average>/<max>/<frames longer than twice the running average>,
+    // then how many presented frames had the minimap, or why they did not.
     void LogHookTimingIfDue(DWORD now)
     {
         if (!g_hookTimingEnabled.load(std::memory_order_relaxed))
@@ -1519,18 +1665,57 @@ namespace
         LARGE_INTEGER frequency{};
         QueryPerformanceFrequency(&frequency);
         const double ticksPerMs = frequency.QuadPart > 0 ? static_cast<double>(frequency.QuadPart) / 1000.0 : 1.0;
-        char text[640];
-        int length = std::snprintf(text, sizeof(text), "[Minimap] hook timing | window_s=%.1f", window / 1000.0);
-        for (int i = 0; i < kTimingSlotCount && length > 0 && length < static_cast<int>(sizeof(text)); ++i)
+        unsigned long long calls[kTimingSlotCount] = {};
+        double totalMs[kTimingSlotCount] = {}, maxMs[kTimingSlotCount] = {};
+        for (int i = 0; i < kTimingSlotCount; ++i)
         {
             TimingSlot& slot = g_timingSlots[i];
-            const std::uint64_t calls = slot.calls.exchange(0, std::memory_order_relaxed);
-            const std::uint64_t total = slot.total.exchange(0, std::memory_order_relaxed);
-            const std::uint64_t max = slot.max.exchange(0, std::memory_order_relaxed);
-            length += std::snprintf(text + length, sizeof(text) - static_cast<std::size_t>(length), " | %s=%llu/%.2fms/%.0fus",
-                kTimingSlotNames[i], static_cast<unsigned long long>(calls), total / ticksPerMs, max * 1000.0 / ticksPerMs);
+            calls[i] = slot.calls.exchange(0, std::memory_order_relaxed);
+            totalMs[i] = slot.total.exchange(0, std::memory_order_relaxed) / ticksPerMs;
+            maxMs[i] = slot.max.exchange(0, std::memory_order_relaxed) / ticksPerMs;
         }
+        const auto averageMs = [&](int i) { return calls[i] != 0 ? totalMs[i] / calls[i] : 0.0; };
+
+        char text[1024];
+        int length = std::snprintf(text, sizeof(text), "[Minimap] hook timing | window_s=%.1f", window / 1000.0);
+        for (int i = 0; i < kTimingFirstFrameSlot && length > 0 && length < static_cast<int>(sizeof(text)); ++i)
+            length += std::snprintf(text + length, sizeof(text) - static_cast<std::size_t>(length), " | %s=%llu/%.2fms/%.0fus",
+                kTimingSlotNames[i], calls[i], totalMs[i], maxMs[i] * 1000.0);
         Log(text);
+
+        length = std::snprintf(text, sizeof(text), "[Minimap] minimap frames | window_s=%.1f | present_us=%.0f/%.0f"
+            " | frame_ms map_on=%llu/%.2f/%.2f/%u | frame_ms map_off=%llu/%.2f/%.2f/%u",
+            window / 1000.0, averageMs(kTimingPresent) * 1000.0, maxMs[kTimingPresent] * 1000.0,
+            calls[kTimingFrameMapOn], averageMs(kTimingFrameMapOn), maxMs[kTimingFrameMapOn],
+            g_longFrames[0].exchange(0, std::memory_order_relaxed),
+            calls[kTimingFrameMapOff], averageMs(kTimingFrameMapOff), maxMs[kTimingFrameMapOff],
+            g_longFrames[1].exchange(0, std::memory_order_relaxed));
+        for (int i = 0; i < kMapFrameResultCount && length > 0 && length < static_cast<int>(sizeof(text)); ++i)
+            length += std::snprintf(text + length, sizeof(text) - static_cast<std::size_t>(length), " | %s=%u",
+                kMapFrameResultNames[i], g_mapFrames[i].exchange(0, std::memory_order_relaxed));
+        Log(text);
+    }
+
+    // Fog worker and Update thread. Only calls that got past the rate limit are counted.
+    void TimedFogTick(std::uint32_t now)
+    {
+        ScopedTiming timing(kTimingFogTick);
+        if (!MinimapFog::Tick(now))
+            timing.Cancel();
+    }
+
+    // Monotonic time in ms with sub-ms steps. GetTickCount moves in steps of about 16 ms, which
+    // would make everything animated per frame uneven.
+    double MonotonicMs()
+    {
+        static const double ticksPerMs = [] {
+            LARGE_INTEGER frequency{};
+            QueryPerformanceFrequency(&frequency);
+            return frequency.QuadPart > 0 ? static_cast<double>(frequency.QuadPart) / 1000.0 : 1.0;
+        }();
+        LARGE_INTEGER counter{};
+        QueryPerformanceCounter(&counter);
+        return static_cast<double>(counter.QuadPart) / ticksPerMs;
     }
 
     std::string Hex(uintptr_t value)
@@ -1716,10 +1901,10 @@ namespace
         }
     }
 
-    bool ReadMarkerVisibility(ModContext* modContext, const char* key)
+    bool ReadMarkerVisibility(ModContext* modContext, const MinimapConfigFile& file, const char* key)
     {
         std::string value = "true", source;
-        if (!TryReadMinimapConfigStringFromFile(modContext, key, value, source) &&
+        if (!TryReadMinimapConfigString(file, key, value, source) &&
             modContext != nullptr && modContext->config.GetString)
             value = modContext->config.GetString("minimap_mod", key, value);
         return ParseConfigBoolean(value, true);
@@ -1732,11 +1917,13 @@ namespace
         return ((ParseConfigInteger(value, 0, 0, 160) + 20) / 40) * 40;
     }
 
+    // Host thread (Activate, Update), never the present thread: file access, parsing, log lines.
     void RefreshMinimapConfig(ModContext* modContext, bool forceLog = false)
     {
+        const MinimapConfigFile file = ReadMinimapConfigFile(modContext); // one read for all keys
         std::string configuredPosition = "bottom-right";
         std::string positionSource = "default";
-        if (!TryReadMinimapConfigStringFromFile(modContext, "position", configuredPosition, positionSource) &&
+        if (!TryReadMinimapConfigString(file, "position", configuredPosition, positionSource) &&
             modContext != nullptr && modContext->config.GetString)
         {
             configuredPosition = modContext->config.GetString("minimap_mod", "position", configuredPosition);
@@ -1745,7 +1932,7 @@ namespace
 
         std::string configuredToggleKey = "F10";
         std::string toggleKeySource = "default";
-        if (!TryReadMinimapConfigStringFromFile(modContext, "toggle_key", configuredToggleKey, toggleKeySource) &&
+        if (!TryReadMinimapConfigString(file, "toggle_key", configuredToggleKey, toggleKeySource) &&
             modContext != nullptr && modContext->config.GetString)
         {
             configuredToggleKey = modContext->config.GetString("minimap_mod", "toggle_key", configuredToggleKey);
@@ -1754,7 +1941,7 @@ namespace
 
         std::string configuredRenderFallback = "true";
         std::string renderFallbackSource = "default";
-        if (!TryReadMinimapConfigStringFromFile(modContext, "render_camera_fallback", configuredRenderFallback, renderFallbackSource) &&
+        if (!TryReadMinimapConfigString(file, "render_camera_fallback", configuredRenderFallback, renderFallbackSource) &&
             modContext != nullptr && modContext->config.GetString)
         {
             configuredRenderFallback = modContext->config.GetString("minimap_mod", "render_camera_fallback", configuredRenderFallback);
@@ -1763,7 +1950,7 @@ namespace
 
         std::string configuredDebugLogging = "false";
         std::string debugLoggingSource = "default";
-        if (!TryReadMinimapConfigStringFromFile(modContext, "debug_logging", configuredDebugLogging, debugLoggingSource) &&
+        if (!TryReadMinimapConfigString(file, "debug_logging", configuredDebugLogging, debugLoggingSource) &&
             modContext != nullptr && modContext->config.GetString)
         {
             configuredDebugLogging = modContext->config.GetString("minimap_mod", "debug_logging", configuredDebugLogging);
@@ -1772,7 +1959,7 @@ namespace
 
         std::string configuredMapSampleStep = "2";
         std::string mapSampleStepSource = "default";
-        if (!TryReadMinimapConfigStringFromFile(modContext, "map_sample_step", configuredMapSampleStep, mapSampleStepSource) &&
+        if (!TryReadMinimapConfigString(file, "map_sample_step", configuredMapSampleStep, mapSampleStepSource) &&
             modContext != nullptr && modContext->config.GetString)
         {
             configuredMapSampleStep = modContext->config.GetString("minimap_mod", "map_sample_step", configuredMapSampleStep);
@@ -1781,7 +1968,7 @@ namespace
 
         std::string configuredMaxIcons = "64";
         std::string maxIconsSource = "default";
-        if (!TryReadMinimapConfigStringFromFile(modContext, "max_icons", configuredMaxIcons, maxIconsSource) &&
+        if (!TryReadMinimapConfigString(file, "max_icons", configuredMaxIcons, maxIconsSource) &&
             modContext != nullptr && modContext->config.GetString)
         {
             configuredMaxIcons = modContext->config.GetString("minimap_mod", "max_icons", configuredMaxIcons);
@@ -1791,7 +1978,7 @@ namespace
         std::string configuredMapLight = "55", configuredSmoothing = "55", ignoredSource;
         std::string configuredIconStyle = "original";
         const auto readOption = [&](const char* key, std::string& value) {
-            if (!TryReadMinimapConfigStringFromFile(modContext, key, value, ignoredSource) &&
+            if (!TryReadMinimapConfigString(file, key, value, ignoredSource) &&
                 modContext != nullptr && modContext->config.GetString)
                 value = modContext->config.GetString("minimap_mod", key, value);
         };
@@ -1807,8 +1994,19 @@ namespace
         readOption("show_hint_markers", configuredHintMarkers);
         readOption("animate_fog", configuredAnimateFog);
         readOption("minimap_size", configuredMinimapSize);
+        std::string configuredHdrWhite = std::to_string(MinimapColor::kHdrWhiteDefault);
+        readOption("hdr_white_nits", configuredHdrWhite);
+        const int hdrWhite = ParseConfigInteger(configuredHdrWhite, MinimapColor::kHdrWhiteDefault, MinimapColor::kHdrWhiteMin, MinimapColor::kHdrWhiteMax);
+        const int previousHdrWhite = g_hdrWhiteNits.exchange(hdrWhite);
         readOption("legacy_render_hooks", configuredLegacyRenderHooks);
         readOption("debug_reveal_map", configuredRevealMap);
+        std::string configuredCaveLog = "true";
+        readOption("cave_detect_log", configuredCaveLog);
+        const bool caveLog = ParseConfigBoolean(configuredCaveLog, true);
+        const bool previousCaveLog = g_caveDetectLog.exchange(caveLog);
+        MinimapCave::SetEnabled(caveLog);
+        std::string configuredLootMenuKey = "F9";
+        readOption("loot_menu_key", configuredLootMenuKey);
         std::string configuredPinHighlight = "true", configuredPinRimClamp = "true", configuredPinRimTicks = "3";
         std::string configuredAltarZones = "true", configuredAltarFallback = "0", configuredLiveHooks = "true";
         readOption("show_pin_highlight", configuredPinHighlight);
@@ -1850,7 +2048,7 @@ namespace
         const int mapLight = ParseConfigInteger(configuredMapLight, 55, 0, 100);
         const int smoothing = ParseConfigInteger(configuredSmoothing, 55, 0, 250);
         const bool worldMapStyle = configuredIconStyle != "original";
-        const bool showWorld = ReadMarkerVisibility(modContext, "show_world_markers");
+        const bool showWorld = ReadMarkerVisibility(modContext, file, "show_world_markers");
         const int previousLight = g_minimapMapLight.exchange(mapLight);
         const int previousSmoothing = g_headingSmoothingMs.exchange(smoothing);
         const bool previousStyle = g_worldMapIconStyle.exchange(worldMapStyle);
@@ -1864,6 +2062,23 @@ namespace
         const int maxIcons = ParseConfigInteger(configuredMaxIcons, MINIMAP_DEFAULT_MAX_DRAWN_POINTS, 8, 128);
         const int previous = g_minimapPlacement.exchange(static_cast<int>(placement));
         const int previousToggleKey = g_minimapToggleKey.exchange(toggleKey);
+        // loot_menu_key: F1, F12, the minimap toggle key and unknown names fall back to F9
+        // (LootMenu::ResolveMenuKey); so does Numpad *, the legacy minimap toggle.
+        // The fallback is F9, or F8 when F9 is the minimap toggle key, so the two never share a key.
+        bool lootMenuKeyFellBack = false;
+        const UINT lootMenuKey = static_cast<UINT>(LootMenu::ResolveMenuKey(configuredLootMenuKey.c_str(),
+            static_cast<std::uint32_t>(toggleKey), &lootMenuKeyFellBack));
+        const UINT previousLootMenuKey = g_lootMenuKey.exchange(lootMenuKey);
+        {
+            std::uint32_t hash = 2166136261u;
+            for (const char ch : configuredLootMenuKey)
+                hash = (hash ^ static_cast<std::uint8_t>(ch)) * 16777619u;
+            const std::uint32_t previousHash = g_lootMenuKeyRawHash.exchange(hash);
+            if (lootMenuKeyFellBack && previousHash != hash)
+                Log("[Minimap] loot menu | loot_menu_key \"" + configuredLootMenuKey +
+                    "\" rejected (F1, F12, the minimap toggle key, Numpad * or unknown); using " +
+                    (lootMenuKey == VK_F8 ? "F8" : "F9"));
+        }
         const bool previousRenderFallback = g_renderCameraFallbackEnabled.exchange(renderFallback);
         const bool previousDebugLogging = g_debugLoggingEnabled.exchange(debugLogging);
         // The modules cannot see g_debugLoggingEnabled; their 15 s status lines follow it.
@@ -1874,10 +2089,10 @@ namespace
         g_hookTimingEnabled.store(debugLogging, std::memory_order_relaxed);
         const int previousMapSampleStep = g_minimapMapSampleStep.exchange(mapSampleStep);
         const int previousMaxIcons = g_minimapMaxDrawnPoints.exchange(maxIcons);
-        const bool showPlayers = ReadMarkerVisibility(modContext, "show_other_players");
-        const bool showPings = ReadMarkerVisibility(modContext, "show_pings");
-        const bool showWaypoints = ReadMarkerVisibility(modContext, "show_waypoints");
-        const bool showDeaths = ReadMarkerVisibility(modContext, "show_death_markers");
+        const bool showPlayers = ReadMarkerVisibility(modContext, file, "show_other_players");
+        const bool showPings = ReadMarkerVisibility(modContext, file, "show_pings");
+        const bool showWaypoints = ReadMarkerVisibility(modContext, file, "show_waypoints");
+        const bool showDeaths = ReadMarkerVisibility(modContext, file, "show_death_markers");
         const bool previousDeaths = g_showDeathMarkers.exchange(showDeaths);
         const bool previousPlayers = g_showOtherPlayers.exchange(showPlayers);
         const bool previousPings = g_showPings.exchange(showPings);
@@ -1898,11 +2113,12 @@ namespace
             previousStyle == worldMapStyle && previousWorld == showWorld &&
             previousPergament == pergamentStyle && previousFlameLevel == flameLevel &&
             previousStaticFallback == staticFallback && previousHintMarkers == hintMarkers &&
-            previousAnimateFog == animateFog && previousMinimapSize == minimapSize &&
+            previousAnimateFog == animateFog && previousMinimapSize == minimapSize && previousHdrWhite == hdrWhite &&
             previousLegacyRenderHooks == legacyRenderHooks && previousRevealMap == revealMap &&
             previousPinHighlight == pinHighlight && previousPinRimClamp == pinRimClamp &&
             previousPinRimTicks == pinRimTicks && previousAltarZones == altarZones &&
-            previousAltarFallback == altarFallback && previousLiveHooks == liveHooks)
+            previousAltarFallback == altarFallback && previousLiveHooks == liveHooks &&
+            previousLootMenuKey == lootMenuKey && previousCaveLog == caveLog)
         {
             return;
         }
@@ -1915,6 +2131,7 @@ namespace
             << " | toggle_key=" << MinimapToggleKeyName(toggleKey)
             << " | toggle_raw=" << configuredToggleKey
             << " | toggle_source=" << toggleKeySource
+            << " | loot_menu_key=" << MinimapToggleKeyName(static_cast<int>(lootMenuKey))
             << " | render_camera_fallback=" << (renderFallback ? "on" : "off")
             << " | render_camera_fallback_source=" << renderFallbackSource
             << " | debug_logging=" << (debugLogging ? "on" : "off")
@@ -1937,6 +2154,7 @@ namespace
             << " | show_hint_markers=" << hintMarkers
             << " | animate_fog=" << animateFog
             << " | minimap_size=" << minimapSize
+            << " | hdr_white_nits=" << hdrWhite
             << " | legacy_render_hooks=" << legacyRenderHooks
             << " | show_pin_highlight=" << pinHighlight
             << " | pin_rim_clamp=" << pinRimClamp
@@ -1945,7 +2163,8 @@ namespace
             << " | altar_zone_fallback=" << altarFallback
             << " | live_hooks=" << (liveHooks ? "on" : "off")
             << (g_liveHooksDecided && liveHooks != g_liveHooksLoaded ? " (restart needed)" : "")
-            << " | debug_reveal_map=" << (revealMap ? "on (WARNING: debug only, unexplored areas are shown)" : "off");
+            << " | debug_reveal_map=" << (revealMap ? "on (WARNING: debug only, unexplored areas are shown)" : "off")
+            << " | cave_detect_log=" << (caveLog ? "on" : "off");
         Log(oss.str());
     }
 
@@ -2006,107 +2225,6 @@ namespace
             return 0;
 
         return static_cast<std::size_t>(nt->OptionalHeader.SizeOfImage);
-    }
-
-    uintptr_t RvaDistance(uintptr_t left, uintptr_t right)
-    {
-        return left > right ? left - right : right - left;
-    }
-
-    bool BytesMatchRva(uintptr_t rva, const std::uint8_t* expected, std::size_t size)
-    {
-        if (g_exeBase == 0 || g_exeImageSize == 0 || rva >= g_exeImageSize || size > g_exeImageSize - rva)
-            return false;
-
-        const auto* current = reinterpret_cast<const std::uint8_t*>(g_exeBase + rva);
-        return std::memcmp(current, expected, size) == 0;
-    }
-
-    uintptr_t ResolvePatternRvaNear(uintptr_t preferredRva, const std::uint8_t* expected, std::size_t size, const char* label)
-    {
-        if (BytesMatchRva(preferredRva, expected, size))
-            return preferredRva;
-
-        if (g_exeBase == 0 || g_exeImageSize == 0 || size == 0 || size > g_exeImageSize)
-        {
-            Log(std::string("[Minimap] unable to scan hook pattern for ") + label);
-            return 0;
-        }
-
-        const uintptr_t start = preferredRva > HOOK_PATTERN_SCAN_RADIUS ? preferredRva - HOOK_PATTERN_SCAN_RADIUS : 0;
-        const uintptr_t rawEnd = preferredRva + HOOK_PATTERN_SCAN_RADIUS;
-        const uintptr_t end = MinValue<uintptr_t>(rawEnd, static_cast<uintptr_t>(g_exeImageSize - size));
-        uintptr_t best = 0;
-        uintptr_t bestDistance = static_cast<uintptr_t>(-1);
-
-        const auto* image = reinterpret_cast<const std::uint8_t*>(g_exeBase);
-        for (uintptr_t rva = start; rva <= end; ++rva)
-        {
-            if (std::memcmp(image + rva, expected, size) != 0)
-                continue;
-
-            const uintptr_t distance = RvaDistance(rva, preferredRva);
-            if (best == 0 || distance < bestDistance)
-            {
-                best = rva;
-                bestDistance = distance;
-            }
-        }
-
-        if (best == 0)
-        {
-            std::ostringstream oss;
-            oss << "[Minimap] hook pattern missing for " << label
-                << " | preferred=" << Hex(preferredRva);
-            Log(oss.str());
-            return 0;
-        }
-
-        std::ostringstream oss;
-        oss << "[Minimap] hook pattern resolved for " << label
-            << " | preferred=" << Hex(preferredRva)
-            << " | resolved=" << Hex(best)
-            << " | delta=" << static_cast<long long>(best) - static_cast<long long>(preferredRva);
-        Log(oss.str());
-        return best;
-    }
-
-    bool TryFindRelativeCallTargetRva(uintptr_t functionRva, std::size_t searchBytes, int ordinal, uintptr_t& outTargetRva)
-    {
-        outTargetRva = 0;
-        if (functionRva == 0 || ordinal <= 0 || g_exeBase == 0 || g_exeImageSize == 0 || functionRva >= g_exeImageSize)
-            return false;
-
-        const std::size_t maxBytes = MinValue<std::size_t>(
-            searchBytes,
-            g_exeImageSize > functionRva ? g_exeImageSize - functionRva : 0
-        );
-        if (maxBytes < 5)
-            return false;
-
-        const auto* code = reinterpret_cast<const std::uint8_t*>(g_exeBase + functionRva);
-        int found = 0;
-        for (std::size_t offset = 0; offset + 5 <= maxBytes; ++offset)
-        {
-            if (code[offset] != 0xE8)
-                continue;
-
-            std::int32_t rel = 0;
-            std::memcpy(&rel, code + offset + 1, sizeof(rel));
-            const auto target = static_cast<std::int64_t>(functionRva) +
-                static_cast<std::int64_t>(offset) + 5 + rel;
-            if (target <= 0 || target >= static_cast<std::int64_t>(g_exeImageSize))
-                continue;
-
-            ++found;
-            if (found == ordinal)
-            {
-                outTargetRva = static_cast<uintptr_t>(target);
-                return true;
-            }
-        }
-
-        return false;
     }
 
     // Looks a system up by name in the static ECS registry ({name, length, function}),
@@ -2510,11 +2628,18 @@ namespace
         return lastWorldDataTick != 0 && GetTickCount() - lastWorldDataTick <= WORLD_DATA_STALE_MS;
     }
 
+    // Age of a GetTickCount() value another thread wrote. It may be newer than `now` (read
+    // earlier): that is age 0, not 49 days.
+    DWORD TickAgeMs(DWORD now, DWORD tick)
+    {
+        const LONG age = static_cast<LONG>(now - tick);
+        return age > 0 ? static_cast<DWORD>(age) : 0;
+    }
+
     bool HasFreshPlayerPosition()
     {
-        const DWORD now = GetTickCount();
         std::lock_guard<std::mutex> lock(g_playerPositionMutex);
-        return g_playerPosition.valid && now - g_playerPosition.lastUpdateTick <= WORLD_DATA_STALE_MS;
+        return g_playerPosition.valid && TickAgeMs(GetTickCount(), g_playerPosition.lastUpdateTick) <= WORLD_DATA_STALE_MS;
     }
 
     bool ShouldDrawMinimapInWorld()
@@ -2734,27 +2859,26 @@ namespace
         return true;
     }
 
-    bool TryReadMinimapConfigStringFromFile(ModContext* modContext, const char* key, std::string& outValue, std::string& outSource)
+    MinimapConfigFile ReadMinimapConfigFile(ModContext* modContext)
     {
-        const std::string configPath = ResolveShroudtopiaConfigPath(modContext);
-        if (configPath.empty() || key == nullptr || key[0] == '\0')
-            return false;
+        MinimapConfigFile file;
+        file.path = ResolveShroudtopiaConfigPath(modContext);
+        file.valid = !file.path.empty() && ReadWholeTextFile(file.path, file.text) &&
+            TryFindJsonObjectBlock(file.text, "minimap_mod", file.blockStart, file.blockEnd);
+        return file;
+    }
 
-        std::string text;
-        if (!ReadWholeTextFile(configPath, text))
-            return false;
-
-        std::size_t blockStart = 0;
-        std::size_t blockEnd = 0;
-        if (!TryFindJsonObjectBlock(text, "minimap_mod", blockStart, blockEnd))
+    bool TryReadMinimapConfigString(const MinimapConfigFile& file, const char* key, std::string& outValue, std::string& outSource)
+    {
+        if (!file.valid || key == nullptr || key[0] == '\0')
             return false;
 
         std::string value;
-        if (!TryFindJsonStringValue(text, blockStart, blockEnd, key, value))
+        if (!TryFindJsonStringValue(file.text, file.blockStart, file.blockEnd, key, value))
             return false;
 
         outValue = value;
-        outSource = configPath;
+        outSource = file.path;
         return true;
     }
 
@@ -2780,6 +2904,7 @@ namespace
         MinimapMarkers::ResetSession();
         MinimapWaypoint::ResetSession();
         MinimapAltars::ResetSession();
+        MinimapCave::ResetSession();
         {
             std::lock_guard<std::mutex> lock(g_liveMarkerMutex);
             g_remotePlayers.clear();
@@ -2998,6 +3123,10 @@ namespace
                 return;
             g_playerPosition = position;
         }
+        // Cave log: a relaxed load while off, else at most one Step per 100 ms (never blocks).
+        if (position.valid)
+            MinimapCave::OnPosition(position.lastUpdateTick, position.x, position.y, position.z, position.channel,
+                position.playerId);
 
         NoteWorldData("player_position");
 
@@ -3026,11 +3155,20 @@ namespace
 
     bool TryGetPlayerPosition(CapturedPlayerPosition& outPosition)
     {
-        const DWORD now = GetTickCount();
         std::lock_guard<std::mutex> lock(g_playerPositionMutex);
-        if (!g_playerPosition.valid || now - g_playerPosition.lastUpdateTick > WORLD_DATA_STALE_MS)
+        if (!g_playerPosition.valid || TickAgeMs(GetTickCount(), g_playerPosition.lastUpdateTick) > WORLD_DATA_STALE_MS)
             return false;
 
+        outPosition = g_playerPosition;
+        return true;
+    }
+
+    // The last accepted sample whatever its age (TryGetPlayerPosition hides samples older than 15 s).
+    bool PeekPlayerPosition(CapturedPlayerPosition& outPosition)
+    {
+        std::lock_guard<std::mutex> lock(g_playerPositionMutex);
+        if (!g_playerPosition.valid)
+            return false;
         outPosition = g_playerPosition;
         return true;
     }
@@ -3070,20 +3208,6 @@ namespace
             y > -2000.0f && y < 5000.0f;
     }
 
-    // The static ECS system registry identifies both the name and function. A short
-    // prologue alone is not unique (the old waypoint search selected another system).
-    bool IsNamedSystemAt(uintptr_t descriptorRva, const char* name, uintptr_t functionRva)
-    {
-        uintptr_t descriptor[3] = {};
-        char actual[64] = {};
-        const std::size_t length = std::strlen(name) + 1;
-        return length <= sizeof(actual) && descriptorRva + sizeof(descriptor) <= g_exeImageSize &&
-            SafeRead(g_exeBase + descriptorRva, descriptor, sizeof(descriptor)) &&
-            descriptor[0] >= g_exeBase && descriptor[0] - g_exeBase + length <= g_exeImageSize &&
-            descriptor[1] == length - 1 && descriptor[2] == g_exeBase + functionRva &&
-            SafeRead(descriptor[0], actual, length) && std::memcmp(actual, name, length) == 0;
-    }
-
     // World-map, custom and tombstone markers are the game's own map UI lists, captured by
     // MinimapMarkers at the entry of clear_map_markers_for_ui. Tests replace the source.
     using WorldMapSnapshotSource = bool (*)(MinimapMarkers::Snapshot& snapshot, DWORD now);
@@ -3114,18 +3238,18 @@ namespace
     }
 
     // The world map hides list markers under fog of war unless their marker type sets
-    // showAboveFogOfWar (not read here), so discovered Main entries (Visible, Completed) need
-    // an explored position. Hints (visibility 1) and the Extra hint-area list exist to point
-    // into unexplored land and the game's knowledge state already filters them, so they pass,
-    // as do player-made entries (custom pins, pings) and tombstones; show_hint_markers still
+    // showAboveFogOfWar (not read here), so discovered entries (Visible, Completed) of the Main
+    // and Extra lists need an explored position. Extra holds the big dungeons, which follow the
+    // same rule as other dungeons. Hints (visibility 1, in either list) exist to point into
+    // unexplored land and the game's knowledge state already filters them, so they pass,
+    // as do player-made entries (custom pins) and tombstones; show_hint_markers still
     // governs hints. Fog that is not live counts as unexplored; debug_reveal_map lifts the gate.
     constexpr float WORLD_MARKER_FOG_THRESHOLD = 128.0f / 255.0f;
 
     bool IsWorldMapMarkerHiddenByFog(const MinimapMarkers::MapMarker& marker, bool fogLive)
     {
         if (marker.category == MinimapMarkers::Category::Custom || marker.category == MinimapMarkers::Category::Death ||
-            marker.category == MinimapMarkers::Category::Extra || marker.visibility == MinimapMarkers::Hint ||
-            marker.key == WORLD_MAP_PING || g_debugRevealMap.load())
+            marker.visibility == MinimapMarkers::Hint || g_debugRevealMap.load())
             return false;
         return !fogLive || MinimapFog::SampleRevealed(marker.x, marker.z) < WORLD_MARKER_FOG_THRESHOLD;
     }
@@ -3172,50 +3296,6 @@ namespace
         return deaths;
     }
 
-    const std::array<std::uint8_t, 16> g_playerUiDataExpected = {
-        0x48, 0x8B, 0xC4, 0x48, 0x89, 0x48, 0x08, 0x55, 0x53, 0x48, 0x8D, 0xA8, 0x98, 0xFE, 0xFF, 0xFF
-    };
-
-    bool HasVerifiedLiveMarkerLayout()
-    {
-        // Pin the record size, lookup arguments/targets and BasicPlayerInfos
-        // slot layout as well as the named systems. Fail closed after updates.
-        const std::uint8_t recordSize[] = { 0x41, 0xB8, 0x98, 0x00, 0x00, 0x00 };
-        const std::uint8_t initCall[] = { 0xE8, 0xEE, 0xB0, 0x62, 0x00 };
-        const std::uint8_t lookup[] = {
-            0x49, 0x8B, 0x0C, 0x24, 0x48, 0x8B, 0x7C, 0x24, 0x50, 0xE8, 0x2F, 0x3C, 0x62, 0x00,
-            0x48, 0x8B, 0xD0, 0x48, 0x8D, 0x8D, 0xE0, 0x00, 0x00, 0x00, 0x45, 0x8B, 0xCE,
-            0x4C, 0x8B, 0xC7, 0xE8, 0x8A, 0x78, 0x61, 0x00
-        };
-        const std::uint8_t playerInfo[] = {
-            0x48, 0x8B, 0x54, 0x24, 0x30, 0x8B, 0x52, 0x04, 0x85, 0xD2, 0x74, 0x1E,
-            0x4C, 0x8B, 0x44, 0x24, 0x28, 0x48, 0x8D, 0x8D, 0x78, 0x01, 0x00, 0x00, 0xE8, 0x22, 0x41, 0x08, 0x00
-        };
-        const std::uint8_t slots[] = {
-            0x8D, 0x42, 0xFF, 0x3D, 0xFE, 0x03, 0x00, 0x00, 0x77, 0x19, 0x4C, 0x8D, 0x0C, 0x40,
-            0x49, 0xC1, 0xE1, 0x05, 0x43, 0x39, 0x14, 0x01
-        };
-        const std::uint8_t world[] = { 0x48, 0x8B, 0x41, 0x30, 0xC3 };
-        const std::uint8_t waypointLookup[] = {
-            0x49, 0x8B, 0x0E, 0x48, 0x8B, 0x7C, 0x24, 0x48, 0x8B, 0x1C, 0x1E, 0xE8, 0x68, 0xB2,
-            0x62, 0x00, 0x48, 0x8B, 0xD0, 0x48, 0x8D, 0x4C, 0x24, 0x20, 0x44, 0x8B, 0xCB,
-            0x4C, 0x8B, 0xC7, 0xE8, 0xC5, 0xEE, 0x61, 0x00
-        };
-        const std::uint8_t waypointPosition[] = {
-            0x0F, 0x10, 0x4A, 0x08, 0xF2, 0x0F, 0x10, 0x42, 0x18
-        };
-        return IsNamedSystemAt(0x1D50090, "update_ui_data", 0x2AF690) &&
-            IsNamedSystemAt(0x1D4B0B0, "player_waypoints_ui", 0x2A8370) &&
-            BytesMatchRva(0x2AF6B4, recordSize, sizeof(recordSize)) &&
-            BytesMatchRva(0x2AF6CD, initCall, sizeof(initCall)) &&
-            BytesMatchRva(0x2AF9F3, lookup, sizeof(lookup)) &&
-            BytesMatchRva(0x2AFD41, playerInfo, sizeof(playerInfo)) &&
-            BytesMatchRva(0x333E50, slots, sizeof(slots)) &&
-            BytesMatchRva(0x8D3630, world, sizeof(world)) &&
-            BytesMatchRva(0x2A83B8, waypointLookup, sizeof(waypointLookup)) &&
-            BytesMatchRva(0x2A83FB, waypointPosition, sizeof(waypointPosition));
-    }
-
     float QuaternionYawFromMemory(const float quaternion[4])
     {
         const float qx = quaternion[0];
@@ -3225,7 +3305,7 @@ namespace
         return std::atan2(2.0f * (qw * qy + qx * qz), 1.0f - 2.0f * (qy * qy + qz * qz));
     }
 
-    bool TryPublishLocalCameraTransform(uintptr_t playerAddress, uintptr_t cameraAddress)
+    bool TryPublishLocalCameraTransform(uintptr_t playerAddress, uintptr_t cameraAddress, std::uint32_t playerId = 0)
     {
         struct Transform
         {
@@ -3252,6 +3332,7 @@ namespace
         position.z = player.xyz[2];
         position.source = cameraAddress;
         position.channel = 30;
+        position.playerId = playerId;
         position.headingRadians = QuaternionYawFromMemory(normalized);
         position.hasHeading = true;
         position.valid = true;
@@ -3260,8 +3341,11 @@ namespace
         return true;
     }
 
-    bool TryReadLocalCameraRecord(void* ctx, uintptr_t (&record)[10])
+    // verifiedId: the local player's entity id when the record is proven to be theirs, else 0.
+    bool TryReadLocalCameraRecord(void* ctx, uintptr_t (&record)[10], std::uint32_t* verifiedId = nullptr)
     {
+        if (verifiedId != nullptr)
+            *verifiedId = 0;
         if (g_iterInit == nullptr || g_iterNext == nullptr || ctx == nullptr)
             return false;
 
@@ -3269,9 +3353,10 @@ namespace
         std::uint64_t privateContext[2] = {};
         if (!SafeRead(reinterpret_cast<uintptr_t>(ctx), privateContext, sizeof(privateContext)))
             return false;
-        // Only the local player's entity carries LocalPlayerData (+0x18) and a
-        // LocalPlayerCameraTransform (+0x30); keep the first such record in case the
-        // entity-id filter below no longer matches this build's layout.
+        // LocalPlayerData (+0x18) and LocalPlayerCameraTransform (+0x30) are world resources:
+        // every networked player's record points at them, and only the entity-id filter below
+        // picks our own player. The first record stays as a display fallback when the filter finds
+        // nobody or its layout is unknown; it is never verified (docs/loot-menu.md 9.9).
         uintptr_t fallback[10] = {};
         bool hasFallback = false;
         __try
@@ -3287,11 +3372,17 @@ namespace
                     std::memcpy(fallback, record, sizeof(fallback));
                     hasFallback = true;
                 }
-                const auto entities = *reinterpret_cast<uintptr_t*>(privateContext[0] + 0x7E0);
+                if (g_cameraEntityList == 0)
+                    continue;
+                const auto entities = *reinterpret_cast<uintptr_t*>(privateContext[0] + g_cameraEntityList);
                 const auto id = *reinterpret_cast<std::uint32_t*>(entities + (index - 1) * 0x10);
                 // Same local-player filter used by player_camera_transform.
-                if (id == *reinterpret_cast<std::uint32_t*>(record[3] + 4))
+                if (id == *reinterpret_cast<std::uint32_t*>(record[3] + LocalPlayerLayout::kLocalIdOffset))
+                {
+                    if (verifiedId != nullptr)
+                        *verifiedId = id;
                     return true;
+                }
             }
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
@@ -3323,10 +3414,11 @@ namespace
     {
         ScopedTiming timing(kTimingCamera);
         uintptr_t record[10] = {};
+        std::uint32_t playerId = 0;
         // player_camera_transform: +0x10 RenderTransform, +0x18 LocalPlayerData,
         // +0x30 LocalPlayerCameraTransform. Both transforms have fixed xyz + quaternion.
-        const bool captured = TryReadLocalCameraRecord(ctx, record) &&
-            TryPublishLocalCameraTransform(record[2], record[6]);
+        const bool captured = TryReadLocalCameraRecord(ctx, record, &playerId) &&
+            TryPublishLocalCameraTransform(record[2], record[6], playerId);
         static DWORD lastDiagnosticTick = 0;
         const DWORD now = GetTickCount();
         if (!captured && g_debugLoggingEnabled.load() && now - lastDiagnosticTick >= 5000)
@@ -3894,7 +3986,7 @@ namespace
         return true;
     }
 
-    // Steam client 1076226: update_ui_data's declared RenderTransform lookup.
+    // Client 1076226 (not installed any more): update_ui_data's declared RenderTransform lookup.
     // Keep all foreign calls and pointer access on the ECS callback thread.
     // The POD output survives the SEH boundary; no foreign pointer is published.
     bool ReadRemotePlayers(void* ctx, MinimapLive::Marker* output, std::size_t& count, DWORD now)
@@ -4328,31 +4420,38 @@ namespace
         return SafeReadValue(reinterpret_cast<uintptr_t>(createInfo), outInfo);
     }
 
+    void ForgetSwapchainLocked(uintptr_t handle)
+    {
+        g_swapchains.erase(
+            std::remove_if(
+                g_swapchains.begin(),
+                g_swapchains.end(),
+                [handle](const SwapchainRuntimeInfo& existing)
+                {
+                    return existing.handle == handle;
+                }),
+            g_swapchains.end());
+    }
+
     void RememberSwapchainCreate(void* device, const VkSwapchainCreateInfoKHR* createInfo, void* swapchain, std::int32_t result)
     {
-        if (result != 0 || createInfo == nullptr || swapchain == nullptr)
+        if (result != 0 || swapchain == nullptr)
             return;
-
-        VkSwapchainCreateInfoKHR info{};
-        if (!TryCopySwapchainCreateInfo(createInfo, info))
-            return;
-
-        std::lock_guard<std::mutex> lock(g_swapchainMutex);
-        if (info.oldSwapchain != nullptr)
-        {
-            const uintptr_t oldHandle = reinterpret_cast<uintptr_t>(info.oldSwapchain);
-            g_swapchains.erase(
-                std::remove_if(
-                    g_swapchains.begin(),
-                    g_swapchains.end(),
-                    [oldHandle](const SwapchainRuntimeInfo& existing)
-                    {
-                        return existing.handle == oldHandle;
-                    }),
-                g_swapchains.end());
-        }
 
         const uintptr_t handle = reinterpret_cast<uintptr_t>(swapchain);
+        VkSwapchainCreateInfoKHR info{};
+        const bool known = TryCopySwapchainCreateInfo(createInfo, info);
+
+        std::lock_guard<std::mutex> lock(g_swapchainMutex);
+        if (!known)
+        {
+            // Handles are reused: an older record would give this swapchain a wrong color space.
+            ForgetSwapchainLocked(handle);
+            return;
+        }
+        if (info.oldSwapchain != nullptr)
+            ForgetSwapchainLocked(reinterpret_cast<uintptr_t>(info.oldSwapchain));
+
         SwapchainRuntimeInfo* runtime = FindSwapchainLocked(handle);
         if (runtime == nullptr)
         {
@@ -4363,7 +4462,9 @@ namespace
         runtime->handle = handle;
         runtime->device = reinterpret_cast<uintptr_t>(device);
         runtime->generation = ++g_swapchainGeneration;
+        runtime->createInfoKnown = true;
         runtime->format = info.imageFormat;
+        runtime->colorSpace = info.imageColorSpace;
         runtime->width = info.imageExtent.width;
         runtime->height = info.imageExtent.height;
         runtime->minImageCount = info.minImageCount;
@@ -4415,6 +4516,16 @@ namespace
 
         outInfo = *runtime;
         return true;
+    }
+
+    // True when BuildVulkanMinimapRendererLocked can draw on this swapchain as it is now. Nothing
+    // is remembered, so a recreated swapchain counts at once, also while no frame draws anything.
+    bool HasSupportedOutput(uintptr_t swapchain)
+    {
+        std::lock_guard<std::mutex> lock(g_swapchainMutex);
+        const SwapchainRuntimeInfo* runtime = FindSwapchainLocked(swapchain);
+        return runtime != nullptr &&
+            MinimapColor::Classify(runtime->createInfoKnown, runtime->format, runtime->colorSpace) != MinimapColor::Output::Off;
     }
 
     std::size_t FindVulkanTableOffset(uintptr_t table, uintptr_t function)
@@ -4945,12 +5056,20 @@ namespace
         write.pImageInfo = &imageDescriptor;
         renderer.fns.updateDescriptorSets(device, 1, &write, 0, nullptr);
 
+        // HDR10: same vertex shader, texture and descriptor, but a built-in fragment shader
+        // (shaders/classic_frame_hdr.hlsl) with premultiplied output and the white level.
+        const bool hdr = renderer.output == MinimapColor::Output::Hdr10;
         std::vector<std::uint8_t> vertexShader;
         std::vector<std::uint8_t> fragmentShader;
         if (!TryReadFrameShader("embervale_minimap_frame.vert.spv", vertexShader) ||
-            !TryReadFrameShader("embervale_minimap_frame.frag.spv", fragmentShader))
+            (!hdr && !TryReadFrameShader("embervale_minimap_frame.frag.spv", fragmentShader)))
         {
             return false;
+        }
+        if (hdr)
+        {
+            const auto* code = reinterpret_cast<const std::uint8_t*>(MinimapGpu::kClassicFrameHdrFragSpv);
+            fragmentShader.assign(code, code + MinimapGpu::kClassicFrameHdrFragSpvSize);
         }
 
         void* vertexModule = nullptr;
@@ -4965,15 +5084,18 @@ namespace
             return false;
         }
 
-        VkPushConstantRange pushRange{};
-        pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
-        pushRange.size = sizeof(float) * 8;
+        VkPushConstantRange pushRanges[2]{};
+        pushRanges[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+        pushRanges[0].size = sizeof(float) * 8;
+        pushRanges[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        pushRanges[1].offset = pushRanges[0].size;
+        pushRanges[1].size = sizeof(float);
         void* setLayoutForPipeline = setLayout;
         VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
         pipelineLayoutInfo.setLayoutCount = 1;
         pipelineLayoutInfo.pSetLayouts = &setLayoutForPipeline;
-        pipelineLayoutInfo.pushConstantRangeCount = 1;
-        pipelineLayoutInfo.pPushConstantRanges = &pushRange;
+        pipelineLayoutInfo.pushConstantRangeCount = hdr ? 2 : 1;
+        pipelineLayoutInfo.pPushConstantRanges = pushRanges;
         void* pipelineLayout = nullptr;
         if (renderer.fns.createPipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS || pipelineLayout == nullptr)
         {
@@ -5009,6 +5131,12 @@ namespace
         blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        if (hdr)
+        {
+            blendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;     // keep the swapchain alpha
+            blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        }
         VkPipelineColorBlendStateCreateInfo blend{};
         blend.attachmentCount = 1;
         blend.pAttachments = &blendAttachment;
@@ -5062,6 +5190,8 @@ namespace
 
         if (g_renderer.pergament)
             g_renderer.pergament->Destroy();
+        if (g_renderer.menu)
+            g_renderer.menu->Destroy();
 
         if (device != nullptr)
         {
@@ -5130,6 +5260,7 @@ namespace
         }
 
         g_renderer = VulkanMinimapRenderer{};
+        g_lootMenuRendererFailed.store(false);      // the next renderer may try the menu again
     }
 
     bool FetchRendererSwapchainImages(VulkanMinimapRenderer& renderer, const SwapchainRuntimeInfo& snapshot)
@@ -5192,6 +5323,7 @@ namespace
         // A known creation or changed image set must invalidate cached resources.
         return renderer.ready && renderer.device == snapshot.device &&
             renderer.swapchain == snapshot.handle && renderer.format == format &&
+            renderer.colorSpace == snapshot.colorSpace &&
             renderer.width == width && renderer.height == height &&
             renderer.swapchainGeneration == snapshot.generation &&
             (snapshot.images.empty() || renderer.images == snapshot.images);
@@ -5245,9 +5377,10 @@ namespace
         target.queueFamilyIndex = renderer.queueFamilyIndex;
         target.renderPass = reinterpret_cast<void*>(renderer.renderPass);
         target.colorFormat = renderer.format;
+        target.hdr10 = renderer.output == MinimapColor::Output::Hdr10;
         target.width = renderer.width;
         target.height = renderer.height;
-        target.imageCount = static_cast<std::uint32_t>(renderer.images.size());
+        target.imageCount = static_cast<std::uint32_t>(renderer.commandBuffers.size()); // frame slots
         // Without these the renderer tries memory types in index order, which can place the
         // textures in system memory and maps non-host-visible types on the way.
         MinimapVk::VkPhysicalDeviceMemoryProperties memoryProperties{};
@@ -5400,15 +5533,29 @@ namespace
             (renderer.pergamentReady ? "pergament-gpu" : "clear-attachment-widget"));
     }
 
+    void LogUnsupportedOutputOnceLocked(const SwapchainRuntimeInfo& snapshot)
+    {
+        if (g_unsupportedOutputSwapchain == snapshot.handle && g_unsupportedOutputGeneration == snapshot.generation)
+            return;
+        g_unsupportedOutputSwapchain = snapshot.handle;
+        g_unsupportedOutputGeneration = snapshot.generation;
+        std::ostringstream oss;
+        oss << "[Minimap] overlay off: unsupported swapchain output | swapchain=" << Hex(snapshot.handle);
+        if (snapshot.createInfoKnown)
+            oss << " | format=" << snapshot.format << " | color_space=" << snapshot.colorSpace;
+        else
+            oss << " | create info missing";
+        Log(oss.str());
+    }
+
     bool BuildVulkanMinimapRendererLocked(const SwapchainRuntimeInfo& snapshot)
     {
         const std::uint32_t fallbackWidth = static_cast<std::uint32_t>(MaxValue(1, GetSystemMetrics(SM_CXSCREEN)));
         const std::uint32_t fallbackHeight = static_cast<std::uint32_t>(MaxValue(1, GetSystemMetrics(SM_CYSCREEN)));
         const std::uint32_t width = snapshot.width != 0 ? snapshot.width : fallbackWidth;
         const std::uint32_t height = snapshot.height != 0 ? snapshot.height : fallbackHeight;
-        const std::uint32_t format = snapshot.format != 0 ? snapshot.format : 37;
 
-        if (RendererMatchesSwapchain(g_renderer, snapshot, width, height, format))
+        if (RendererMatchesSwapchain(g_renderer, snapshot, width, height, snapshot.format))
         {
             const bool pergamentStyle = g_mapStylePergament.load();
             if (g_renderer.mapStylePergament != pergamentStyle)
@@ -5418,10 +5565,22 @@ namespace
 
         DestroyVulkanMinimapRendererLocked();
 
+        // After the teardown: no pipeline made for another output survives. Off creates nothing
+        // and submits nothing; the next frame checks again, so a supported swapchain works at once.
+        const MinimapColor::Output output = MinimapColor::Classify(snapshot.createInfoKnown, snapshot.format, snapshot.colorSpace);
+        if (output == MinimapColor::Output::Off)
+        {
+            LogUnsupportedOutputOnceLocked(snapshot);
+            return false;
+        }
+
         g_renderer.device = snapshot.device;
         g_renderer.swapchain = snapshot.handle;
         g_renderer.swapchainGeneration = snapshot.generation;
-        g_renderer.format = format;
+        g_renderer.format = snapshot.format;
+        g_renderer.colorSpace = snapshot.colorSpace;
+        g_renderer.output = output;
+        g_renderer.hdrWhite = static_cast<float>(g_hdrWhiteNits.load());
         g_renderer.width = width;
         g_renderer.height = height;
 
@@ -5517,7 +5676,7 @@ namespace
             g_renderer.framebuffers[index] = reinterpret_cast<uintptr_t>(framebuffer);
         }
 
-        g_renderer.commandBuffers.assign(g_renderer.images.size(), 0);
+        g_renderer.commandBuffers.assign(FrameSlotCount(g_renderer.images.size()), 0);
         VkCommandBufferAllocateInfo allocateInfo{};
         allocateInfo.commandPool = reinterpret_cast<void*>(g_renderer.commandPool);
         allocateInfo.commandBufferCount = static_cast<std::uint32_t>(g_renderer.commandBuffers.size());
@@ -5542,7 +5701,7 @@ namespace
             g_renderer.renderCompleteSemaphores[index] = reinterpret_cast<uintptr_t>(semaphore);
         }
 
-        g_renderer.submissionFences.assign(g_renderer.images.size(), 0);
+        g_renderer.submissionFences.assign(g_renderer.commandBuffers.size(), 0);
         VkFenceCreateInfo fenceInfo{};
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         for (std::size_t index = 0; index < g_renderer.submissionFences.size(); ++index)
@@ -5558,7 +5717,7 @@ namespace
         }
 
         g_renderer.mapStylePergament = g_mapStylePergament.load();
-        g_renderer.createdTick = GetTickCount();
+        g_renderer.createdMs = MonotonicMs();
         g_renderer.pergamentReady = g_renderer.mapStylePergament && TryCreatePergamentRendererGuarded(g_renderer);
         g_renderer.ready = true;
 
@@ -5567,9 +5726,13 @@ namespace
             << " | swapchain=" << Hex(g_renderer.swapchain)
             << " | extent=" << g_renderer.width << "x" << g_renderer.height
             << " | format=" << g_renderer.format
-            << " | images=" << g_renderer.images.size()
+            << " | color_space=" << g_renderer.colorSpace
+            << " | output=" << MinimapColor::OutputName(g_renderer.output);
+        if (g_renderer.output == MinimapColor::Output::Hdr10)
+            oss << " | hdr_white=" << g_renderer.hdrWhite;
+        oss << " | images=" << g_renderer.images.size()
             << " | queue_family=" << g_renderer.queueFamilyIndex
-            << " | command_sync=per-image-fence"
+            << " | command_sync=frame-slot-fence | frame_slots=" << g_renderer.commandBuffers.size()
             << " | draw=" << (g_renderer.pergamentReady ? "pergament-gpu" : "clear-attachment-widget")
             << " | shroud=" << (g_renderer.pergamentReady && g_renderer.pergament->HasShroud() ? "on" : "off")
             << " | contours=" << (g_renderer.pergamentReady && g_renderer.pergament->HasContours() ? "on" : "off");
@@ -5611,16 +5774,30 @@ namespace
         return true;
     }
 
-    void CmdClearRects(VulkanMinimapRenderer& renderer, void* commandBuffer, float red, float green, float blue, float alpha, const std::vector<VkClearRect>& rects)
+    // Every classic colour goes through here. The colours are sRGB values.
+    VkClearAttachment ClearAttachmentFor(VulkanMinimapRenderer& renderer, float red, float green, float blue, float alpha)
     {
-        if (rects.empty())
-            return;
-
         VkClearAttachment attachment{};
         attachment.clearValue.color.float32[0] = red;
         attachment.clearValue.color.float32[1] = green;
         attachment.clearValue.color.float32[2] = blue;
         attachment.clearValue.color.float32[3] = alpha;
+        if (renderer.output == MinimapColor::Output::Hdr10)
+        {
+            if (!renderer.hdrColors)
+                renderer.hdrColors = std::make_unique<MinimapColor::Hdr10ColorCache>();
+            const float* pq = renderer.hdrColors->Get(red, green, blue, renderer.hdrWhite);
+            std::copy(pq, pq + 3, attachment.clearValue.color.float32);
+        }
+        return attachment;
+    }
+
+    void CmdClearRects(VulkanMinimapRenderer& renderer, void* commandBuffer, float red, float green, float blue, float alpha, const std::vector<VkClearRect>& rects)
+    {
+        if (rects.empty())
+            return;
+
+        const VkClearAttachment attachment = ClearAttachmentFor(renderer, red, green, blue, alpha);
 
         renderer.fns.cmdClearAttachments(commandBuffer, 1, &attachment, static_cast<std::uint32_t>(rects.size()), rects.data());
     }
@@ -5650,11 +5827,7 @@ namespace
         if (width <= 0 || height <= 0)
             return;
 
-        VkClearAttachment attachment{};
-        attachment.clearValue.color.float32[0] = red;
-        attachment.clearValue.color.float32[1] = green;
-        attachment.clearValue.color.float32[2] = blue;
-        attachment.clearValue.color.float32[3] = alpha;
+        const VkClearAttachment attachment = ClearAttachmentFor(renderer, red, green, blue, alpha);
 
         VkClearRect rect{};
         rect.rect.offset.x = x;
@@ -6633,7 +6806,66 @@ namespace
 
         const std::string shroud = TryLoadMapLayer(directories, "embervale_shroud_1280.bin", &MinimapLayers::LoadShroudLayer, g_shroudLayer);
         const std::string height = TryLoadMapLayer(directories, "embervale_height_1280.u16", &MinimapLayers::LoadHeightLayer, g_heightLayer);
+        g_heightLayerStatus = height;
         Log("[Minimap] loaded map layers | shroud=" + shroud + " | height=" + height);
+    }
+
+    void CaveLogSink(const char* line)
+    {
+        if (line != nullptr)
+            Log(line);
+    }
+
+    // Cave detection, step 1 (docs/cave-detect.md): log lines only, nothing is drawn. Update
+    // thread. No game read: the position comes from PublishPlayerPosition, the rest from the
+    // fog and marker modules' own state.
+    void ServiceCaveDetect(DWORD now)
+    {
+        if (!MinimapCave::IsEnabled())
+            return;
+        CapturedPlayerPosition position{};
+        const bool havePosition = PeekPlayerPosition(position);
+
+        // Once per process: the layers are loaded once and never freed, so the pointers stay valid.
+        static bool layersPublished = false;
+        static std::string heightStatus;
+        if (!layersPublished && (g_worldSessionReady.load() || havePosition))
+        {
+            EnsureMapLayersLoaded();
+            constexpr std::size_t cells = static_cast<std::size_t>(MinimapCoords::kLayerSize) * MinimapCoords::kLayerSize;
+            std::lock_guard<std::mutex> lock(g_mapLayersMutex);
+            heightStatus = g_heightLayerStatus;
+            if (g_heightLayer.size == MinimapCoords::kLayerSize && g_heightLayer.values.size() == cells)
+                MinimapCave::SetHeightLayer(g_heightLayer.values.data(), g_heightLayer.size, g_heightLayer.worldSize);
+            else if (heightStatus == "ok")
+                heightStatus = "unexpected size";
+            if (g_shroudLayer.size == MinimapCoords::kLayerSize && g_shroudLayer.level.size() == cells)
+                MinimapCave::SetShroudLevels(g_shroudLayer.level.data(), g_shroudLayer.size);
+            layersPublished = true;
+        }
+
+        MinimapCave::Context ctx;
+        if (havePosition)
+        {
+            ctx.posValid = true;
+            ctx.posAgeMs = TickAgeMs(now, position.lastUpdateTick);
+            ctx.channel = position.channel;
+            ctx.channelName = position.channel == 30 ? "camera" : PlayerPositionChannelName(position.channel);
+            ctx.posVerified = position.playerId != 0;
+        }
+        const bool fogCapture = MinimapFog::GetStatus().enabled;
+        ctx.fogGate = !fogCapture ? -1 : (g_fogGate.rva != 0 ? 1 : 0);
+        ctx.gateRva = g_fogGate.rva;
+        ctx.gateOffset = g_fogGate.flagOffset;
+        ctx.gateMask = g_fogGate.mask;
+        if (fogCapture)
+            ctx.revealKnown = MinimapFog::LocalRevealAge(now, ctx.revealAgeMs);
+        const MinimapMarkers::Status markers = MinimapMarkers::GetStatus();
+        ctx.markerHookAgeMs = markers.lastAttemptTick != 0 ? TickAgeMs(now, markers.lastAttemptTick) : MinimapCave::kNever;
+        ctx.markerValidAgeMs = markers.lastValidTick != 0 ? TickAgeMs(now, markers.lastValidTick) : MinimapCave::kNever;
+        ctx.markers = !markers.enabled ? 0 : markers.disabled ? 1 : ctx.markerValidAgeMs <= 2000 ? 2 : 3;
+        ctx.heightStatus = heightStatus.empty() ? nullptr : heightStatus.c_str();
+        MinimapCave::Service(now, ctx, &CaveLogSink);
     }
 
     bool TryResolveFrameRgbaDimensions(std::streamoff byteSize, int& outTextureSize)
@@ -7503,11 +7735,9 @@ namespace
             int unknownCount = 0;
             for (const auto& marker : CopyWorldMapMarkers(now))
             {
-                // Dedicated ping capture preserves per-sender expiry and toggles.
-                if (marker.key == WORLD_MAP_PING && (g_liveMarkerLayoutSupported || !g_showPings.load())) continue;
                 std::uint32_t known = 0;
                 const std::uint32_t kind = marker.custom ? 11 :
-                    marker.key == WORLD_MAP_FLAME_ALTAR ? 31 : marker.key == WORLD_MAP_PING ? 13 :
+                    marker.key == WORLD_MAP_FLAME_ALTAR || marker.key == WORLD_MAP_START_FLAME ? 31 :
                     marker.key == 0 ? 12 : TryResolveKnownMarkerIconKey(marker.key, known) ? known : 55;
                 if (debugKeys && kind == 55 && unknownCount < 6)
                 {
@@ -8185,6 +8415,11 @@ namespace
             0,
             sizeof(push),
             push);
+        if (renderer.output == MinimapColor::Output::Hdr10)
+        {
+            renderer.fns.cmdPushConstants(commandBuffer, reinterpret_cast<void*>(renderer.framePipelineLayout),
+                VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(push), sizeof(renderer.hdrWhite), &renderer.hdrWhite);
+        }
         renderer.fns.cmdDraw(commandBuffer, 6, 1, 0, 0);
         return true;
     }
@@ -8473,22 +8708,25 @@ namespace
         }
     }
 
-    float SmoothMapHeading(VulkanMinimapRenderer& renderer, float heading, bool valid, DWORD now)
+    // nowMs comes from MonotonicMs. With GetTickCount, frames shorter than its 16 ms step would
+    // not turn the map at all and the next one would turn it twice as far.
+    float SmoothMapHeading(VulkanMinimapRenderer& renderer, float heading, bool valid, double nowMs)
     {
         const int smoothingMs = g_headingSmoothingMs.load();
         const auto session = g_worldSessionGeneration.load();
+        const double elapsedMs = nowMs - renderer.mapHeadingMs;
         if (!valid || !renderer.mapHeadingValid || renderer.mapHeadingSession != session ||
-            now - renderer.mapHeadingTick > 1000 || smoothingMs == 0)
+            elapsedMs < 0.0 || elapsedMs > 1000.0 || smoothingMs == 0)
             renderer.mapHeading = valid ? heading : 0.0f;
         else
         {
             constexpr float turn = 6.28318530718f;
             const float delta = std::remainder(heading - renderer.mapHeading, turn);
-            const float alpha = 1.0f - std::exp(-static_cast<float>(now - renderer.mapHeadingTick) / smoothingMs);
+            const float alpha = 1.0f - std::exp(-static_cast<float>(elapsedMs) / smoothingMs);
             renderer.mapHeading = std::remainder(renderer.mapHeading + delta * alpha, turn);
         }
         renderer.mapHeadingValid = valid;
-        renderer.mapHeadingTick = now;
+        renderer.mapHeadingMs = nowMs;
         renderer.mapHeadingSession = session;
         return renderer.mapHeading;
     }
@@ -8522,7 +8760,7 @@ namespace
         const float centerX = FixedToWorld(playerPosition.x);
         const float centerZ = FixedToWorld(playerPosition.z);
         MinimapFog::SetLocalPlayerPosition(centerX, centerZ, GetTickCount());
-        const float mapHeading = SmoothMapHeading(renderer, playerPosition.headingRadians, playerPosition.hasHeading, GetTickCount());
+        const float mapHeading = SmoothMapHeading(renderer, playerPosition.headingRadians, playerPosition.hasHeading, MonotonicMs());
         // The static catalog ignores discovery; it is an explicit opt-in for when the game's
         // own world-map list cannot be read.
         if (g_allowStaticPoiFallback.load() && g_showWorldMarkers.load() && !MinimapMarkers::IsAvailable())
@@ -8614,21 +8852,13 @@ namespace
             case MinimapMarkers::Category::Extra:
                 if (!showWorld)
                     continue;
-                input.kind = MinimapGpu::MarkerKind::HintArea;
+                input.kind = MinimapGpu::MarkerKind::BigDungeon;
                 break;
             case MinimapMarkers::Category::Main:
             default:
                 if (!showWorld)
                     continue;
                 input.kind = MinimapGpu::MarkerKind::MapMarker;
-                if (marker.key == WORLD_MAP_PING)
-                {
-                    // The dedicated ping capture keeps per-sender expiry when it is available.
-                    if (g_liveMarkerLayoutSupported || !g_showPings.load())
-                        continue;
-                    input.kind = MinimapGpu::MarkerKind::Ping;
-                    input.key = 0;
-                }
                 break;
             }
             markers.push_back(input);
@@ -8643,7 +8873,7 @@ namespace
         for (const MinimapMarkers::MapMarker& marker : snapshot.markers)
         {
             std::uint32_t known = 0;
-            if (missing.size() < 8 && marker.key != 0 && marker.key != WORLD_MAP_PING &&
+            if (missing.size() < 8 && marker.key != 0 &&
                 std::find(missing.begin(), missing.end(), marker.key) == missing.end() &&
                 !TryResolveKnownMarkerIconKey(marker.key, known))
                 missing.push_back(marker.key);
@@ -8658,12 +8888,13 @@ namespace
     }
 
     // Records the Pergament disc. False means "use the classic widget for this frame".
-    bool DrawMinimapWidgetPergament(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t imageIndex)
+    bool DrawMinimapWidgetPergament(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t frameSlot)
     {
         if (!renderer.pergament || !renderer.pergamentReady)
             return false;
 
         const DWORD now = GetTickCount();
+        const double frameMs = MonotonicMs();
         CapturedPlayerPosition playerPosition{};
         if (!TryGetPlayerPosition(playerPosition))
         {
@@ -8684,7 +8915,7 @@ namespace
         const float playerX = FixedToWorld(playerPosition.x);
         const float playerZ = FixedToWorld(playerPosition.z);
         MinimapFog::SetLocalPlayerPosition(playerX, playerZ, now);
-        const float heading = SmoothMapHeading(renderer, playerPosition.headingRadians, playerPosition.hasHeading, now);
+        const float heading = SmoothMapHeading(renderer, playerPosition.headingRadians, playerPosition.hasHeading, frameMs);
 
         std::vector<MinimapGpu::MarkerInput>& markers = renderer.markerScratch;
         markers.clear();
@@ -8759,7 +8990,7 @@ namespace
         frame.playerZ = playerZ;
         frame.headingRad = heading;
         frame.unitsPerPixel = MinimapCoords::UnitsPerScreenPixel(static_cast<float>(radius), zoomStep);
-        frame.timeSeconds = static_cast<float>(now - renderer.createdTick) / 1000.0f;
+        frame.timeSeconds = static_cast<float>((frameMs - renderer.createdMs) / 1000.0);
         frame.flags = (g_animateFog.load() ? MinimapGpu::FrameAnimate : 0u) |
             (g_debugRevealMap.load() ? MinimapGpu::FrameRevealAll : 0u) |
             (g_showHintMarkers.load() ? MinimapGpu::FrameShowHintMarkers : 0u);
@@ -8769,21 +9000,27 @@ namespace
         frame.altarZones = altarZones.empty() ? nullptr : altarZones.data();
         frame.altarZoneCount = static_cast<std::uint32_t>(altarZones.size());
         frame.maxRimTicks = g_pinRimClamp.load() ? static_cast<std::uint32_t>(ClampValue(g_pinRimTicks.load(), 0, 8)) : 0u;
-        return renderer.pergament->RecordDraw(commandBuffer, imageIndex, frame);
+        return renderer.pergament->RecordDraw(commandBuffer, frameSlot, frame);
     }
 
     // Outside the render pass: flame level, fog mask and pending texture uploads.
-    bool RecordPergamentUploadsLocked(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t imageIndex)
+    bool RecordPergamentUploadsLocked(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t frameSlot)
     {
         if (!renderer.pergament || !renderer.pergamentReady)
             return false;
 
         renderer.pergament->SetFlameLevel(g_flameLevel.load());
-        if (MinimapFog::CopyMaskIfNewer(renderer.fogScratch, renderer.fogVersion) &&
-            renderer.fogScratch.size() == static_cast<std::size_t>(MinimapFog::kMaskSize) * MinimapFog::kMaskSize)
-            renderer.pergament->SetFogMask(renderer.fogScratch.data(), MinimapFog::kMaskSize, renderer.fogVersion);
+        renderer.pergament->SetHdrWhite(renderer.hdrWhite);
+        // Only the rows that changed since this renderer's copy go through the three copies
+        // (fogScratch, the renderer's mask, staging) and the GPU upload.
+        ScopedTiming fogTiming(kTimingFogUpload);
+        MinimapFog::RowRange rows;
+        if (MinimapFog::CopyMaskIfNewer(renderer.fogScratch, renderer.fogVersion, &rows))
+            renderer.pergament->SetFogMask(renderer.fogScratch.data(), MinimapFog::kMaskSize, renderer.fogVersion, rows.first, rows.end);
+        else
+            fogTiming.Cancel();
 
-        if (renderer.pergament->RecordUploads(commandBuffer, imageIndex))
+        if (renderer.pergament->RecordUploads(commandBuffer, frameSlot))
             return true;
 
         // RecordUploads records nothing on failure; the classic widget takes over for good.
@@ -8792,12 +9029,173 @@ namespace
         return false;
     }
 
-    bool RecordVulkanMinimapCommandLocked(std::uint32_t imageIndex)
+    // ------------------------------------------------------------------ loot menu (docs/loot-menu.md 4.4)
+
+    void LogLootMenuRendererFailureOnce(VulkanMinimapRenderer& renderer, const char* reason)
     {
-        if (!g_renderer.ready || imageIndex >= g_renderer.commandBuffers.size() || imageIndex >= g_renderer.framebuffers.size())
+        renderer.menuReady = false;
+        renderer.menuFailed = true;
+        g_lootMenuRendererFailed.store(true);
+        LootMenu::NoteRenderer(false);
+        static std::atomic<bool> logged{ false };
+        if (!logged.exchange(true))
+            Log(std::string("[Minimap] loot menu | renderer=failed (") + reason + "); menu off, minimap unaffected");
+    }
+
+    bool LoadMenuDeviceApiGuarded(MinimapGpu::DeviceApi& api, void* device, GetDeviceProcAddrFn getDeviceProcAddr)
+    {
+        __try { return MinimapGpu::LoadDeviceApi(api, device, getDeviceProcAddr); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    // Lazily, on the first frame that draws the menu: a session that never opens it creates
+    // nothing. One attempt per renderer build; a failure keeps the menu closed until the
+    // swapchain is rebuilt. Present thread, under g_rendererMutex.
+    bool EnsureLootMenuRendererLocked(VulkanMinimapRenderer& renderer)
+    {
+        if (renderer.menuReady)
+            return true;
+        if (renderer.menuFailed)
             return false;
 
-        void* commandBuffer = reinterpret_cast<void*>(g_renderer.commandBuffers[imageIndex]);
+        void* device = reinterpret_cast<void*>(renderer.device);
+        MinimapGpu::DeviceApi api{};
+        const GetDeviceProcAddrFn resolvers[] = {
+            GetTableVulkanGetDeviceProcAddr(g_vulkanDeviceTable.load()),
+            GetExportedVulkanGetDeviceProcAddr()
+        };
+        bool apiReady = false;
+        for (GetDeviceProcAddrFn resolver : resolvers)
+        {
+            if (resolver != nullptr && LoadMenuDeviceApiGuarded(api, device, resolver) && api.Ready())
+            {
+                apiReady = true;
+                break;
+            }
+        }
+        if (!apiReady)
+        {
+            LogLootMenuRendererFailureOnce(renderer, "device functions missing");
+            return false;
+        }
+
+        MinimapGpu::TargetInfo target{};
+        target.device = device;
+        target.queueFamilyIndex = renderer.queueFamilyIndex;
+        target.renderPass = reinterpret_cast<void*>(renderer.renderPass);
+        target.colorFormat = renderer.format;
+        target.hdr10 = renderer.output == MinimapColor::Output::Hdr10;
+        target.width = renderer.width;
+        target.height = renderer.height;
+        target.imageCount = static_cast<std::uint32_t>(renderer.commandBuffers.size()); // frame slots
+        MinimapVk::VkPhysicalDeviceMemoryProperties memoryProperties{};
+        {
+            std::lock_guard<std::mutex> memoryLock(g_layerMemoryMutex);
+            if (g_layerMemoryDevice != 0 && g_layerMemoryDevice == renderer.device)
+            {
+                memoryProperties = g_layerMemoryProperties;
+                target.memoryProperties = &memoryProperties;
+            }
+        }
+
+        // An exception here must not reach HandleMinimapFrameExceptionLocked, which would
+        // switch the minimap's own Pergament path off.
+        std::unique_ptr<MinimapGpu::MenuRenderer> menu;
+        bool created = false;
+        try
+        {
+            menu = std::make_unique<MinimapGpu::MenuRenderer>();
+            created = menu->Create(api, target, ReworkLogSink);
+        }
+        catch (...)
+        {
+            created = false;
+        }
+        if (!created)
+        {
+            LogLootMenuRendererFailureOnce(renderer, "create failed");
+            return false;
+        }
+        renderer.menu = std::move(menu);
+        renderer.menuReady = true;
+        LootMenu::NoteRenderer(true);
+        return true;
+    }
+
+    // Minimap rectangle (frame and shadow included) as the widget draws it this frame, so the
+    // menu panel can avoid it (docs/loot-menu.md 4.3). Mirrors DrawMinimapWidgetPergament and
+    // DrawMinimapWidget; the minimap is always on the right side.
+    void ComputeMinimapScreenRect(const VulkanMinimapRenderer& renderer, bool pergament, float& x0, float& y0, float& x1, float& y1)
+    {
+        int cx = 0, cy = 0, extent = 0;
+        if (pergament)
+        {
+            const int radius = ComputePergamentRadius(renderer.width, renderer.height);
+            const float uiScale = static_cast<float>(radius) / MinimapCoords::kDesignRadiusPx;
+            const int rimExtent = static_cast<int>(std::lround(12.0f * uiScale));
+            const int marginX = MaxValue(58, static_cast<int>(renderer.width) / 58) + rimExtent;
+            const int marginY = MaxValue(52, static_cast<int>(renderer.height) / 42);
+            cx = static_cast<int>(renderer.width) - marginX - radius;
+            cy = ComputeMinimapCenterY(renderer.height, radius + rimExtent, marginY);
+            extent = radius + static_cast<int>(std::lround(16.0f * uiScale));   // disc + rim + shadow
+        }
+        else
+        {
+            const int shortEdge = static_cast<int>(MinValue(renderer.width, renderer.height));
+            const int radius = ClampValue(shortEdge / 11, 104, 142);
+            const int marginX = MaxValue(58, static_cast<int>(renderer.width) / 58);
+            const int marginY = MaxValue(52, static_cast<int>(renderer.height) / 42);
+            cx = static_cast<int>(renderer.width) - marginX - radius;
+            cy = ComputeMinimapCenterY(renderer.height, radius, marginY);
+            extent = radius + MinimapRasterFrameExtra(radius) + 8;              // raster frame + margin
+        }
+        // Clipped to the screen: the shadow margin may reach past an edge at small sizes.
+        x0 = static_cast<float>(MaxValue(0, cx - extent));
+        x1 = static_cast<float>(MinValue(static_cast<int>(renderer.width), cx + extent));
+        y0 = static_cast<float>(MaxValue(0, cy - extent));
+        y1 = static_cast<float>(MinValue(static_cast<int>(renderer.height), cy + extent));
+    }
+
+    // Outside the render pass. False: the menu is not drawn this frame.
+    bool RecordLootMenuUploadsLocked(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t frameSlot)
+    {
+        if (!EnsureLootMenuRendererLocked(renderer))
+            return false;
+        renderer.menu->SetHdrWhite(renderer.hdrWhite);
+        if (renderer.menu->RecordUploads(commandBuffer, frameSlot))
+            return true;
+        LogLootMenuRendererFailureOnce(renderer, "label upload failed");
+        return false;
+    }
+
+    // Inside the render pass, after the minimap: the menu is drawn last.
+    void DrawLootMenuLocked(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t frameSlot, bool minimapDrawn, bool pergament)
+    {
+        LootMenu::MenuViewport viewport;
+        viewport.width = renderer.width;
+        viewport.height = renderer.height;
+        viewport.minimapVisible = minimapDrawn;
+        if (minimapDrawn)
+            ComputeMinimapScreenRect(renderer, pergament, viewport.mapX0, viewport.mapY0, viewport.mapX1, viewport.mapY1);
+        viewport.placeRight = true;
+        viewport.placeBottom = g_minimapPlacement.load() == static_cast<int>(MinimapPlacement::BottomRight);
+        viewport.labels = renderer.menu->UploadedLabels();
+        viewport.nowMs = GetTickCount();
+        if (!LootMenu::BuildMenuFrame(viewport, renderer.menuFrame))
+            return;
+        if (renderer.menu->RecordDraw(commandBuffer, frameSlot, renderer.menuFrame))
+            g_lootMenuLastDrawTick = viewport.nowMs;
+        else
+            LogLootMenuRendererFailureOnce(renderer, "draw failed");
+    }
+
+    // The frame slot owns the command buffer and the staging memory, the image the framebuffer.
+    bool RecordVulkanMinimapCommandLocked(std::uint32_t imageIndex, std::uint32_t frameSlot, bool drawMap, bool drawMenu)
+    {
+        if (!g_renderer.ready || frameSlot >= g_renderer.commandBuffers.size() || imageIndex >= g_renderer.framebuffers.size())
+            return false;
+
+        void* commandBuffer = reinterpret_cast<void*>(g_renderer.commandBuffers[frameSlot]);
         if (g_renderer.fns.resetCommandBuffer(commandBuffer, 0) != VK_SUCCESS)
             return false;
 
@@ -8805,8 +9203,21 @@ namespace
         if (g_renderer.fns.beginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS)
             return false;
 
-        RecordFrameTextureUploadIfNeeded(g_renderer, commandBuffer);
-        const bool pergamentActive = RecordPergamentUploadsLocked(g_renderer, commandBuffer, imageIndex);
+        // One white level for everything in this frame; a changed hdr_white_nits needs no rebuild.
+        g_renderer.hdrWhite = static_cast<float>(g_hdrWhiteNits.load());
+        // With the minimap hidden (F10) only the menu records; nothing of the minimap is uploaded.
+        bool pergamentActive = false;
+        if (drawMap)
+        {
+            RecordFrameTextureUploadIfNeeded(g_renderer, commandBuffer);
+            pergamentActive = RecordPergamentUploadsLocked(g_renderer, commandBuffer, frameSlot);
+        }
+        bool menuActive = false;
+        if (drawMenu)
+        {
+            ScopedTiming timing(kTimingLootMenuDraw);
+            menuActive = RecordLootMenuUploadsLocked(g_renderer, commandBuffer, frameSlot);
+        }
 
         VkRenderPassBeginInfo renderPassBegin{};
         renderPassBegin.renderPass = reinterpret_cast<void*>(g_renderer.renderPass);
@@ -8819,8 +9230,18 @@ namespace
         g_renderer.fns.cmdBeginRenderPass(commandBuffer, &renderPassBegin, 0);
         // RecordDraw sets its own viewport, scissor and pipelines; the classic widget
         // binds everything it uses itself, so it can follow in the same pass.
-        if (!(pergamentActive && DrawMinimapWidgetPergament(g_renderer, commandBuffer, imageIndex)))
-            DrawMinimapWidget(g_renderer, commandBuffer);
+        bool pergamentDrawn = false;
+        if (drawMap)
+        {
+            pergamentDrawn = pergamentActive && DrawMinimapWidgetPergament(g_renderer, commandBuffer, frameSlot);
+            if (!pergamentDrawn)
+                DrawMinimapWidget(g_renderer, commandBuffer);
+        }
+        if (menuActive)
+        {
+            ScopedTiming timing(kTimingLootMenuDraw);
+            DrawLootMenuLocked(g_renderer, commandBuffer, frameSlot, drawMap, pergamentDrawn);
+        }
         g_renderer.fns.cmdEndRenderPass(commandBuffer);
         return g_renderer.fns.endCommandBuffer(commandBuffer) == VK_SUCCESS;
     }
@@ -8851,9 +9272,9 @@ namespace
         return false;
     }
 
-    bool RecordVulkanMinimapCommandGuarded(std::uint32_t imageIndex)
+    bool RecordVulkanMinimapCommandGuarded(std::uint32_t imageIndex, std::uint32_t frameSlot, bool drawMap, bool drawMenu)
     {
-        __try { return RecordVulkanMinimapCommandLocked(imageIndex); }
+        __try { return RecordVulkanMinimapCommandLocked(imageIndex, frameSlot, drawMap, drawMenu); }
         __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
         {
             return false;
@@ -8869,25 +9290,28 @@ namespace
         }
     }
 
-    bool SubmitVulkanMinimapFrameLocked(void* queue, const VkPresentInfoKHR& info, std::uint32_t imageIndex, VkPresentInfoKHR& adjustedInfo, const void** adjustedWaitSemaphore)
+    bool SubmitVulkanMinimapFrameLocked(void* queue, const VkPresentInfoKHR& info, std::uint32_t imageIndex, VkPresentInfoKHR& adjustedInfo, const void** adjustedWaitSemaphore,
+        bool drawMap = true, bool drawMenu = false)
     {
+        const std::uint32_t frameSlot = g_renderer.nextFrameSlot;
         if (!g_renderer.ready || g_renderer.submissionFailed ||
-            imageIndex >= g_renderer.commandBuffers.size() || imageIndex >= g_renderer.renderCompleteSemaphores.size() ||
-            imageIndex >= g_renderer.submissionFences.size())
+            imageIndex >= g_renderer.framebuffers.size() || imageIndex >= g_renderer.renderCompleteSemaphores.size() ||
+            frameSlot >= g_renderer.commandBuffers.size() || frameSlot >= g_renderer.submissionFences.size())
             return false;
 
         void* device = reinterpret_cast<void*>(g_renderer.device);
-        void* fence = reinterpret_cast<void*>(g_renderer.submissionFences[imageIndex]);
+        void* fence = reinterpret_cast<void*>(g_renderer.submissionFences[frameSlot]);
         // Waiting on the game's semaphore orders GPU work, but does not make
         // resetting a pending command buffer on the CPU safe. Skip this overlay
-        // frame while busy; the caller presents using the original semaphores.
+        // frame while the oldest slot is busy (then all of them are); the caller
+        // presents using the original semaphores.
         const std::int32_t fenceStatus = g_renderer.fns.getFenceStatus(device, fence);
         if (fenceStatus == VK_NOT_READY)
             return false;
         if (fenceStatus != VK_SUCCESS)
             return StopVulkanMinimapSubmissionLocked("fence status failed", fenceStatus, imageIndex);
 
-        if (!RecordVulkanMinimapCommandGuarded(imageIndex))
+        if (!RecordVulkanMinimapCommandGuarded(imageIndex, frameSlot, drawMap, drawMenu))
         {
             g_renderer.submissionFailed = true;
             Log("[Minimap] Vulkan minimap drawing stopped: command recording failed");
@@ -8895,7 +9319,9 @@ namespace
         }
 
         std::vector<std::uint32_t> waitStages(info.waitSemaphoreCount, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-        const void* commandBuffer = reinterpret_cast<void*>(g_renderer.commandBuffers[imageIndex]);
+        const void* commandBuffer = reinterpret_cast<void*>(g_renderer.commandBuffers[frameSlot]);
+        // Per image: an image is only presented again after it was acquired again, so the
+        // earlier present has consumed this semaphore before it is signaled the next time.
         const void* signalSemaphore = reinterpret_cast<void*>(g_renderer.renderCompleteSemaphores[imageIndex]);
 
         VkSubmitInfo submitInfo{};
@@ -8912,10 +9338,15 @@ namespace
         if (resetResult != VK_SUCCESS)
             return StopVulkanMinimapSubmissionLocked("fence reset failed", resetResult, imageIndex);
 
-        const std::int32_t submitResult = SubmitVulkanMinimapCommandGuarded(queue, &submitInfo, fence);
+        std::int32_t submitResult = VK_SUCCESS;
+        {
+            ScopedTiming timing(kTimingSubmit);
+            submitResult = SubmitVulkanMinimapCommandGuarded(queue, &submitInfo, fence);
+        }
         if (submitResult != VK_SUCCESS)
             return StopVulkanMinimapSubmissionLocked("queue submit failed", submitResult, imageIndex);
         g_renderer.frameSubmitted = true;
+        g_renderer.nextFrameSlot = NextFrameSlot(frameSlot, g_renderer.commandBuffers.size());
 
         adjustedWaitSemaphore[0] = signalSemaphore;
         adjustedInfo = info;
@@ -8972,22 +9403,90 @@ namespace
         }
     }
 
+    // Present thread, once per frame (the single consumer of the menu's key edges). A menu
+    // that cannot be drawn is kept closed, so it never swallows keys unseen: the swapchain's
+    // output is unsupported (the caller passes hasPlayer = false), the renderer failed, or the
+    // open menu has not reached the screen for a second (submissions stopped, no device).
+    void PumpLootMenu(DWORD now, bool cursorVisible, bool hasPlayer)
+    {
+        ScopedTiming timing(kTimingLootMenu);
+        const bool wasOpen = LootMenu::IsOpen();
+        const DWORD sinceShown = MinValue<DWORD>(now - g_lootMenuOpenedTick, now - g_lootMenuLastDrawTick);
+        const bool undrawn = wasOpen && sinceShown > 1000;
+        LootMenu::Pump(now, cursorVisible, hasPlayer && !undrawn && !g_lootMenuRendererFailed.load());
+        if (!wasOpen && LootMenu::IsOpen())
+            g_lootMenuOpenedTick = now;
+    }
+
+    // Present thread. minimapHeartbeat, the world-map/cursor flag and our own player's sample for
+    // loot_mod (docs/loot-menu.md 1.4 and 9.9): at most 10 Hz, at once when the flag changes. The
+    // sample keeps the tick of its capture: the minimap draws a position for up to 15 s after the
+    // camera feed stopped, but loot_mod must not take such a position for a current one. A
+    // position without a verified player id is never published.
+    void PublishLootWorldState(DWORD now, bool cursorVisible, bool hasPlayer)
+    {
+        if (cursorVisible == g_lootMenuLastUi && now - g_lootMenuLastPublishTick < 100)
+            return;
+        g_lootMenuLastPublishTick = now;
+        g_lootMenuLastUi = cursorVisible;
+        CapturedPlayerPosition position{};
+        const bool havePosition = hasPlayer && TryGetPlayerPosition(position);
+        LootMenu::LocalSample sample;
+        sample.playerId = position.playerId;
+        sample.sampleTick = position.lastUpdateTick;
+        sample.pos[0] = position.x;
+        sample.pos[1] = position.y;
+        sample.pos[2] = position.z;
+        LootMenu::PublishWorld(now, cursorVisible, havePosition, havePosition && position.playerId != 0 ? &sample : nullptr);
+    }
+
     bool TrySubmitVulkanMinimap(void* queue, const VkPresentInfoKHR& info, uintptr_t firstSwapchain, std::uint32_t imageIndex, VkPresentInfoKHR& adjustedInfo, const void** adjustedWaitSemaphore)
     {
-        ScopedTiming presentTiming(kTimingPresent);
         if (g_minimapPresentDisabled.load())
+        {
+            PumpLootMenu(GetTickCount(), true, false);   // nothing can draw: keep the menu closed
+            CountMapFrame(kMapStopped);
             return false;
+        }
         if (queue == nullptr || firstSwapchain == 0 || info.waitSemaphoreCount > 8)
+        {
+            CountMapFrame(kMapNotReady);
             return false;
+        }
 
         TryRefreshPlayerPositionFromCachedCamera();
         if (!HasFreshPlayerPosition() && g_renderCameraFallbackEnabled.load())
             TryCapturePlayerCameraFromRenderRoots();
-        if (!ShouldDrawMinimapInWorld())
+
+        // Loot menu (docs/loot-menu.md 4.1, 4.4): key edges are consumed here, once per frame
+        // (single consumer), and the world state goes to loot_mod at <= 10 Hz. While the menu
+        // is closed this is a few loads and short locks and no allocation; with the world map
+        // open it adds only the 10 Hz publish, which tells loot_mod to stay idle.
+        const DWORD menuNow = GetTickCount();
+        bool cursorVisible = false;
+        {
+            CURSORINFO cursorInfo{};
+            cursorInfo.cbSize = sizeof(cursorInfo);
+            cursorVisible = GetCursorInfo(&cursorInfo) && (cursorInfo.flags & CURSOR_SHOWING) != 0;
+        }
+        const bool hasPlayer = HasFreshPlayerPosition();
+        PublishLootWorldState(menuNow, cursorVisible, hasPlayer);
+        PumpLootMenu(menuNow, cursorVisible, hasPlayer && HasSupportedOutput(firstSwapchain));
+        // Same decision as ShouldDrawMinimapInWorld, from the cursor and player state read above.
+        const bool drawMap = g_minimapVisible.load() && !cursorVisible && (hasPlayer || g_debugForceFrame.load());
+        const bool drawMenu = LootMenu::IsOpen() && !cursorVisible && hasPlayer;
+        if (!drawMap)
+            CountMapFrame(!g_minimapVisible.load() ? kMapHidden : cursorVisible ? kMapCursor : kMapNoPlayer);
+        if (!drawMap && !drawMenu)
             return false;
+        // A frame that wants the minimap counts exactly once, with the result of its last step.
+        const auto countIfMap = [drawMap](MapFrameResult result) { if (drawMap) CountMapFrame(result); };
 
         if (info.waitSemaphoreCount != 0 && info.pWaitSemaphores == nullptr)
+        {
+            countIfMap(kMapNotReady);
             return false;
+        }
 
         SwapchainRuntimeInfo snapshot{};
         if (!TryGetSwapchainSnapshot(firstSwapchain, snapshot))
@@ -8997,17 +9496,26 @@ namespace
         }
 
         if (snapshot.device == 0)
-            return false;
-
-        // Second fog driver in case Update is slow; it never takes g_rendererMutex.
         {
-            ScopedTiming timing(kTimingFogTick);
-            MinimapFog::Tick(GetTickCount());
+            countIfMap(kMapNotReady);
+            return false;
+        }
+
+        // The fog is read by the worker and Update. This thread only asks for it, and steps in
+        // when both have been silent for kReadOverdueMs. It never takes g_rendererMutex.
+        if (drawMap)
+        {
+            const DWORD fogNow = GetTickCount();
+            MinimapFog::RequestRefresh(fogNow);
+            ScopedTiming timing(kTimingFogPresent);
+            if (!MinimapFog::TickIfOverdue(fogNow))
+                timing.Cancel();
         }
 
         // Marked point (10 Hz) and altar zones (1 Hz): targeted reads of the UI state the marker
         // capture resolved. Only here, behind ShouldDrawMinimapInWorld, so nothing runs while the
         // world map or another cursor UI is open. Neither takes g_rendererMutex.
+        if (drawMap)
         {
             ScopedTiming timing(kTimingMarks);
             CapturedPlayerPosition position{};
@@ -9029,15 +9537,22 @@ namespace
         try
         {
             if (!BuildVulkanMinimapRendererLocked(snapshot))
+            {
+                countIfMap(kMapNotReady);
                 return false;
+            }
 
-            return SubmitVulkanMinimapFrameLocked(queue, info, imageIndex, adjustedInfo, adjustedWaitSemaphore);
+            const bool submitted = SubmitVulkanMinimapFrameLocked(queue, info, imageIndex, adjustedInfo, adjustedWaitSemaphore, drawMap, drawMenu);
+            countIfMap(submitted ? kMapDrawn : g_renderer.submissionFailed ? kMapStopped :
+                imageIndex >= g_renderer.framebuffers.size() ? kMapNotReady : kMapBusy);
+            return submitted;
         }
         catch (...)
         {
             // Nothing was submitted (submit is the last step and cannot throw), and the
             // frame's fence is reset only right before it, so the slot stays usable.
             HandleMinimapFrameExceptionLocked();
+            countIfMap(kMapError);
             return false;
         }
     }
@@ -9086,15 +9601,20 @@ namespace
         Log(oss.str());
     }
 
-    void UpdateMinimapRuntimeControls(ModContext* modContext)
+    // Update thread only: the present thread loads the published values.
+    void PollMinimapConfig(ModContext* modContext)
     {
         const DWORD now = GetTickCount();
-        if (now - g_lastConfigPollTick >= MINIMAP_CONFIG_POLL_MS)
-        {
-            g_lastConfigPollTick = now;
-            RefreshMinimapConfig(modContext);
-        }
+        if (now - g_lastConfigPollTick < MINIMAP_CONFIG_POLL_MS)
+            return;
+        g_lastConfigPollTick = now;
+        ScopedTiming timing(kTimingConfig);
+        RefreshMinimapConfig(modContext);
+    }
 
+    // Present and Update threads; Update alone (every updateDelay ms) would miss short key presses.
+    void UpdateMinimapHotkeys()
+    {
         UpdateMinimapVisibilityHotkey();
         UpdateMinimapZoomHotkeys();
     }
@@ -9182,6 +9702,7 @@ namespace
         if (hasCreateInfo)
         {
             oss << " | format=" << info.imageFormat
+                << " | color_space=" << info.imageColorSpace
                 << " | extent=" << info.imageExtent.width << "x" << info.imageExtent.height
                 << " | min_images=" << info.minImageCount
                 << " | present_mode=" << info.presentMode
@@ -9252,7 +9773,10 @@ namespace
         bool canDraw = false;
         try
         {
-            UpdateMinimapRuntimeControls(g_modContext);
+            NotePresentFrame();
+            // Everything the mod adds before the game's own vkQueuePresentKHR.
+            ScopedTiming presentTiming(kTimingPresent);
+            UpdateMinimapHotkeys();
             TryScanVulkanDeviceFunctions();
             LogVulkanPresentInfo(queue, presentInfo);
 
@@ -9537,6 +10061,42 @@ namespace
         }
     }
 
+    // Host thread. A worker that does not stop in time is left to finish: the module stays
+    // pinned, and with the capture off its ticks read nothing.
+    void StopFogWorker()
+    {
+        if (!MinimapFog::StopWorker())
+            Log("[Minimap] fog worker did not stop within 5 s; left to finish");
+    }
+
+    // Loader thread (Load, Activate). Labels and the window subclass are set up once; the
+    // present path does nothing for the menu until this ran.
+    void InitializeLootMenu()
+    {
+        if (g_lootMenuInitialized)
+            return;
+        try
+        {
+            LootMenu::Initialize(&ReworkLogSink, g_lootMenuKey.load());
+            g_lootMenuInitialized = true;
+        }
+        catch (...)
+        {
+            // GDI baking or the subclass threw (allocation): the minimap runs without the menu.
+            Log("[Minimap] loot menu | initialization failed; menu off");
+        }
+    }
+
+    // Loader thread (Deactivate, Unload): closes the menu, restores the window procedure if it
+    // is still ours and closes the shared block.
+    void ShutdownLootMenu()
+    {
+        if (!g_lootMenuInitialized)
+            return;
+        g_lootMenuInitialized = false;
+        LootMenu::Shutdown();
+    }
+
     class MinimapMod : public Mod
     {
     public:
@@ -9555,92 +10115,49 @@ namespace
             g_exeImageSize = GetImageSize(g_exeBase);
             const MinimapImage::ImageView image = MinimapImage::CurrentProcessImage();
 
-            const bool namedClient = IsNamedSystemAt(0x1D43630, "player_camera_transform", 0x2662A0) &&
-                IsNamedSystemAt(0x1D4B0B0, "player_waypoints_ui", 0x2A8370);
-
-            // The nearest-pattern search for these systems lands mid-function (0x368257) or in
-            // another system (0x29D710) on current builds, and their record layouts are not
-            // verified there. The handlers stay compiled but are not installed.
             modContext->Log("[Minimap] ui_render_setup/player_waypoints_ui/map_marker_visibility hooks disabled on this build (layouts not verified)");
 
-            // Iterators come only from the camera system: fixed targets on client 1076226,
-            // otherwise its first two calls, resolved by name.
+            // Both iterator functions are called directly from the hooks, so they come only from
+            // the whole call sequence of the camera system (camera_iterators.h).
             g_iterInit = nullptr;
             g_iterNext = nullptr;
-            g_directCameraTrackingSupported = false;
-            uintptr_t legacyIterInit = 0;
-            uintptr_t legacyIterNext = 0;
-            if (namedClient && TryFindRelativeCallTargetRva(0x2662A0, 0x60, 1, legacyIterInit) &&
-                TryFindRelativeCallTargetRva(0x2662A0, 0x60, 2, legacyIterNext) &&
-                legacyIterInit == 0x8DA7C0 && legacyIterNext == 0x8D5CA0)
             {
-                g_iterInit = reinterpret_cast<IterInitFn>(g_exeBase + legacyIterInit);
-                g_iterNext = reinterpret_cast<IterNextFn>(g_exeBase + legacyIterNext);
-                g_playerCameraTransformHook = InstallEntryHook(0x2662A0,
-                    g_playerCameraTransformExpected, reinterpret_cast<void*>(&CapturePlayerCameraTransformHook),
-                    "player_camera_transform (named ECS registry)");
-                g_directCameraTrackingSupported = g_playerCameraTransformHook != nullptr;
-                if (g_directCameraTrackingSupported)
-                    modContext->Log("[Minimap] named local-player camera tracking enabled (client 1076226)");
-            }
-            else
-            {
-                // Other builds: resolve the same system and its iterator calls by name.
                 const uintptr_t cameraRva = FindNamedSystemFunctionRva("player_camera_transform");
-                uintptr_t namedIterInit = 0;
-                uintptr_t namedIterNext = 0;
                 const bool prologueOk = TryAdoptCameraTransformPrologue(cameraRva);
-                const bool itersOk = TryFindRelativeCallTargetRva(cameraRva, 0x60, 1, namedIterInit) &&
-                    TryFindRelativeCallTargetRva(cameraRva, 0x60, 2, namedIterNext);
+                CameraIterators::Targets iterators;
+                const bool itersOk = CameraIterators::Decode(image, cameraRva, iterators) &&
+                    MinimapImage::IsFunctionStartInProcess(iterators.init) && MinimapImage::IsFunctionStartInProcess(iterators.next);
+                LocalPlayerLayout::Layout localLayout;
+                g_cameraEntityList = LocalPlayerLayout::Decode(image, cameraRva, localLayout) ? localLayout.entityList : 0;
                 if (prologueOk && itersOk)
                 {
-                    g_iterInit = reinterpret_cast<IterInitFn>(g_exeBase + namedIterInit);
-                    g_iterNext = reinterpret_cast<IterNextFn>(g_exeBase + namedIterNext);
+                    g_iterInit = reinterpret_cast<IterInitFn>(g_exeBase + iterators.init);
+                    g_iterNext = reinterpret_cast<IterNextFn>(g_exeBase + iterators.next);
                     g_playerCameraTransformHook = InstallEntryHook(cameraRva,
                         g_playerCameraTransformExpected, reinterpret_cast<void*>(&CapturePlayerCameraTransformHook),
                         "player_camera_transform (named ECS registry, resolved by name)");
-                    g_directCameraTrackingSupported = g_playerCameraTransformHook != nullptr;
                 }
+                g_directCameraTrackingSupported = g_playerCameraTransformHook != nullptr;
 
                 std::ostringstream oss;
                 oss << "[Minimap] named camera lookup | function=" << Hex(cameraRva)
                     << " | prologue=" << (prologueOk ? "ok" : "unknown")
-                    << " | iter_init=" << Hex(namedIterInit) << " | iter_next=" << Hex(namedIterNext)
+                    << " | iter_init=" << Hex(iterators.init) << " | iter_next=" << Hex(iterators.next)
+                    << " | local_player_filter=" << (g_cameraEntityList != 0 ? Hex(g_cameraEntityList) : std::string("unknown"))
                     << " | tracking=" << (g_directCameraTrackingSupported ? "enabled" : "disabled");
                 modContext->Log(oss.str().c_str());
+                if (!itersOk)
+                    modContext->Log("[Minimap] iterator calls of player_camera_transform not verified; camera hook not installed");
             }
 
-            if (g_iterInit == nullptr)
-                modContext->Log("[Minimap] iterator init unavailable");
+            modContext->Log("[Minimap] live marker layout unavailable for this client");
 
-            // Client 1076226 only: waypoints at the registry-verified function, remote players.
-            if (namedClient && g_directCameraTrackingSupported)
-            {
-                g_playerWaypointsUiHook = InstallEntryHook(
-                    0x2A8370,
-                    g_playerWaypointsUiExpected,
-                    reinterpret_cast<void*>(&CaptureWaypointsHook),
-                    "player_waypoints_ui (named ECS registry)"
-                );
-            }
-
-            g_liveMarkerLayoutSupported = namedClient && g_directCameraTrackingSupported &&
-                g_playerWaypointsUiHook != nullptr && HasVerifiedLiveMarkerLayout();
-            if (g_liveMarkerLayoutSupported)
-            {
-                g_getEcsWorld = reinterpret_cast<GetEcsWorldFn>(g_exeBase + 0x8D3630);
-                g_lookupComponent = reinterpret_cast<LookupComponentFn>(g_exeBase + 0x8C72A0);
-                g_playerUiDataHook = InstallEntryHook(0x2AF690, g_playerUiDataExpected,
-                    reinterpret_cast<void*>(&CapturePlayerUiDataHook), "update_ui_data (remote players)");
-            }
-            modContext->Log(g_liveMarkerLayoutSupported
-                ? "[Minimap] live ping and waypoint layout verified (client 1076226)"
-                : "[Minimap] live marker layout unavailable for this client");
-
-            // World-map markers: every offset decoded from code bytes; any gate failure means
-            // no POIs at all (the static catalog is never a silent fallback).
+            // World-map markers: every offset decoded from code bytes. A failed gate turns off only
+            // its own list; without the UI state there are no markers, waypoint or altar zones (the
+            // static catalog is never a silent fallback).
             g_worldMapLayoutSupported = false;
             g_deathMarkerLayoutSupported = false;
+            std::string markerLists;
             // live_hooks=false (A/B switch for the world-map stutter, needs a restart): the layouts
             // are still decoded and logged, but neither the clear nor the fog-reveal hook exists.
             g_liveHooksLoaded = g_liveHooks.load();
@@ -9658,15 +10175,21 @@ namespace
                     Log(message);
 
                     MinimapMarkers::Initialize(ReworkLogSink, markerLayout, g_exeBase);
-                    if (g_liveHooksLoaded)
+                    if (g_liveHooksLoaded && MinimapMarkers::GetStatus().initialized)
                     {
                         std::array<std::uint8_t, MinimapMarkers::kPrologueSize> clearPrologue{};
                         std::memcpy(clearPrologue.data(), markerLayout.clearPrologue, clearPrologue.size());
                         g_clearMapMarkersHook = InstallEntryHook(static_cast<uintptr_t>(markerLayout.clearRva), clearPrologue,
                             reinterpret_cast<void*>(&TimedClearEntry), "clear_map_markers_for_ui (named, decoded layout)");
                     }
-                    g_worldMapLayoutSupported = g_clearMapMarkersHook != nullptr;
-                    g_deathMarkerLayoutSupported = g_clearMapMarkersHook != nullptr;
+                    g_worldMapLayoutSupported = g_clearMapMarkersHook != nullptr && MinimapMarkers::HasLists(markerLayout);
+                    g_deathMarkerLayoutSupported = g_clearMapMarkersHook != nullptr && markerLayout.deathHeader != 0;
+                    for (std::uint32_t i = 0; i < MinimapMarkers::kCategoryCount; ++i)
+                    {
+                        const auto category = static_cast<MinimapMarkers::Category>(i);
+                        if (MinimapMarkers::ListOffset(markerLayout, category) != 0)
+                            markerLists += (markerLists.empty() ? "" : ",") + std::string(MinimapMarkers::CategoryName(category));
+                    }
 
                     // Marked point and altar zones read the UI state this capture resolves. Pure
                     // image scans, once here; neither module installs a hook.
@@ -9682,7 +10205,9 @@ namespace
 
                     MinimapAltars::Layout altarLayout{};
                     std::string altarFailure;
-                    if (MinimapAltars::DecodeLayout(image, altarLayout, altarFailure))
+                    if (markerLayout.mainHeader == 0)                 // it has the altars' positions
+                        Log("[Minimap] altar zones unavailable: main marker list missing");
+                    else if (MinimapAltars::DecodeLayout(image, altarLayout, altarFailure))
                     {
                         MinimapAltars::Initialize(ReworkLogSink, altarLayout);
                         Log("[Minimap] altar zone layout | " + MinimapAltars::DescribeLayout(altarLayout));
@@ -9709,6 +10234,18 @@ namespace
                     oss << "[Minimap] fog-of-war hook plan | system=" << Hex(static_cast<uintptr_t>(fogPlan.systemRva))
                         << " | call=" << Hex(static_cast<uintptr_t>(fogPlan.callRva))
                         << " | reveal=" << Hex(static_cast<uintptr_t>(fogPlan.revealRva));
+                    // Decoded only, never read: the cave log infers the flag from the reveal going silent.
+                    std::string gateFailure;
+                    if (MinimapFog::DecodeRevealGate(image, fogPlan, g_fogGate, gateFailure))
+                    {
+                        unsigned bit = 0;
+                        while (bit < 31 && (g_fogGate.mask >> bit) != 1u)
+                            ++bit;
+                        oss << " | dungeon_gate=" << Hex(static_cast<uintptr_t>(g_fogGate.rva)) << " (+0x" << std::hex
+                            << static_cast<unsigned>(g_fogGate.flagOffset) << std::dec << " bit " << bit << ")";
+                    }
+                    else
+                        oss << " | dungeon_gate=missing (" << gateFailure << ")";
                     Log(oss.str());
                     if (g_liveHooksLoaded)
                     {
@@ -9722,38 +10259,11 @@ namespace
                     Log("[Minimap] fog-of-war hook unavailable: " + fogFailure);
             }
 
-            // The Vulkan layer bridge replaces the game-internal render hooks. They are only
-            // resolved for setups without the layer, and still behind the function-start gate.
-            g_legacyRenderHooksLoaded = g_legacyRenderHooks.load();
-            if (g_legacyRenderHooksLoaded)
-            {
-                const uintptr_t renderPresentFrameRva = ResolvePatternRvaNear(
-                    RVA_RENDER_PRESENT_FRAME,
-                    g_renderPresentFrameExpected.data(),
-                    g_renderPresentFrameExpected.size(),
-                    "render_present_frame"
-                );
-                const uintptr_t vulkanDeviceTableInitRva = ResolvePatternRvaNear(
-                    RVA_VULKAN_DEVICE_TABLE_INIT,
-                    g_vulkanDeviceTableInitExpected.data(),
-                    g_vulkanDeviceTableInitExpected.size(),
-                    "vulkan_device_table_init"
-                );
-                g_renderPresentFrameHook = InstallEntryHook(
-                    renderPresentFrameRva,
-                    g_renderPresentFrameExpected,
-                    reinterpret_cast<void*>(&CaptureRenderPresentFrameHook),
-                    "render_present_frame"
-                );
-                g_vulkanDeviceTableInitHook = InstallEntryHook(
-                    vulkanDeviceTableInitRva,
-                    g_vulkanDeviceTableInitExpected,
-                    reinterpret_cast<void*>(&CaptureVulkanDeviceTableInitHook),
-                    "vulkan_device_table_init"
-                );
-            }
-            else
-                modContext->Log("[Minimap] legacy render hooks disabled (layer bridge path)");
+            // The Vulkan layer bridge replaces the game-internal render hooks. Their old patterns
+            // match several functions of current builds, so no target can be verified.
+            modContext->Log(g_legacyRenderHooks.load()
+                ? "[Minimap] legacy render hooks refused: targets not verified on this build (layer bridge path)"
+                : "[Minimap] legacy render hooks disabled (layer bridge path)");
 
             std::ostringstream oss;
             oss << "[Minimap] load complete | mode=internal_data_bridge"
@@ -9761,25 +10271,35 @@ namespace
                 << " | camera_hook=" << (g_playerCameraTransformHook != nullptr ? "ready" : "missing")
                 << " | fog_hook=" << (g_fogRevealHook != nullptr ? "ready" : g_liveHooksLoaded ? "missing" : "disabled")
                 << " | marker_hook=" << (g_clearMapMarkersHook != nullptr ? "ready" : g_liveHooksLoaded ? "missing" : "disabled")
+                << " | marker_lists=" << (markerLists.empty() ? "none" : markerLists)
                 << " | live_hooks=" << (g_liveHooksLoaded ? "on" : "off")
                 << " | waypoint_feed=" << (MinimapWaypoint::GetStatus().initialized ? "ready" : "missing")
                 << " | altar_zones=" << (MinimapAltars::GetStatus().initialized ? "ready" : "missing")
                 << " | ui_hook=disabled"
-                << " | waypoint_hook=" << (g_playerWaypointsUiHook != nullptr ? "ready" : "disabled")
+                << " | waypoint_hook=disabled"
                 << " | marker_visibility_hook=disabled"
-                << " | render_hook=" << (g_legacyRenderHooksLoaded ? (g_renderPresentFrameHook != nullptr ? "ready" : "missing") : "disabled")
-                << " | vulkan_probe=" << (g_legacyRenderHooksLoaded ? (g_vulkanDeviceTableInitHook != nullptr ? "ready" : "missing") : "disabled");
+                << " | render_hook=disabled"
+                << " | vulkan_probe=disabled";
             modContext->Log(oss.str().c_str());
+
+            // Loot menu (docs/loot-menu.md 4): first label bake and the window subclass, on the
+            // loader thread. It talks to loot_mod.dll only through the shared block; without
+            // loot_mod the menu shows "Beute-Mod nicht geladen".
+            InitializeLootMenu();
             loaded = true;
         }
 
         void Unload(ModContext* modContext) override
         {
+            ShutdownLootMenu();
+            StopFogWorker();
             // Section 4: stop the capture, remove the hooks, reset, then the renderer.
             MinimapFog::SetCaptureEnabled(false);
             MinimapMarkers::SetCaptureEnabled(false);
             MinimapWaypoint::SetEnabled(false);
             MinimapAltars::SetEnabled(false);
+            MinimapCave::SetEnabled(false);
+            MinimapCave::ResetSession();
             if (g_clearMapMarkersHook != nullptr)
             {
                 g_clearMapMarkersHook->deactivate();
@@ -9798,12 +10318,6 @@ namespace
             MinimapMarkers::ResetSession();
             MinimapWaypoint::ResetSession();
             MinimapAltars::ResetSession();
-            if (g_playerUiDataHook != nullptr)
-            {
-                g_playerUiDataHook->deactivate();
-                delete g_playerUiDataHook;
-                g_playerUiDataHook = nullptr;
-            }
             {
                 std::lock_guard<std::mutex> lock(g_rendererMutex);
                 DestroyVulkanMinimapRendererLocked();
@@ -9824,32 +10338,11 @@ namespace
                 g_localPlayerUiRenderSetupHook = nullptr;
             }
 
-            if (g_playerWaypointsUiHook != nullptr)
-            {
-                g_playerWaypointsUiHook->deactivate();
-                delete g_playerWaypointsUiHook;
-                g_playerWaypointsUiHook = nullptr;
-            }
-
             if (g_mapMarkerVisibilityHook != nullptr)
             {
                 g_mapMarkerVisibilityHook->deactivate();
                 delete g_mapMarkerVisibilityHook;
                 g_mapMarkerVisibilityHook = nullptr;
-            }
-
-            if (g_renderPresentFrameHook != nullptr)
-            {
-                g_renderPresentFrameHook->deactivate();
-                delete g_renderPresentFrameHook;
-                g_renderPresentFrameHook = nullptr;
-            }
-
-            if (g_vulkanDeviceTableInitHook != nullptr)
-            {
-                g_vulkanDeviceTableInitHook->deactivate();
-                delete g_vulkanDeviceTableInitHook;
-                g_vulkanDeviceTableInitHook = nullptr;
             }
 
             {
@@ -9868,10 +10361,8 @@ namespace
                 std::lock_guard<std::mutex> lock(g_playerPositionMutex);
                 g_playerPosition = {};
             }
-            {
-                std::lock_guard<std::mutex> lock(g_swapchainMutex);
-                g_swapchains.clear();
-            }
+            // g_swapchains stays: the layer reports each creation only once, also while the mod
+            // is not loaded, and without its create info a swapchain is not drawn to.
 
             g_worldSessionReady.store(false);
             g_gameSessionOnline.store(false);
@@ -9899,7 +10390,6 @@ namespace
             g_liveMarkerLayoutSupported = false;
             g_getEcsWorld = nullptr;
             g_lookupComponent = nullptr;
-            g_legacyRenderHooksLoaded = false;
             g_liveHooksDecided = false;
             ClearLiveMarkers();
             g_modContext = nullptr;
@@ -9912,35 +10402,34 @@ namespace
         {
             RefreshMinimapConfig(modContext, true);
             ActivateHook(g_playerCameraTransformHook);
-            ActivateHook(g_playerUiDataHook);
-            ActivateHook(g_playerWaypointsUiHook);
             // Captures only run behind an active hook; both default to off in the modules.
             MinimapMarkers::SetCaptureEnabled(ActivateHook(g_clearMapMarkersHook) && g_clearMapMarkersHook->active);
-            MinimapFog::SetCaptureEnabled(ActivateHook(g_fogRevealHook) && g_fogRevealHook->active);
-            ActivateHook(g_renderPresentFrameHook);
-            ActivateHook(g_vulkanDeviceTableInitHook);
-            if (g_legacyRenderHooksLoaded)
-                TryFindExistingVulkanDeviceTable();
+            const bool fogCapture = ActivateHook(g_fogRevealHook) && g_fogRevealHook->active;
+            MinimapFog::SetCaptureEnabled(fogCapture);
+            const bool fogWorker = fogCapture && MinimapFog::StartWorker(&TimedFogTick);
+            if (loaded)
+                InitializeLootMenu();               // no-op unless a Deactivate shut it down
 
             std::string forceFrame = "false";
             std::string forceFrameSource = "default";
-            TryReadMinimapConfigStringFromFile(modContext, "debug_force_frame", forceFrame, forceFrameSource);
+            TryReadMinimapConfigString(ReadMinimapConfigFile(modContext), "debug_force_frame", forceFrame, forceFrameSource);
             g_debugForceFrame.store(forceFrame == "true" || forceFrame == "1");
             // The Vulkan layer bridge draws even when every game hook failed.
             g_modActivated.store(true);
             active = true;
 
             const char* markerState = g_clearMapMarkersHook == nullptr ? "missing" :
-                (g_clearMapMarkersHook->active && MinimapMarkers::IsAvailable() ? "active" : "failed");
+                (g_clearMapMarkersHook->active ? "active" : "failed");
             std::ostringstream oss;
             oss << "[Minimap] activate internal bridge"
                 << " | camera_hook=" << HookActivationState(g_playerCameraTransformHook)
                 << " | fog_hook=" << HookActivationState(g_fogRevealHook)
+                << " | fog_worker=" << (fogWorker ? "running" : fogCapture ? "missing" : "off")
                 << " | marker_hook=" << markerState
-                << " | remote_player_hook=" << HookActivationState(g_playerUiDataHook)
-                << " | waypoint_hook=" << (g_playerWaypointsUiHook != nullptr ? HookActivationState(g_playerWaypointsUiHook) : "disabled")
-                << " | render_hook=" << (g_legacyRenderHooksLoaded ? HookActivationState(g_renderPresentFrameHook) : "disabled")
-                << " | vulkan_probe=" << (g_legacyRenderHooksLoaded ? HookActivationState(g_vulkanDeviceTableInitHook) : "disabled")
+                << " | remote_player_hook=missing"
+                << " | waypoint_hook=disabled"
+                << " | render_hook=disabled"
+                << " | vulkan_probe=disabled"
                 << " | external_overlay=disabled"
                 << " | debug_force_frame=" << (g_debugForceFrame.load() ? "on" : "off");
             modContext->Log(oss.str().c_str());
@@ -9949,17 +10438,21 @@ namespace
         void Deactivate(ModContext* modContext) override
         {
             g_modActivated.store(false);
+            // The present path stops with the mod, so nothing would close the menu or consume
+            // its keys: shut it down (window procedure restored); Activate starts it again.
+            ShutdownLootMenu();
+            StopFogWorker();
             // Section 4: stop the capture, remove the hooks, reset, then the renderer.
             MinimapFog::SetCaptureEnabled(false);
             MinimapMarkers::SetCaptureEnabled(false);
             MinimapWaypoint::SetEnabled(false);
             MinimapAltars::SetEnabled(false);
+            MinimapCave::SetEnabled(false);
+            MinimapCave::ResetSession();
             if (g_clearMapMarkersHook != nullptr)
                 g_clearMapMarkersHook->deactivate();
             if (g_fogRevealHook != nullptr)
                 g_fogRevealHook->deactivate();
-            if (g_playerUiDataHook != nullptr)
-                g_playerUiDataHook->deactivate();
             MinimapFog::ResetSession();
             MinimapMarkers::ResetSession();
             MinimapWaypoint::ResetSession();
@@ -9974,17 +10467,8 @@ namespace
             if (g_localPlayerUiRenderSetupHook != nullptr)
                 g_localPlayerUiRenderSetupHook->deactivate();
 
-            if (g_playerWaypointsUiHook != nullptr)
-                g_playerWaypointsUiHook->deactivate();
-
             if (g_mapMarkerVisibilityHook != nullptr)
                 g_mapMarkerVisibilityHook->deactivate();
-
-            if (g_renderPresentFrameHook != nullptr)
-                g_renderPresentFrameHook->deactivate();
-
-            if (g_vulkanDeviceTableInitHook != nullptr)
-                g_vulkanDeviceTableInitHook->deactivate();
 
             g_worldSessionReady.store(false);
             g_gameSessionOnline.store(false);
@@ -10010,15 +10494,17 @@ namespace
         {
             if (active)
             {
-                UpdateMinimapRuntimeControls(modContext);
+                PollMinimapConfig(modContext);
+                UpdateMinimapHotkeys();
                 PollGameSessionLog();
-                {
-                    ScopedTiming timing(kTimingFogTick);
-                    MinimapFog::Tick(GetTickCount());
-                }
+                ServiceCaveDetect(GetTickCount());
+                TimedFogTick(GetTickCount());
                 LogHookTimingIfDue(GetTickCount());
-                if (g_legacyRenderHooksLoaded)
-                    ProbeVulkanTable();
+                if (g_lootMenuInitialized)
+                {
+                    LootMenu::SetOpenKey(g_lootMenuKey.load());   // no-op unless loot_menu_key changed
+                    LootMenu::OnUpdate(GetTickCount());
+                }
             }
         }
 

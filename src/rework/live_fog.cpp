@@ -18,6 +18,8 @@ namespace MinimapFog
         constexpr std::size_t kTileBufferBytes = kTileCount * kTileBytes;
         constexpr std::size_t kMaskBytes = static_cast<std::size_t>(kMaskSize) * kMaskSize;
         static_assert(kTileBufferBytes == kMaskBytes, "40x40 tiles of 32x32 cover the 1280 mask");
+        constexpr std::size_t kTileRowBytes = kTilesPerAxis * kTileBytes; // one tile row, in both layouts
+        constexpr std::uint32_t kMinWorkerWaitMs = 16;                    // one GetTickCount step
 
         constexpr std::uint32_t kLiveWindowMs = 2000;
         constexpr std::uint32_t kPlayerFreshMs = 2000;       // == MinimapLive::PlayerStaleMs
@@ -31,6 +33,8 @@ namespace MinimapFog
 
         const char* const kRevealCallPattern = "F3 0F 10 10 E8 ?? ?? ?? ??";
         const char* const kRevealProloguePattern = "40 53 56 57 41 56 41 57 48 81 EC ?? ?? ?? ?? 48 8B 79 08 4C 8B F1";
+        const char* const kRevealGatePattern = "48 8B 44 24 ?? F7 40 ?? ?? ?? ?? ?? 75 ??";
+        constexpr std::size_t kRevealGateSize = 14;
 
         struct Candidate
         {
@@ -67,21 +71,32 @@ namespace MinimapFog
         // Owned by the thread that holds s_tickBusy.
         std::vector<std::uint8_t> s_tileScratch;
         std::vector<std::uint8_t> s_previousTiles;              // raw tiles behind the published mask
-        std::uint64_t s_previousObject = 0;
         std::uint64_t s_previousVersion = 0;                    // published version they produced; 0 = none
         std::vector<std::uint8_t> s_nextMask;
         std::uint32_t s_lastDebugTick = 0;
         std::uint32_t s_lastDebugCalls = 0;
         bool s_debugStarted = false;
 
-        // Published state. Lock order: dllmain g_rendererMutex -> s_maskMutex.
+        // Published state. Lock order: dllmain g_rendererMutex -> s_maskMutex. The present
+        // thread takes this lock, so every other thread holds it only to swap buffers and set
+        // a few fields: no copy, no comparison, no memset.
         std::mutex s_maskMutex;
-        std::vector<std::uint8_t> s_publishedMask;              // kMaskBytes once allocated; all zero = smoke
+        std::vector<std::uint8_t> s_publishedMask;              // kMaskBytes whenever s_maskZero is false
+        bool s_maskZero = true;                                 // all smoke, whatever s_publishedMask holds
         std::uint64_t s_version = 1;                            // integration starts at 0, so frame 1 copies
+        std::uint64_t s_rowVersion[kTilesPerAxis] = {};         // version that last changed each tile row; 0 = never
         std::uint32_t s_revealedPixels = 0;
         std::uint64_t s_publishedObject = 0;
         std::uint32_t s_lastGoodReadTick = 0;
         bool s_hasGoodRead = false;
+
+        // Fog worker. The handles belong to the host thread (StartWorker/StopWorker).
+        std::atomic<std::uint32_t> s_wantedTick{ 0 };
+        std::atomic<bool> s_wanted{ false };                    // RequestRefresh ran at least once
+        HANDLE s_worker = nullptr;
+        HANDLE s_workerStop = nullptr;
+        bool s_workerStopping = false;                          // told to stop, not known to have exited
+        void (*s_workerTick)(std::uint32_t) = nullptr;          // set before the thread starts
 
         std::string Hex(std::uint64_t value)
         {
@@ -271,18 +286,25 @@ namespace MinimapFog
             s_publishedObject = object;
         }
 
+        // Smoke everywhere, without touching the 1.6 MB mask under the lock.
+        void PublishZeroLocked()
+        {
+            s_maskZero = true;
+            ++s_version;
+            for (std::uint64_t& rowVersion : s_rowVersion)
+                rowVersion = s_version;
+            s_revealedPixels = 0;
+            s_publishedObject = 0;
+            s_hasGoodRead = false;
+        }
+
         // Fail closed: show smoke (skipped when a session reset already did it).
         void PublishZeroMask(std::uint32_t generation)
         {
             std::lock_guard<std::mutex> lock(s_maskMutex);
             if (s_sessionGeneration.load() != generation)
                 return;
-            if (s_publishedMask.size() == kMaskBytes)
-                std::memset(s_publishedMask.data(), 0, kMaskBytes);
-            ++s_version;
-            s_revealedPixels = 0;
-            s_publishedObject = 0;
-            s_hasGoodRead = false;
+            PublishZeroLocked();
         }
 
         void HandleReadFailure(std::uint64_t object, const std::string& failure, std::uint32_t generation)
@@ -384,12 +406,13 @@ namespace MinimapFog
             }
         }
 
-        void TickSerialized(std::uint32_t now)
+        // False: disabled or rate-limited.
+        bool TickSerialized(std::uint32_t now)
         {
             if (!s_enabled.load())
-                return;
+                return false;
             if (s_hasAttempted.load() && AgeMs(now, s_lastAttemptTick.load()) < kRefreshIntervalMs)
-                return;
+                return false;
             s_lastAttemptTick.store(now);
             s_hasAttempted.store(true);
 
@@ -406,36 +429,38 @@ namespace MinimapFog
                         " FogOfWar objects; showing unexplored");
                 }
                 // No reveal call seen recently (menu, loading): keep the last mask of this session.
-                return;
+                return true;
             }
 
             if (!EnsureScratch())
             {
                 if (!s_allocationLogged.exchange(true))
                     LogLine("[Minimap] live fog unavailable: out of memory for the 1.6 MB read buffers; showing unexplored");
-                return;
+                return true;
             }
 
             std::string failure;
             if (!ReadObjectTiles(object, failure))
             {
                 HandleReadFailure(object, failure, generation);
-                return;
+                return true;
             }
 
-            // Common case (standing still, walking explored land): the raw tiles equal the
-            // ones behind the published mask, so skip de-tiling and publishing (~0.3 ms
-            // instead of ~1 ms, which matters when the present thread does the read).
-            if (s_previousVersion != 0 && s_previousObject == object &&
-                std::memcmp(s_tileScratch.data(), s_previousTiles.data(), kTileBufferBytes) == 0)
+            // Compared outside the lock. De-tiling moves bytes only within their tile row, so
+            // a tile row changes in the mask exactly when its raw bytes change.
+            const bool havePrevious = s_previousVersion != 0;
+            const std::uint64_t changedRows = havePrevious ? ChangedTileRows(s_tileScratch.data(), s_previousTiles.data()) : 0;
+            if (havePrevious && changedRows == 0)
             {
+                // Common case (standing still, walking explored land): the published mask
+                // already shows these tiles, so skip de-tiling and publishing.
                 std::lock_guard<std::mutex> lock(s_maskMutex);
                 if (s_sessionGeneration.load() != generation)
-                    return; // a session reset ran during the read; this data may be the old world's
+                    return true; // a session reset ran during the read; this data may be the old world's
                 if (s_version == s_previousVersion)
                 {
                     MarkGoodReadLocked(object, now);
-                    return;
+                    return true;
                 }
                 // Zeroed since (failure, ambiguity, reset): publish again below.
             }
@@ -445,19 +470,27 @@ namespace MinimapFog
             {
                 std::lock_guard<std::mutex> lock(s_maskMutex);
                 if (s_sessionGeneration.load() != generation)
-                    return;
+                    return true;
                 MarkGoodReadLocked(object, now);
-                if (s_publishedMask.size() != kMaskBytes ||
-                    std::memcmp(s_publishedMask.data(), s_nextMask.data(), kMaskBytes) != 0)
+                if (!s_maskZero || revealedPixels != 0)         // zeros over a zero mask: nothing new
                 {
+                    // changedRows is relative to s_previousTiles, so it describes the published
+                    // mask only while that is still the one those tiles produced.
+                    const bool relative = havePrevious && s_version == s_previousVersion;
                     s_publishedMask.swap(s_nextMask);
+                    s_maskZero = false;
                     ++s_version;
+                    for (std::uint32_t row = 0; row < kTilesPerAxis; ++row)
+                    {
+                        if (!relative || ((changedRows >> row) & 1u) != 0)
+                            s_rowVersion[row] = s_version;
+                    }
                     s_revealedPixels = revealedPixels;
                 }
                 s_previousVersion = s_version;
             }
             s_tileScratch.swap(s_previousTiles);
-            s_previousObject = object;
+            return true;
         }
 
         void MaybeLogDebug(std::uint32_t now)
@@ -491,6 +524,31 @@ namespace MinimapFog
                 << " | candidates=" << status.candidates << " | revealed_px=" << status.revealedPixels
                 << " | version=" << status.version << " | failures=" << status.consecutiveFailures;
             LogLine(message.str());
+        }
+
+        // The event is the thread's own: a later StartWorker never reuses it.
+        DWORD WINAPI WorkerMain(void* stopEvent)
+        {
+            for (;;)
+            {
+                const std::uint32_t now = GetTickCount();
+                const bool wanted = s_enabled.load() && s_wanted.load(std::memory_order_acquire) &&
+                    AgeMs(now, s_wantedTick.load(std::memory_order_relaxed)) <= kWantedMs;
+                if (wanted)
+                    s_workerTick(now);
+                const std::uint32_t age = s_hasAttempted.load() ? AgeMs(GetTickCount(), s_lastAttemptTick.load()) : kRefreshIntervalMs;
+                if (WaitForSingleObject(stopEvent, WorkerWaitMs(wanted, age)) != WAIT_TIMEOUT)
+                    return 0;
+            }
+        }
+
+        void ReleaseExitedWorker()
+        {
+            CloseHandle(s_worker);
+            CloseHandle(s_workerStop);
+            s_worker = nullptr;
+            s_workerStop = nullptr;
+            s_workerStopping = false;
         }
     }
 
@@ -575,6 +633,61 @@ namespace MinimapFog
         return true;
     }
 
+    bool DecodeRevealGate(const MinimapImage::ImageView& image, const HookPlan& plan, RevealGate& gate, std::string& failure)
+    {
+        gate = RevealGate{};
+        failure.clear();
+        if (!image.Valid() || plan.systemRva == 0 || plan.callRva <= plan.systemRva)
+        {
+            failure = "no fog hook plan";
+            return false;
+        }
+        const std::size_t length = static_cast<std::size_t>(plan.callRva - plan.systemRva);
+        std::uint64_t matches[4] = {};
+        const std::size_t found = MinimapImage::FindPatternRvas(image, plan.systemRva, length, kRevealGatePattern, matches, 4);
+        std::size_t count = 0;
+        std::uint64_t match = 0;
+        for (std::size_t i = 0; i < found && i < 4; ++i)
+        {
+            if (matches[i] + kRevealGateSize <= plan.callRva)
+            {
+                ++count;
+                match = matches[i];
+            }
+        }
+        if (found > 4)
+            count = found;
+        if (count != 1)
+        {
+            failure = "gate pattern matched " + std::to_string(count) + " times before the reveal call (expected 1)";
+            return false;
+        }
+        const std::uint8_t* code = image.At(match, kRevealGateSize);
+        if (code == nullptr)
+        {
+            failure = "gate at " + Hex(match) + " unreadable";
+            return false;
+        }
+        std::uint32_t mask = 0;
+        std::memcpy(&mask, code + 8, sizeof(mask));
+        if (mask == 0 || (mask & (mask - 1)) != 0)
+        {
+            failure = "gate mask " + Hex(mask) + " at " + Hex(match) + " is not a single bit";
+            return false;
+        }
+        const std::uint64_t target = match + kRevealGateSize + static_cast<std::int64_t>(static_cast<std::int8_t>(code[13]));
+        if (target != plan.callRva + 5)
+        {
+            failure = "gate jump at " + Hex(match + 12) + " lands on " + Hex(target) + ", not after the reveal call";
+            return false;
+        }
+        gate.rva = match;
+        gate.recordSlot = code[4];
+        gate.flagOffset = code[7];
+        gate.mask = mask;
+        return true;
+    }
+
     bool ValidateHeader(const FogObjectHeader& header, std::string& failure)
     {
         failure.clear();
@@ -616,21 +729,31 @@ namespace MinimapFog
         }
     }
 
+    std::uint64_t ChangedTileRows(const std::uint8_t* tiles, const std::uint8_t* previous)
+    {
+        static_assert(kTilesPerAxis <= 64, "one bit per tile row");
+        std::uint64_t changed = 0;
+        for (std::uint32_t row = 0; row < kTilesPerAxis; ++row)
+        {
+            if (std::memcmp(tiles + row * kTileRowBytes, previous + row * kTileRowBytes, kTileRowBytes) != 0)
+                changed |= 1ull << row;
+        }
+        return changed;
+    }
+
+    std::uint32_t WorkerWaitMs(bool wanted, std::uint32_t attemptAgeMs)
+    {
+        if (!wanted)
+            return kRefreshIntervalMs;
+        const std::uint32_t left = attemptAgeMs < kRefreshIntervalMs ? kRefreshIntervalMs - attemptAgeMs : 0;
+        return left < kMinWorkerWaitMs ? kMinWorkerWaitMs : left;
+    }
+
     // ---- runtime -------------------------------------------------------------------
 
     void Initialize(MinimapImage::LogSink log)
     {
         s_log.store(log);
-        std::lock_guard<std::mutex> lock(s_maskMutex);
-        try
-        {
-            if (s_publishedMask.size() != kMaskBytes)
-                s_publishedMask.assign(kMaskBytes, 0);
-        }
-        catch (const std::bad_alloc&)
-        {
-            s_publishedMask.clear(); // CopyMaskIfNewer retries; until then nothing is drawn as explored
-        }
     }
 
     void SetCaptureEnabled(bool enabled)
@@ -674,13 +797,14 @@ namespace MinimapFog
         s_playerValid.store(true);
     }
 
-    void Tick(std::uint32_t nowMs)
+    bool Tick(std::uint32_t nowMs)
     {
         if (s_tickBusy.test_and_set(std::memory_order_acquire))
-            return; // the other driver (Update or present) is already reading
+            return false; // another driver (worker, Update or present) is already reading
+        bool attempted = false;
         try
         {
-            TickSerialized(nowMs);
+            attempted = TickSerialized(nowMs);
             MaybeLogDebug(nowMs);
         }
         catch (...)
@@ -688,26 +812,95 @@ namespace MinimapFog
             // std::string/ostringstream allocation only; never let it reach a game thread.
         }
         s_tickBusy.clear(std::memory_order_release);
+        return attempted;
     }
 
-    bool CopyMaskIfNewer(std::vector<std::uint8_t>& out, std::uint64_t& inOutVersion)
+    bool TickIfOverdue(std::uint32_t nowMs)
     {
-        std::lock_guard<std::mutex> lock(s_maskMutex);
-        try
+        return s_enabled.load(std::memory_order_relaxed) &&
+            AgeMs(nowMs, s_lastAttemptTick.load(std::memory_order_relaxed)) > kReadOverdueMs && Tick(nowMs);
+    }
+
+    void RequestRefresh(std::uint32_t nowMs)
+    {
+        s_wantedTick.store(nowMs, std::memory_order_relaxed);
+        s_wanted.store(true, std::memory_order_release);
+    }
+
+    bool StartWorker(void (*tick)(std::uint32_t nowMs))
+    {
+        if (s_worker != nullptr)
         {
-            if (s_publishedMask.size() != kMaskBytes)
-                s_publishedMask.assign(kMaskBytes, 0);
-            if (inOutVersion == s_version)
+            if (!s_workerStopping)
+                return true;
+            if (WaitForSingleObject(s_worker, 0) != WAIT_OBJECT_0)
                 return false;
-            if (out.size() != kMaskBytes)
-                out.resize(kMaskBytes);
+            ReleaseExitedWorker();
         }
-        catch (const std::bad_alloc&)
+
+        // The thread runs this module's code, so a FreeLibrary after Unload must not unmap it.
+        HMODULE self = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&WorkerMain), &self))
+            return false;
+        s_workerStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (s_workerStop == nullptr)
+            return false;
+        s_workerTick = tick != nullptr ? tick : [](std::uint32_t nowMs) { Tick(nowMs); };
+        // Normal priority: a lower one could starve while other programs use every core.
+        s_worker = CreateThread(nullptr, 0, &WorkerMain, s_workerStop, 0, nullptr);
+        if (s_worker == nullptr)
         {
+            CloseHandle(s_workerStop);
+            s_workerStop = nullptr;
             return false;
         }
-        std::memcpy(out.data(), s_publishedMask.data(), kMaskBytes);
+        return true;
+    }
+
+    bool StopWorker(std::uint32_t timeoutMs)
+    {
+        if (s_worker == nullptr)
+            return true;
+        SetEvent(s_workerStop);
+        s_workerStopping = true;
+        if (WaitForSingleObject(s_worker, timeoutMs) != WAIT_OBJECT_0)
+            return false;
+        ReleaseExitedWorker();
+        return true;
+    }
+
+    bool CopyMaskIfNewer(std::vector<std::uint8_t>& out, std::uint64_t& inOutVersion, RowRange* changed)
+    {
+        if (changed != nullptr)
+            *changed = RowRange{};
+        if (out.size() != kMaskBytes)
+        {
+            try { out.assign(kMaskBytes, 0); } // before the lock: it touches 1.6 MB
+            catch (const std::bad_alloc&) { return false; }
+            inOutVersion = 0;
+        }
+
+        std::lock_guard<std::mutex> lock(s_maskMutex);
+        if (inOutVersion == s_version)
+            return false;
+        const std::uint64_t known = inOutVersion < s_version ? inOutVersion : 0; // 0: copy every row
+        std::uint32_t first = kTilesPerAxis, end = 0;
+        for (std::uint32_t row = 0; row < kTilesPerAxis; ++row)
+        {
+            if (known != 0 && s_rowVersion[row] <= known)
+                continue;
+            std::uint8_t* target = out.data() + row * kTileRowBytes;
+            if (s_maskZero)
+                std::memset(target, 0, kTileRowBytes);
+            else
+                std::memcpy(target, s_publishedMask.data() + row * kTileRowBytes, kTileRowBytes);
+            first = row < first ? row : first;
+            end = row + 1;
+        }
         inOutVersion = s_version;
+        if (changed != nullptr && first < end)
+            *changed = RowRange{ first * kTileSize, end * kTileSize };
         return true;
     }
 
@@ -730,7 +923,7 @@ namespace MinimapFog
         const float ty = fy - static_cast<float>(y0);
 
         std::lock_guard<std::mutex> lock(s_maskMutex);
-        if (s_publishedMask.size() != kMaskBytes)
+        if (s_maskZero || s_publishedMask.size() != kMaskBytes)
             return 0.0f;
         const std::uint8_t* mask = s_publishedMask.data();
         const float top = mask[y0 * kMaskSize + x0] * (1.0f - tx) + mask[y0 * kMaskSize + x1] * tx;
@@ -747,28 +940,63 @@ namespace MinimapFog
 
     void ResetSession()
     {
-        // Bump first: a Tick that is mid-read sees the change and discards its data.
-        s_sessionGeneration.fetch_add(1);
+        // A Tick loads the generation and then the candidates. Cleared before the bump, under
+        // their lock: a Tick with the old generation discards its data, and one with the new
+        // generation cannot find the old world's object any more.
         AcquireSRWLockExclusive(&s_candidateLock);
         for (Candidate& candidate : s_candidates)
             candidate = Candidate{};
+        s_sessionGeneration.fetch_add(1);
         ReleaseSRWLockExclusive(&s_candidateLock);
 
         s_rejectedObject.store(0);
         s_consecutiveFailures.store(0);
         s_candidateCount.store(0);
         s_playerValid.store(false);
+        s_lastAttemptTick.store(GetTickCount());                // not overdue yet: the next read is the worker's
         s_hasAttempted.store(false);
         s_unavailableLogged.store(false);
         s_ambiguousLogged.store(false);
 
         std::lock_guard<std::mutex> lock(s_maskMutex);
-        if (s_publishedMask.size() == kMaskBytes)
-            std::memset(s_publishedMask.data(), 0, kMaskBytes);
-        ++s_version;
-        s_revealedPixels = 0;
-        s_publishedObject = 0;
-        s_hasGoodRead = false;
+        PublishZeroLocked();
+    }
+
+    bool LocalRevealAge(std::uint32_t nowMs, std::uint32_t& ageMs)
+    {
+        ageMs = 0;
+        if (!s_enabled.load())
+            return false;
+        std::uint64_t published = 0;
+        {
+            std::lock_guard<std::mutex> lock(s_maskMutex);
+            published = s_publishedObject;
+        }
+        Candidate candidates[kMaxCandidates] = {};
+        AcquireSRWLockShared(&s_candidateLock);
+        std::memcpy(candidates, s_candidates, sizeof(candidates));
+        ReleaseSRWLockShared(&s_candidateLock);
+
+        const std::uint64_t rejected = s_rejectedObject.load();
+        const Candidate* chosen = nullptr;
+        std::uint32_t known = 0;
+        for (const Candidate& candidate : candidates)
+        {
+            if (candidate.object == 0 || candidate.object == rejected)
+                continue;
+            if (published != 0)
+            {
+                if (candidate.object == published)
+                    chosen = &candidate;
+                continue;
+            }
+            ++known;
+            chosen = &candidate;
+        }
+        if (chosen == nullptr || (published == 0 && known != 1))
+            return false;
+        ageMs = AgeMs(nowMs, chosen->tick);
+        return true;
     }
 
     Status GetStatus()

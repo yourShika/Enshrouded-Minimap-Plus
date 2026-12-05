@@ -9,7 +9,7 @@
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_markers.cpp src\rework\live_map_markers.cpp
 //      /Fe:build\tools\validate_markers.exe
 
-#include "common/game_process.h"
+#include "common/exe_builds.h"
 #include "rework/live_map_markers.h"
 
 #include <algorithm>
@@ -68,7 +68,7 @@ namespace
         return true;
     }
 
-    void PrintLayout(const Layout& layout, const std::string& notes)
+    void PrintLayout(const MinimapImage::ImageView& view, const Layout& layout, const std::string& notes)
     {
         std::printf("layout: %s\n", MinimapMarkers::DescribeLayout(layout).c_str());
         std::printf("  entry offsets: entity=0x%X markerId=0x%X position=0x%X extent=0x%X key=0x%X visibility=0x%X\n",
@@ -80,10 +80,8 @@ namespace
         std::printf("\n");
         if (!notes.empty())
             std::printf("  notes: %s\n", notes.c_str());
-        const bool expected = layout.clearRva == 0x304470 && layout.iterInitRva == 0x9C7B80 &&
-            layout.mainHeader == 0x36EA00 && layout.customHeader == 0x396A28 && layout.deathHeader == 0x3E6A78 &&
-            layout.extraHeader == 0x3BEA50 && layout.stride == 0xA0;
-        std::printf("  matches build 26404966 expectation: %s\n", expected ? "yes" : "no (fine on other builds)");
+        const ExeBuilds::Build* build = ExeBuilds::Find(view);
+        std::printf("  build %s, values match: %s\n", ExeBuilds::Name(build), ExeBuilds::MarkersMatch(build, layout) ? "yes" : "NO");
     }
 
     bool ReadHeader(const MinimapTools::GameProcess& game, std::uint64_t address, ListHeader& header)
@@ -191,8 +189,8 @@ namespace
             return 3;
         }
         std::printf("source: exe file\n");
-        PrintLayout(layout, failure);
-        return 0;
+        PrintLayout(view, layout, failure);
+        return MinimapMarkers::HasLists(layout) ? 0 : 3;
     }
 }
 
@@ -228,7 +226,12 @@ int wmain(int argc, wchar_t** argv)
         MinimapTools::CloseGameProcess(game);
         return 3;
     }
-    PrintLayout(layout, failure);
+    PrintLayout(MinimapTools::ImageViewOf(game), layout, failure);
+    if (!MinimapMarkers::HasLists(layout))
+    {
+        MinimapTools::CloseGameProcess(game);
+        return 3;
+    }
 
     std::vector<std::uint64_t> states;
     if (options.state != 0)

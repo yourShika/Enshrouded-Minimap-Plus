@@ -1,0 +1,469 @@
+{
+ "build": "1317040|^/game38/branches/release_1.0|2026-12-02T16:26:28.209992Z",
+ "resource": {
+  "type": "0x2BC68EBE keen::SceneResource",
+  "guid": "509feadb-4c60-425f-9c7c-deeefd9b6920",
+  "part": 0,
+  "field": "+0x88 resetPlayersOutOfBounds +0x38 playableAreas",
+  "count": 14
+ },
+ "boxes": [
+  {
+   "index": 0,
+   "min": [
+    "1544040742912",
+    "1279900254208",
+    "40462885847040"
+   ],
+   "max": [
+    "4980014579712",
+    "1924145348608",
+    "41966124924928"
+   ],
+   "minWorld": [
+    359.5,
+    298,
+    9420.999755859375
+   ],
+   "maxWorld": [
+    1159.5,
+    448,
+    9770.999877929688
+   ],
+   "flags": 1,
+   "marker": 2972510460
+  },
+  {
+   "index": 1,
+   "min": [
+    "4895188975616",
+    "1069446856704",
+    "39626439917568"
+   ],
+   "max": [
+    "6183679164416",
+    "2117418876928",
+    "41950018273280"
+   ],
+   "minWorld": [
+    1139.75,
+    249,
+    9226.24951171875
+   ],
+   "maxWorld": [
+    1439.75,
+    493,
+    9767.249755859375
+   ],
+   "flags": 1,
+   "marker": 2972510460
+  },
+  {
+   "index": 2,
+   "min": [
+    "1184337231872",
+    "1770600267776",
+    "40686224146432"
+   ],
+   "max": [
+    "2902324150272",
+    "2629593726976",
+    "42833708318720"
+   ],
+   "minWorld": [
+    275.75,
+    412.25,
+    9472.999755859375
+   ],
+   "maxWorld": [
+    675.75,
+    612.25,
+    9972.999877929688
+   ],
+   "flags": 1,
+   "marker": 2972510460
+  },
+  {
+   "index": 3,
+   "min": [
+    "5973225766912",
+    "205084688384",
+    "38395931787264"
+   ],
+   "max": [
+    "8421357125632",
+    "1923071606784",
+    "41402408894464"
+   ],
+   "minWorld": [
+    1390.75,
+    47.75,
+    8939.74951171875
+   ],
+   "maxWorld": [
+    1960.75,
+    447.75,
+    9639.74951171875
+   ],
+   "flags": 1,
+   "marker": 2972510460
+  },
+  {
+   "index": 4,
+   "min": [
+    "1544770551808",
+    "577609793536",
+    "37655295295488"
+   ],
+   "max": [
+    "6054486474752",
+    "1436603252736",
+    "38943785222144"
+   ],
+   "minWorld": [
+    359.669921875,
+    134.48526000976562,
+    8767.306640625
+   ],
+   "maxWorld": [
+    1409.6699829101562,
+    334.4852600097656,
+    9067.306579589844
+   ],
+   "flags": 1,
+   "marker": 986796361
+  },
+  {
+   "index": 5,
+   "min": [
+    "1111598120960",
+    "1503669731328",
+    "40964550590464"
+   ],
+   "max": [
+    "1626994212864",
+    "1675468423168",
+    "41308148056064"
+   ],
+   "minWorld": [
+    258.8141059875488,
+    350.10039138793945,
+    9537.802680969238
+   ],
+   "maxWorld": [
+    378.8141098022461,
+    390.10039138793945,
+    9617.802700042725
+   ],
+   "flags": 1,
+   "marker": 2039590718
+  },
+  {
+   "index": 6,
+   "min": [
+    "5258317660160",
+    "2277715607552",
+    "34096579084288"
+   ],
+   "max": [
+    "7835299086336",
+    "3780954292224",
+    "37962049912832"
+   ],
+   "minWorld": [
+    1224.2974853515625,
+    530.3219909667969,
+    7938.728454589844
+   ],
+   "maxWorld": [
+    1824.2977294921875,
+    880.322021484375,
+    8838.728515625
+   ],
+   "flags": 1,
+   "marker": 1189865385
+  },
+  {
+   "index": 7,
+   "min": [
+    "253402021888",
+    "493921239040",
+    "38668664307712"
+   ],
+   "max": [
+    "2615634034688",
+    "1352914698240",
+    "41245644161024"
+   ],
+   "minWorld": [
+    58.999755859375,
+    115,
+    9003.25
+   ],
+   "maxWorld": [
+    608.999755859375,
+    315,
+    9603.249877929688
+   ],
+   "flags": 1,
+   "marker": 56015203
+  },
+  {
+   "index": 8,
+   "min": [
+    "111667576832",
+    "456340275200",
+    "37175088381952"
+   ],
+   "max": [
+    "1400157765632",
+    "1401233080320",
+    "38715263549440"
+   ],
+   "minWorld": [
+    25.9996337890625,
+    106.25,
+    8655.499755859375
+   ],
+   "maxWorld": [
+    325.9996337890625,
+    326.25,
+    9014.099731445312
+   ],
+   "flags": 1,
+   "marker": 56015203
+  },
+  {
+   "index": 9,
+   "min": [
+    "2555504492544",
+    "670014898176",
+    "38991860334592"
+   ],
+   "max": [
+    "5003635851264",
+    "1314259992576",
+    "40924595879936"
+   ],
+   "minWorld": [
+    594.999755859375,
+    156,
+    9078.499938964844
+   ],
+   "maxWorld": [
+    1164.999755859375,
+    306,
+    9528.5
+   ],
+   "flags": 1,
+   "marker": 56015203
+  },
+  {
+   "index": 10,
+   "min": [
+    "2005081784320",
+    "2264274567168",
+    "34793843589120"
+   ],
+   "max": [
+    "5097458188288",
+    "3338016391168",
+    "40162552512512"
+   ],
+   "minWorld": [
+    466.844482421875,
+    527.1925048828125,
+    8101.072998046875
+   ],
+   "maxWorld": [
+    1186.8444709777832,
+    777.1925048828125,
+    9351.072952270508
+   ],
+   "flags": 1,
+   "marker": 379918413
+  },
+  {
+   "index": 11,
+   "min": [
+    "6090262577152",
+    "700079669248",
+    "41572062461952"
+   ],
+   "max": [
+    "7808250019840",
+    "1988569858048",
+    "43290049642496"
+   ],
+   "minWorld": [
+    1417.999755859375,
+    163,
+    9679.250061035156
+   ],
+   "maxWorld": [
+    1817.9998779296875,
+    463,
+    10079.250122070312
+   ],
+   "flags": 1,
+   "marker": 318147791
+  },
+  {
+   "index": 12,
+   "min": [
+    "156764209152",
+    "268435456000",
+    "41663330254848"
+   ],
+   "max": [
+    "1874752176128",
+    "1471026298880",
+    "43596065013760"
+   ],
+   "minWorld": [
+    36.49951171875,
+    62.5,
+    9700.5
+   ],
+   "maxWorld": [
+    436.499755859375,
+    342.5,
+    10150.499877929688
+   ],
+   "flags": 1,
+   "marker": 318147791
+  },
+  {
+   "index": 13,
+   "min": [
+    "1814621585408",
+    "268435456000",
+    "41890963521536"
+   ],
+   "max": [
+    "6109590454272",
+    "1471026298880",
+    "44004086906880"
+   ],
+   "minWorld": [
+    422.49951171875,
+    62.5,
+    9753.5
+   ],
+   "maxWorld": [
+    1422.4998779296875,
+    342.5,
+    10245.499877929688
+   ],
+   "flags": 1,
+   "marker": 318147791
+  }
+ ],
+ "halls": [
+  {
+   "marker": 2972510460,
+   "markerHex": "0xb12ce8fc",
+   "nameDe": "Hallen der Erloschenen",
+   "nameEn": "Hollow Halls",
+   "isHollowHall": true,
+   "region": "desert",
+   "regionEn": "Kindlewastes",
+   "regionDe": "Ödland",
+   "evidence": "The <npc>Collector</npc> revealed the location of the Hollow Halls in the Kindle",
+   "boxes": [
+    0,
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "marker": 986796361,
+   "markerHex": "0x3ad15149",
+   "nameDe": "Hallen der Erloschenen",
+   "nameEn": "Hollow Halls",
+   "isHollowHall": true,
+   "region": "grassland",
+   "regionEn": "Springlands",
+   "regionDe": "Hochweiden",
+   "evidence": "The Alchemist spoke of the \"Hollow Halls\" — underground crypts, sealed tombs hol",
+   "boxes": [
+    4
+   ]
+  },
+  {
+   "marker": 2039590718,
+   "markerHex": "0x7991af3e",
+   "nameDe": "Ehrenhalle",
+   "nameEn": "Event Honor Hall",
+   "isHollowHall": false,
+   "region": null,
+   "regionEn": null,
+   "regionDe": null,
+   "evidence": null,
+   "boxes": [
+    5
+   ]
+  },
+  {
+   "marker": 1189865385,
+   "markerHex": "0x46ebe7a9",
+   "nameDe": "Hallen der Erloschenen",
+   "nameEn": "Hollow Halls",
+   "isHollowHall": true,
+   "region": "wetlands",
+   "regionEn": "Veilwater Basin",
+   "regionDe": "Wogschimmer-Grund",
+   "evidence": "The Collector revealed the location of the Hollow Halls in the Veilwater Basin.\n",
+   "boxes": [
+    6
+   ]
+  },
+  {
+   "marker": 56015203,
+   "markerHex": "0x0356b963",
+   "nameDe": "Hallen der Erloschenen",
+   "nameEn": "Hollow Halls",
+   "isHollowHall": true,
+   "region": "deepforest",
+   "regionEn": "Revelwood",
+   "regionDe": "Düsterdickicht",
+   "evidence": "The <npc>Collector</npc> revealed the location of the Hollow Halls in the Revelw",
+   "boxes": [
+    7,
+    8,
+    9
+   ]
+  },
+  {
+   "marker": 379918413,
+   "markerHex": "0x16a5184d",
+   "nameDe": "Hallen der Erloschenen",
+   "nameEn": "Hollow Halls",
+   "isHollowHall": true,
+   "region": "coldheights",
+   "regionEn": "Albaneve Summits",
+   "regionDe": "Albapracht-Gipfel",
+   "evidence": "The <npc>Collector</npc> revealed the location of the Hollow Halls in the Albane",
+   "boxes": [
+    10
+   ]
+  },
+  {
+   "marker": 318147791,
+   "markerHex": "0x12f68ccf",
+   "nameDe": "Hallen der Erloschenen",
+   "nameEn": "Hollow Halls",
+   "isHollowHall": true,
+   "region": "steppes",
+   "regionEn": "Nomad Highlands",
+   "regionDe": "Nomaden-Anhöhen",
+   "evidence": "The <npc>Collector</npc> revealed the location of the Hollow Halls in the Nomad ",
+   "boxes": [
+    11,
+    12,
+    13
+   ]
+  }
+ ]
+}

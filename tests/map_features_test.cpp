@@ -38,6 +38,198 @@ namespace
     constexpr std::uint32_t TOMBSTONE = 0x1AD8F96E;
     using Category = MinimapMarkers::Category;
 
+    // A steady 120 degrees/s turn through SmoothMapHeading. Returns the spread (max - min) of
+    // the per-frame turn speed in degrees/s after the filter has settled, and the number of
+    // frames in which the map did not turn. clockStepMs > 0 rounds the clock like GetTickCount.
+    double HeadingSpeedSpread(double frameMs, double clockStepMs, int& frozen)
+    {
+        VulkanMinimapRenderer renderer{};
+        constexpr double degrees = 180.0 / 3.14159265358979;
+        double slowest = 1e9, fastest = -1e9;
+        float last = 0.0f;
+        frozen = 0;
+        for (int frame = 0; frame < 600; ++frame)
+        {
+            const double t = 1000.0 + frame * frameMs;
+            const double clock = clockStepMs > 0.0 ? std::floor(t / clockStepMs) * clockStepMs : t;
+            const float camera = static_cast<float>(std::remainder((t - 1000.0) * 0.12 / degrees, 6.28318530718));
+            const float shown = SmoothMapHeading(renderer, camera, true, clock);
+            const double speed = std::remainder(static_cast<double>(shown) - last, 6.28318530718) * degrees / (frameMs / 1000.0);
+            last = shown;
+            if (frame < 100)
+                continue;
+            slowest = (std::min)(slowest, speed);
+            fastest = (std::max)(fastest, speed);
+            frozen += std::fabs(speed) < 1.0 ? 1 : 0;
+        }
+        return fastest - slowest;
+    }
+
+    void CheckHeadingMotion()
+    {
+        bool smooth = true;
+        for (const double fps : { 40.0, 60.0, 75.0, 90.0, 120.0, 144.0 })
+        {
+            int frozen = 0, frozenCoarse = 0;
+            const double spread = HeadingSpeedSpread(1000.0 / fps, 0.0, frozen);
+            const double coarse = HeadingSpeedSpread(1000.0 / fps, 15.625, frozenCoarse);
+            std::cout << "  " << fps << " fps: turn speed spread " << spread << " deg/s, frozen " << frozen
+                << "; with a 15.625 ms clock " << coarse << " deg/s, frozen " << frozenCoarse << " of 500\n";
+            smooth = smooth && spread < 3.0 && frozen == 0 && coarse > 10.0 * spread;
+        }
+        Check(smooth, "a steady camera turn rotates the map evenly at 40..144 fps");
+    }
+
+    // The config file is read once per refresh; keys it does not have go to the host API.
+    int hostConfigCalls = 0;
+    int hostCaveLogCalls = 0;
+    std::vector<std::string> configLogLines;
+    void CheckConfigFile()
+    {
+        char folder[MAX_PATH] = {}, path[MAX_PATH] = {};
+        if (GetTempPathA(MAX_PATH, folder) == 0 || GetTempFileNameA(folder, "emc", 0, path) == 0)
+            Check(false, "temporary config file");
+        const auto write = [&](const char* text) { std::ofstream(path, std::ios::binary | std::ios::trunc) << text; };
+        ModContext config{};
+        config.shroudtopia.config_file = path;
+        config.config.GetString = [](const char*, const char* key, std::string fallback) {
+            ++hostConfigCalls;
+            hostCaveLogCalls += std::strcmp(key, "cave_detect_log") == 0 ? 1 : 0;
+            return std::strcmp(key, "flame_level") == 0 ? std::string("9") : fallback;
+        };
+        const std::string previousPath = g_shroudtopiaConfigPath;
+        g_shroudtopiaConfigPath.clear();
+        write("{ \"mods\": { \"other\": { \"map_light\": 1 }, \"minimap_mod\": { \"map_light\": 33, \"show_pings\": false, "
+            "\"position\": \"top-right\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_minimapMapLight == 33 && !g_showPings && g_minimapPlacement == static_cast<int>(MinimapPlacement::TopRight) &&
+            g_flameLevel == 9 && hostConfigCalls > 10, "one read serves every key of the file; missing keys use the host API");
+
+        // Update polls at most once per second; the hotkeys (present and Update) never read the file.
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 44 } } }");
+        g_lastConfigPollTick = GetTickCount();
+        PollMinimapConfig(&config);
+        UpdateMinimapHotkeys();
+        const bool waited = g_minimapMapLight == 33;
+        g_lastConfigPollTick = GetTickCount() - MINIMAP_CONFIG_POLL_MS;
+        PollMinimapConfig(&config);
+        Check(waited && g_minimapMapLight == 44 && g_showPings, "the Update poll picks up a changed file once its interval is over");
+
+        // cave_detect_log (docs/cave-detect.md): on unless the file says false, read with the other keys.
+        ModContext logContext{};
+        logContext.Log = [](const char* message) { configLogLines.emplace_back(message); };
+        ModContext* const previousContext = g_modContext;
+        g_modContext = &logContext;
+        const auto configLine = [](const char* text) {
+            for (const std::string& line : configLogLines)
+                if (line.find("[Minimap] config") == 0 && line.find(text) != std::string::npos)
+                    return true;
+            return false;
+        };
+        Check(g_caveDetectLog && MinimapCave::IsEnabled() && hostCaveLogCalls > 0,
+            "cave_detect_log: a file without the key asks the host and the log is on");
+        hostCaveLogCalls = 0;
+        configLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 44, \"cave_detect_log\": false } } }");
+        RefreshMinimapConfig(&config);
+        Check(!g_caveDetectLog && !MinimapCave::IsEnabled() && hostCaveLogCalls == 0 && g_minimapMapLight == 44 &&
+            configLine(" | cave_detect_log=off"), "cave_detect_log false: off, from the same file read, in the config line");
+        configLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 44 } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveDetectLog && MinimapCave::IsEnabled() && hostCaveLogCalls == 1 && configLine(" | cave_detect_log=on"),
+            "cave_detect_log missing again: on, and the config line says so");
+        g_modContext = previousContext;
+        DeleteFileA(path);
+        g_shroudtopiaConfigPath = previousPath;
+        RefreshMinimapConfig(nullptr);
+    }
+
+    // Loot menu integration (docs/loot-menu.md 4.1, 4.3, 4.4): loot_menu_key and the panel
+    // placement against the minimap rectangle the present path computes.
+    std::string testLootMenuKey;
+    std::string testToggleKey;
+    void CheckLootMenuIntegration()
+    {
+        ModContext config{};
+        config.config.GetString = [](const char*, const char* key, std::string fallback) {
+            if (std::strcmp(key, "toggle_key") == 0 && !testToggleKey.empty())
+                return testToggleKey;
+            return std::strcmp(key, "loot_menu_key") == 0 ? testLootMenuKey : fallback;
+        };
+        testLootMenuKey = "F8";
+        RefreshMinimapConfig(&config);
+        Check(g_lootMenuKey == VK_F8, "loot_menu_key F8 is used");
+        for (const char* rejected : { "F1", "F12", "F10", "NumpadMultiply", "nonsense", "" })
+        {
+            testLootMenuKey = rejected;
+            RefreshMinimapConfig(&config);
+            if (g_lootMenuKey != VK_F9)
+            {
+                std::cerr << "loot_menu_key " << rejected << " -> " << g_lootMenuKey << '\n';
+                Check(false, "loot_menu_key rejects F1, F12, the toggle key, Numpad * and unknown names");
+            }
+        }
+        Check(true, "loot_menu_key rejects F1, F12, the toggle key, Numpad * and unknown names (F9)");
+        // toggle_key F9: the default loot_menu_key F9 must not become the toggle key too.
+        testToggleKey = "F9";
+        bool distinct = true;
+        for (const char* value : { "F9", "", "nonsense", "NumpadMultiply" })
+        {
+            testLootMenuKey = value;
+            RefreshMinimapConfig(&config);
+            distinct = distinct && g_lootMenuKey == VK_F8;
+        }
+        Check(distinct, "toggle_key F9: the loot menu falls back to F8, never the toggle key");
+        testToggleKey.clear();
+        RefreshMinimapConfig(nullptr);
+        Check(g_lootMenuKey == VK_F9, "loot_menu_key defaults to F9");
+
+        // Closed and uninitialized: the present-path calls do nothing.
+        PublishLootWorldState(1000, false, false);
+        PumpLootMenu(1000, false, true);
+        Check(!LootMenu::IsOpen(), "the menu stays closed before LootMenu::Initialize");
+
+        const std::uint32_t sizes[][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 }, { 1280, 720 } };
+        const int placements[] = { static_cast<int>(MinimapPlacement::BottomRight), static_cast<int>(MinimapPlacement::MiddleRight),
+            static_cast<int>(MinimapPlacement::TopRight) };
+        const int minimapSizes[] = { 70, 100, 160 };
+        bool allOk = true;
+        for (const auto& size : sizes)
+            for (int placement : placements)
+                for (int minimapSize : minimapSizes)
+                    for (int pergament = 0; pergament < 2; ++pergament)
+                    {
+                        g_minimapPlacement = placement;
+                        g_minimapSizePercent = minimapSize;
+                        VulkanMinimapRenderer target{};
+                        target.width = size[0];
+                        target.height = size[1];
+                        LootMenu::MenuViewport vp;
+                        vp.width = size[0];
+                        vp.height = size[1];
+                        vp.minimapVisible = true;
+                        ComputeMinimapScreenRect(target, pergament != 0, vp.mapX0, vp.mapY0, vp.mapX1, vp.mapY1);
+                        vp.placeRight = true;
+                        vp.placeBottom = placement == static_cast<int>(MinimapPlacement::BottomRight);
+                        float scale = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                        LootMenu::PanelPlacement(vp, scale, x0, y0, x1, y1);
+                        const bool onScreen = x0 >= 0 && y0 >= 0 && x1 <= size[0] && y1 <= size[1];
+                        const bool mapOnScreen = vp.mapX0 >= 0 && vp.mapY0 >= 0 && vp.mapX1 <= size[0] && vp.mapY1 <= size[1];
+                        const bool apart = x0 >= vp.mapX1 || x1 <= vp.mapX0 || y0 >= vp.mapY1 || y1 <= vp.mapY0;
+                        if (!onScreen || !mapOnScreen || !apart)
+                        {
+                            allOk = false;
+                            std::cerr << size[0] << "x" << size[1] << " placement=" << placement << " size=" << minimapSize
+                                << " pergament=" << pergament << " map=" << vp.mapX0 << "," << vp.mapY0 << "-" << vp.mapX1 << "," << vp.mapY1
+                                << " panel=" << x0 << "," << y0 << "-" << x1 << "," << y1 << '\n';
+                        }
+                    }
+        g_minimapPlacement = static_cast<int>(MinimapPlacement::BottomRight);
+        g_minimapSizePercent = 100;
+        Check(allOk, "the menu panel stays on screen and clear of the minimap (3 placements, 3 sizes, both styles, 4 resolutions)");
+    }
+
     struct Pixel { float r = 0, g = 0, b = 0; } pixels[320][512];
     int clears = 0;
     void Raster(void*, std::uint32_t, const VkClearAttachment* a, std::uint32_t count, const VkClearRect* rects)
@@ -126,16 +318,17 @@ namespace
         const DWORD now = GetTickCount();
         Publish({ Marker(Category::Main, 1000, 1000, 0x5104E8D1), Marker(Category::Custom, 1100, 1000, 0x5104E8D1),
             Marker(Category::Death, 1200, 1000, TOMBSTONE), Marker(Category::Extra, 1300, 1000, 0x4ECE72CC, 1),
-            Marker(Category::Main, 1400, 1000, WORLD_MAP_PING) }, now);
+            Marker(Category::Main, 1400, 1000, WORLD_MAP_START_FLAME) }, now);
         g_worldMapLayoutSupported = g_deathMarkerLayoutSupported = true;
         g_liveMarkerLayoutSupported = false;
         std::vector<MinimapGpu::MarkerInput> markers;
         AppendPergamentWorldMapMarkers(markers, now);
         const auto kindAt = [&](std::size_t i) { return markers[i].kind; };
         Check(markers.size() == 5 && kindAt(0) == MinimapGpu::MarkerKind::MapMarker && kindAt(1) == MinimapGpu::MarkerKind::CustomPin &&
-            kindAt(2) == MinimapGpu::MarkerKind::Death && kindAt(3) == MinimapGpu::MarkerKind::HintArea &&
-            kindAt(4) == MinimapGpu::MarkerKind::Ping, "Pergament maps every world-map category to its sprite kind");
-        Check(markers[3].visibility == 1 && markers[0].x == 1000.0f && markers[4].key == 0, "visibility, position and ping key are carried over");
+            kindAt(2) == MinimapGpu::MarkerKind::Death && kindAt(3) == MinimapGpu::MarkerKind::BigDungeon &&
+            kindAt(4) == MinimapGpu::MarkerKind::MapMarker, "Pergament maps every world-map category to its sprite kind");
+        Check(markers[3].visibility == 1 && markers[0].x == 1000.0f && markers[4].key == WORLD_MAP_START_FLAME,
+            "visibility, position and key are carried over (the start flame is not a ping)");
         Check(markers[1].markerFlags == (MinimapGpu::MarkerNoCap | MinimapGpu::MarkerRimClamp) && markers[0].markerFlags == 0 &&
             markers[2].markerFlags == 0 && markers[3].markerFlags == 0 && markers[4].markerFlags == 0,
             "custom pins are uncapped rim-tick candidates; other kinds keep no flags");
@@ -144,9 +337,9 @@ namespace
         g_pinRimTicks = 3; g_pinRimClamp = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
         Check(markers.size() == 5 && markers[1].markerFlags == MinimapGpu::MarkerNoCap, "pin_rim_clamp=false disables custom-pin rim ticks");
         g_pinRimClamp = true;
-        g_liveMarkerLayoutSupported = true; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
-        Check(markers.size() == 4, "dedicated ping capture replaces the world-map ping entry");
-        g_liveMarkerLayoutSupported = false;
+        g_showPings = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
+        Check(markers.size() == 5, "show_pings=false does not hide the start flame");
+        g_showPings = true;
         g_showWorldMarkers = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
         Check(markers.size() == 1 && markers[0].kind == MinimapGpu::MarkerKind::Death, "hidden world markers keep the death layer");
         g_showWorldMarkers = true; g_showDeathMarkers = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
@@ -158,24 +351,25 @@ namespace
         g_worldMapSnapshotSource = &FakeSnapshotSource;
 
         // Fog gate: while the fog feed is down everything counts as unexplored, so discovered
-        // map markers (Visible, Completed) stay hidden; hints and the Extra hint-area list point
-        // into unexplored land and stay, as do custom pins, tombstones and pings.
+        // map markers (Visible, Completed) stay hidden, also big dungeons (the Extra list). Hints
+        // point into unexplored land and stay, as do custom pins and tombstones.
         // debug_reveal_map lifts the gate (used by the checks above).
         Publish({ Marker(Category::Main, 1000, 1000, 0x5104E8D1), Marker(Category::Custom, 1100, 1000, 0x5104E8D1),
             Marker(Category::Death, 1200, 1000, TOMBSTONE), Marker(Category::Extra, 1300, 1000, 0x4ECE72CC, 1),
-            Marker(Category::Main, 1400, 1000, WORLD_MAP_PING), Marker(Category::Main, 1500, 1000, 0x5104E8D1, 1),
-            Marker(Category::Main, 1600, 1000, 0x5104E8D1, 3) }, now);
+            Marker(Category::Main, 1400, 1000, WORLD_MAP_START_FLAME), Marker(Category::Main, 1500, 1000, 0x5104E8D1, 1),
+            Marker(Category::Main, 1600, 1000, 0x5104E8D1, 3), Marker(Category::Extra, 1700, 1000, 0x4ECE72CC, 2),
+            Marker(Category::Extra, 1800, 1000, 0x4ECE72CC, 3) }, now);
         g_debugRevealMap = false; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
-        Check(!MinimapFog::IsLive() && markers.size() == 5 && kindAt(0) == MinimapGpu::MarkerKind::CustomPin &&
-            kindAt(1) == MinimapGpu::MarkerKind::Death && kindAt(2) == MinimapGpu::MarkerKind::HintArea &&
-            kindAt(3) == MinimapGpu::MarkerKind::Ping && kindAt(4) == MinimapGpu::MarkerKind::MapMarker && markers[4].visibility == 1,
-            "Pergament hides discovered map markers under fog, keeps hints, hint areas, pins, tombstones and pings");
-        Check(CopyWorldMapMarkers(now).size() == 4, "classic feed hides discovered map markers under fog and keeps hints");
+        Check(!MinimapFog::IsLive() && markers.size() == 4 && kindAt(0) == MinimapGpu::MarkerKind::CustomPin &&
+            kindAt(1) == MinimapGpu::MarkerKind::Death && kindAt(2) == MinimapGpu::MarkerKind::BigDungeon &&
+            markers[2].visibility == 1 && kindAt(3) == MinimapGpu::MarkerKind::MapMarker && markers[3].visibility == 1,
+            "Pergament hides discovered map markers (also big dungeons and the start flame) under fog, keeps hints, pins and tombstones");
+        Check(CopyWorldMapMarkers(now).size() == 3, "classic feed hides discovered map markers under fog and keeps hints");
         g_showHintMarkers = false;
-        Check(CopyWorldMapMarkers(now).size() == 2, "show_hint_markers=false still drops hints that pass the fog gate");
+        Check(CopyWorldMapMarkers(now).size() == 1, "show_hint_markers=false still drops hints that pass the fog gate");
         g_showHintMarkers = true;
         g_debugRevealMap = true; markers.clear(); AppendPergamentWorldMapMarkers(markers, now);
-        Check(markers.size() == 7 && CopyWorldMapMarkers(now).size() == 6, "debug_reveal_map lifts the fog gate");
+        Check(markers.size() == 9 && CopyWorldMapMarkers(now).size() == 8, "debug_reveal_map lifts the fog gate");
         Publish({}, now, false);
 
         Check(ComputePergamentRadius(1920, 1080) == 125, "1080p disc radius is the 125 px design size");
@@ -184,6 +378,54 @@ namespace
         g_minimapSizePercent = 100;
         Check(ComputePergamentRadius(3840, 2160) == 240 && ComputePergamentRadius(800, 600) == 80, "disc radius is clamped to 80..240 px");
         Check(!MinimapFog::IsLive() && !IsWorldPointRevealedByFogOfWar(3746, 1430), "classic fog test is unexplored while the fog feed is down");
+    }
+
+    // docs/minimap-performance.md: the frame counters and the 15 s lines.
+    std::string lastLogLines[2];
+    void CheckFrameDiagnostics()
+    {
+        FramePacing pacing;
+        bool ok = StepFramePacing(pacing, 5000, 100000).interval == 0;            // first present: no interval yet
+        std::int64_t t = 5000;
+        for (int i = 0; i < 20; ++i)
+        {
+            const FramePacingStep step = StepFramePacing(pacing, t += 1000, 100000);
+            ok = ok && step.interval == 1000 && !step.isLong;
+        }
+        ok = ok && !StepFramePacing(pacing, t += 2000, 100000).isLong;            // exactly twice is not long
+        const FramePacingStep hitch = StepFramePacing(pacing, t += 3000, 100000);
+        ok = ok && hitch.isLong && hitch.interval == 3000;
+        ok = ok && StepFramePacing(pacing, t += 100001, 100000).interval == 0;    // a pause above one second restarts
+        const FramePacingStep after = StepFramePacing(pacing, t += 1000, 100000);
+        ok = ok && after.interval == 1000 && !after.isLong;
+        Check(ok, "a frame longer than twice the running average is long; pauses are not frames");
+
+        CountMapFrame(kMapDrawn);
+        NotePresentFrame();                                                       // starts the clock, no interval yet
+        Sleep(1);
+        CountMapFrame(kMapDrawn);
+        NotePresentFrame();
+        Sleep(1);
+        CountMapFrame(kMapBusy);
+        NotePresentFrame();
+        Check(g_mapFrames[kMapDrawn].load() == 2 && g_mapFrames[kMapBusy].load() == 1 &&
+            g_timingSlots[kTimingFrameMapOn].calls.load() == 1 && g_timingSlots[kTimingFrameMapOff].calls.load() == 1,
+            "frames are counted by result, frame times by whether the minimap was drawn");
+        ModContext context{};
+        context.Log = [](const char* message) { lastLogLines[0] = lastLogLines[1]; lastLogLines[1] = message; };
+        ModContext* const previous = g_modContext;
+        g_modContext = &context;
+        LogHookTimingIfDue(5000 + 2 * HOOK_TIMING_WINDOW_MS);
+        g_modContext = previous;
+        Check(lastLogLines[0].find("[Minimap] hook timing | window_s=15.0 | camera=") == 0 &&
+            lastLogLines[0].find(" | config=0/0.00ms/0us") != std::string::npos,
+            "the hook timing line ends with the config poll");
+        Check(lastLogLines[1].find("[Minimap] minimap frames | window_s=15.0 | present_us=0/0 | frame_ms map_on=1/") == 0 &&
+            lastLogLines[1].find(" | drawn=2 | hidden=0 | cursor=0 | no_player=0 | busy=1 | not_ready=0 | stopped=0 | error=0") != std::string::npos,
+            "the minimap frames line lists frame times and why frames had no minimap");
+        Check(g_mapFrames[kMapDrawn].load() == 0 && g_mapFrames[kMapBusy].load() == 0 && g_timingSlots[kTimingFrameMapOn].calls.load() == 0,
+            "the frame counters restart with the window");
+        g_framePacing = {};
     }
 
     // docs/pins-altars.md 3: config rounding, hook timing and the fail-closed feeds.
@@ -209,9 +451,15 @@ namespace
         LogHookTimingIfDue(5000 + HOOK_TIMING_WINDOW_MS);
         Check(g_timingSlots[kTimingCamera].calls.load() == 0 && g_hookTimingWindowStart == 5000 + HOOK_TIMING_WINDOW_MS,
             "the 15 s timing line resets the slots");
+        { ScopedTiming timing(kTimingFogTick); timing.Cancel(); }
+        Check(g_timingSlots[kTimingFogTick].calls.load() == 0, "a cancelled scope is not counted");
+        CheckFrameDiagnostics();
         g_hookTimingEnabled = false;
         LogHookTimingIfDue(90000);
         Check(g_hookTimingWindowStart == 0, "turning debug_logging off closes the timing window");
+        CountMapFrame(kMapBusy);
+        NotePresentFrame();
+        Check(g_mapFrames[kMapBusy].load() == 0 && g_framePacing.last == 0, "the frame counters do nothing while debug_logging is off");
 
         // Without a decoded layout (no game here) both feeds stay off and publish nothing.
         MinimapWaypoint::SetEnabled(true);
@@ -243,7 +491,7 @@ int main(int argc, char** argv)
     const DWORD now = GetTickCount();
     const std::vector<MinimapMarkers::MapMarker> lists = {
         Marker(Category::Main, 1000, 1000, WORLD_MAP_FLAME_ALTAR), Marker(Category::Main, 1100, 1000, 0),
-        Marker(Category::Main, 1200, 1000, iconKey), Marker(Category::Main, 1300, 1000, WORLD_MAP_PING),
+        Marker(Category::Main, 1200, 1000, iconKey), Marker(Category::Main, 1300, 1000, WORLD_MAP_START_FLAME),
         Marker(Category::Main, 1400, 1000, 0xDEADBEEF), Marker(Category::Custom, 1500, 1000, iconKey) };
     Publish(lists, now);
     g_worldMapLayoutSupported = true;
@@ -252,14 +500,14 @@ int main(int argc, char** argv)
     g_liveMarkerLayoutSupported = true;
     std::vector<MinimapWorldPoint> points;
     BuildWorldPoints(points, {}, {}, {});
-    Check(points.size() == 5, "world-map mirror excludes the dedicated live ping duplicate");
+    Check(points.size() == 6, "every world-map marker is drawn, also next to the dedicated ping capture");
     const auto countKind = [&](std::uint32_t kind) { return std::count_if(points.begin(), points.end(), [kind](const auto& p) { return p.kind == kind; }); };
-    Check(countKind(11) == 1 && countKind(12) == 1 && countKind(31) == 1 && countKind(iconKey) == 1 && countKind(55) == 1,
-        "custom pin, NPC fallback, altar, native icon and unknown fallback remain distinct");
+    Check(countKind(11) == 1 && countKind(12) == 1 && countKind(31) == 2 && countKind(13) == 0 && countKind(iconKey) == 1 &&
+        countKind(55) == 1, "custom pin, NPC fallback, altar (with the start flame), native icon and unknown fallback remain distinct");
     auto coincident = lists; coincident[5].x = 1200.0f;
     Publish(coincident, now);
     points.clear(); BuildWorldPoints(points, {}, {}, {});
-    Check(points.size() == 4 && countKind(11) == 1 && countKind(iconKey) == 0, "custom pin takes priority over coincident POI");
+    Check(points.size() == 5 && countKind(11) == 1 && countKind(iconKey) == 0, "custom pin takes priority over coincident POI");
     Check(CopyWorldMapMarkers(now + 2001).empty(), "interrupted world-map feed expires");
     Publish({}, now);
     Check(CopyWorldMapMarkers(now).empty(), "empty snapshot removes all earlier map markers");
@@ -311,6 +559,7 @@ int main(int argc, char** argv)
         if (std::strcmp(key, "map_style") == 0) return std::string("Classic");
         if (std::strcmp(key, "flame_level") == 0) return std::string("5");
         if (std::strcmp(key, "minimap_size") == 0) return std::string("999");
+        if (std::strcmp(key, "hdr_white_nits") == 0) return std::string("203");
         if (std::strcmp(key, "allow_static_poi_fallback") == 0) return std::string("true");
         if (std::strcmp(key, "show_hint_markers") == 0) return std::string("false");
         if (std::strcmp(key, "animate_fog") == 0) return std::string("off");
@@ -318,7 +567,7 @@ int main(int argc, char** argv)
         return fallback;
     };
     RefreshMinimapConfig(&config);
-    Check(!g_mapStylePergament && g_flameLevel == 5 && g_minimapSizePercent == 160 && g_allowStaticPoiFallback &&
+    Check(!g_mapStylePergament && g_flameLevel == 5 && g_minimapSizePercent == 160 && g_hdrWhiteNits == 203 && g_allowStaticPoiFallback &&
         !g_showHintMarkers && !g_animateFog && g_debugRevealMap && !g_legacyRenderHooks, "Pergament options are read and bounded");
     config.config.GetString = [](const char*, const char* key, std::string fallback) {
         return std::strcmp(key, "flame_level") == 0 ? std::string("-1") : fallback;
@@ -326,11 +575,56 @@ int main(int argc, char** argv)
     RefreshMinimapConfig(&config);
     Check(g_mapStylePergament && g_flameLevel == 0 && g_minimapSizePercent == 100 && !g_allowStaticPoiFallback &&
         g_showHintMarkers && g_animateFog && !g_debugRevealMap, "Pergament defaults: pergament style, all shroud blue, no static POIs");
+    CheckLootMenuIntegration();
+    CheckConfigFile();
     VulkanMinimapRenderer styled{};
     styled.ready = true; styled.mapStylePergament = false;
     SwapchainRuntimeInfo sameSwapchain{};
     Check(RendererMatchesSwapchain(styled, sameSwapchain, 0, 0, 0) && styled.mapStylePergament != g_mapStylePergament,
         "a map_style change keeps the swapchain resources (only the Pergament renderer is swapped)");
+
+    static const char* hdrWhite = nullptr;       // null: an old settings file without the key
+    config.config.GetString = [](const char*, const char* key, std::string fallback) {
+        return hdrWhite != nullptr && std::strcmp(key, "hdr_white_nits") == 0 ? std::string(hdrWhite) : fallback;
+    };
+    const std::pair<const char*, int> whites[] = { { nullptr, 250 }, { "80", 80 }, { "400", 400 }, { "10", 80 }, { "10000", 400 },
+        { "99999999999999999999", 400 }, { "-200", 250 }, { "250.5", 250 }, { "nan", 250 }, { "", 250 }, { " 120 ", 120 } };
+    bool whitesOk = true;
+    for (const auto& white : whites)
+    {
+        hdrWhite = white.first;
+        RefreshMinimapConfig(&config);
+        whitesOk = whitesOk && g_hdrWhiteNits == white.second;
+    }
+    Check(whitesOk, "hdr_white_nits is optional (250), limited to 80..400, and wrong values mean 250");
+    RefreshMinimapConfig(nullptr);
+
+    // Classic colours: untouched in SDR, converted in both clear commands in HDR10.
+    const auto clearColor = [](MinimapColor::Output output, bool many) {
+        static VkClearAttachment seen;
+        VulkanMinimapRenderer target{};
+        target.width = target.height = 64;
+        target.output = output;
+        target.fns.cmdClearAttachments = [](void*, std::uint32_t, const VkClearAttachment* a, std::uint32_t, const VkClearRect*) { seen = *a; };
+        if (many)
+        {
+            std::vector<VkClearRect> rects(1);
+            CmdClearRects(target, nullptr, 1.0f, 0.5f, 0.25f, 0.75f, rects);
+        }
+        else
+            CmdClearRect(target, nullptr, 1.0f, 0.5f, 0.25f, 0.75f, 1, 1, 4, 4);
+        return std::array<float, 4>{ seen.clearValue.color.float32[0], seen.clearValue.color.float32[1],
+            seen.clearValue.color.float32[2], seen.clearValue.color.float32[3] };
+    };
+    const float classic[3] = { 1.0f, 0.5f, 0.25f };
+    float encoded[3] = {};
+    MinimapColor::EncodeHdr10(classic, 250.0f, encoded);
+    for (const bool many : { false, true })
+    {
+        const std::array<float, 4> same = { 1.0f, 0.5f, 0.25f, 0.75f }, hdr = { encoded[0], encoded[1], encoded[2], 0.75f };
+        Check(clearColor(MinimapColor::Output::Sdr, many) == same && clearColor(MinimapColor::Output::SdrLinear, many) == same &&
+            clearColor(MinimapColor::Output::Hdr10, many) == hdr, many ? "CmdClearRects converts for HDR10 only" : "CmdClearRect converts for HDR10 only");
+    }
 
     float r = 0.2f, g = 0.3f, b = 0.4f;
     ApplyMapLighting(r, g, b, 0.0f, 0);
@@ -372,6 +666,9 @@ int main(int argc, char** argv)
     g_headingSmoothingMs = 55; ClearLiveMarkers();
     Check(SmoothMapHeading(renderer, -1, true, 2002) == -1, "world re-entry resets smoothing");
     Check(SmoothMapHeading(renderer, 2, false, 2003) == 0, "missing heading returns to north");
+    Check(SmoothMapHeading(renderer, 1, true, 2004) == 1 && SmoothMapHeading(renderer, 2, true, 2000) == 2,
+        "a clock that runs backwards resets smoothing");
+    CheckHeadingMotion();
     Check(MINIMAP_MAX_ZOOM == 7 && MINIMAP_MIN_ZOOM == -3, "zoom range includes four additional close-up steps");
 
     MinimapIcon glyph{}; glyph.width = glyph.height = 8; glyph.rgba.resize(8 * 8 * 4);

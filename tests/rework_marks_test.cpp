@@ -4,9 +4,11 @@
 // Build (developer prompt, repo root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_marks_test.cpp src\rework\live_waypoint.cpp
 //      src\rework\live_altars.cpp src\rework\live_map_markers.cpp /Fe:build\tests\rework_marks_test.exe
-// The exe-file check reads <Enshrouded folder>\enshrouded.exe when present (read-only) and is skipped otherwise.
+// Usage: rework_marks_test.exe [<copy of enshrouded.exe> ...]. Each copy must be a build in
+// tools/common/exe_builds.h, and a release run needs a copy of every build there; without
+// them the run fails. --no-exe alone skips the exe checks (not enough for a release).
 
-#include "common/game_process.h"
+#include "common/exe_builds.h"
 #include "rework/live_altars.h"
 #include "rework/live_map_markers.h"
 #include "rework/live_waypoint.h"
@@ -474,34 +476,36 @@ namespace
 
     // ---- exe gates ----
 
-    void TestGatesOnExe()
+    // Where `pattern` (found once) starts in the function; 0 and a failed check otherwise.
+    std::uint64_t Site(const MinimapImage::ImageView& view, std::uint64_t function, const char* pattern)
     {
-        const wchar_t* path = L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Enshrouded\\enshrouded.exe";
-        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
-        {
-            std::printf("SKIP: enshrouded.exe not present, gate checks skipped\n");
-            return;
-        }
+        std::uint64_t found = 0;
+        const bool once = MinimapImage::FindPatternRvas(view, function, 0x400, pattern, &found, 1) == 1;
+        if (!once)
+            Check(false, std::string("drift site ") + pattern);
+        return once ? found : 0;
+    }
+
+    const ExeBuilds::Build* TestGatesOnExe(const wchar_t* path)
+    {
         std::vector<std::uint8_t> storage;
         MinimapImage::ImageView view;
         std::string error;
         if (!MinimapTools::LoadImageFromFile(path, storage, view, error))
         {
             Check(false, "exe loads: " + error);
-            return;
+            return nullptr;
         }
+        const ExeBuilds::Build* build = ExeBuilds::Find(view);
+        std::printf("--- exe build %s\n", ExeBuilds::Name(build));
         MinimapMarkers::Layout markers;
         std::string failure;
         const bool markersOk = MinimapMarkers::DecodeLayout(view, markers, failure);
-        Check(markersOk, "markers DecodeLayout on the exe file");
+        Check(markersOk && markers.mainHeader != 0, "markers DecodeLayout on the exe file " + failure);
         MinimapWaypoint::Layout wl;
         const bool waypointOk = markersOk && MinimapWaypoint::DecodeLayout(view, markers.iterInitRva, wl, failure);
         CheckReason(waypointOk, "waypoint DecodeLayout (W1-W5) on the exe file", failure);
-        if (waypointOk && wl.systemRva == 0x314000 && wl.arrayOffset == 0x4642C0 && wl.stride == 0x240 &&
-            wl.positionOffset == 0x50 && wl.flagOffset == 0x68 && wl.iterInitRva == 0x9C7B80)
-            Check(true, "W1-W5 give the build 26404966 values");
-        else if (waypointOk)
-            std::printf("INFO: waypoint layout differs from build 26404966: %s\n", MinimapWaypoint::DescribeLayout(wl).c_str());
+        Check(ExeBuilds::WaypointMatches(build, wl), MinimapWaypoint::DescribeLayout(wl));
 
         MinimapWaypoint::Layout wrong;
         Check(!MinimapWaypoint::DecodeLayout(view, markers.iterInitRva + 0x10, wrong, failure) && !failure.empty(),
@@ -510,16 +514,66 @@ namespace
         MinimapAltars::Layout al;
         const bool altarsOk = MinimapAltars::DecodeLayout(view, al, failure);
         CheckReason(altarsOk, "altar DecodeLayout (A1-A6) on the exe file", failure);
-        if (altarsOk && al.uiBaseNameRva == 0x31A240 && al.updateRva == 0x31CF20 && al.listOffset == 0x44B810 &&
-            al.baseStride == 0xBC8 && al.subData == 0x28 && al.subCount == 0x30 && al.subCap == 0x38 &&
-            al.elementStride == 0x48 && al.levelOffset == 0x20 && al.positionOffset == 0x28)
-            Check(true, "A1-A6 give the build 26404966 values");
-        else if (altarsOk)
-            std::printf("INFO: altar layout differs from build 26404966: %s\n", MinimapAltars::DescribeLayout(al).c_str());
+        Check(ExeBuilds::AltarsMatch(build, al), MinimapAltars::DescribeLayout(al));
 
         MinimapImage::ImageView invalid{};
-        Check(!MinimapWaypoint::DecodeLayout(invalid, 0x9C7B80, wl, failure) && !MinimapAltars::DecodeLayout(invalid, al, failure),
-            "both DecodeLayouts fail closed on an empty image");
+        Check(!MinimapWaypoint::DecodeLayout(invalid, markers.iterInitRva, wrong, failure) &&
+            !MinimapAltars::DecodeLayout(invalid, al, failure), "both DecodeLayouts fail closed on an empty image");
+        if (build == nullptr || !waypointOk || !altarsOk)
+            return build;
+
+        // One change per gate: each must fail closed and leave an empty layout.
+        const auto waypointRefused = [&](std::uint64_t rva, const std::vector<std::uint8_t>& bytes, const char* what)
+        {
+            const ExeBuilds::Patch patch(storage, rva, bytes);
+            MinimapWaypoint::Layout changed;
+            CheckReason(!MinimapWaypoint::DecodeLayout(view, build->iterInit, changed, failure) && !failure.empty() &&
+                changed.systemRva == 0, what, failure);
+        };
+        const std::uint64_t system = build->waypoints;
+        const std::uint64_t load = Site(view, system, "49 8B 9D ?? ?? ?? ??");
+        const std::uint64_t compare = Site(view, system, "49 3B AD ?? ?? ?? ??");
+        const std::uint64_t step = Site(view, system, "48 81 C6 ?? ?? ?? ??");
+        const std::uint64_t copy = Site(view, system, "80 7C 31 ?? 00 74 ?? 0F 10 4A 08 F2 0F 10 42 18 0F 11 4C 31 ?? F2 0F 11 44 31 ??");
+        const std::uint64_t set = Site(view, system, "C6 44 31 ?? 01");
+        Check(load != 0 && compare != 0 && step != 0 && copy != 0 && set != 0, "every waypoint gate site is found");
+        if (load != 0 && compare != 0 && step != 0 && copy != 0 && set != 0)
+        {
+            waypointRefused(system + 0x2D, { 0x48 }, "W2 refuses another state slot");
+            waypointRefused(load + 3, ExeBuilds::U32(build->playerArray + 0x10), "W3 refuses a load that is not the counted array");
+            waypointRefused(compare + 3, ExeBuilds::U32(build->playerArray + 0x10), "W3 refuses another loop count");
+            waypointRefused(step + 3, ExeBuilds::U32(0x7C), "W4 refuses a tiny entry stride");
+            waypointRefused(copy + 3, { 0x69 }, "W5 refuses two different flags");
+            waypointRefused(copy + 10, { 0x10 }, "W5 refuses another source position");
+            waypointRefused(copy + 26, { 0x68 }, "W5 refuses a split position");
+            waypointRefused(set + 3, { 0x69 }, "W5 refuses a store to another flag");
+        }
+
+        const auto altarsRefused = [&](std::uint64_t rva, const std::vector<std::uint8_t>& bytes, const char* what)
+        {
+            const ExeBuilds::Patch patch(storage, rva, bytes);
+            MinimapAltars::Layout changed;
+            CheckReason(!MinimapAltars::DecodeLayout(view, changed, failure) && !failure.empty() && changed.uiBaseNameRva == 0, what, failure);
+        };
+        const std::uint64_t name = build->uiBaseName;
+        const std::uint64_t access = Site(view, name, "4D 3B BD ?? ?? ?? ?? 0F 83 ?? ?? ?? ?? 4D 8B B5 ?? ?? ?? ?? 48 69 F0 ?? ?? ?? ??");
+        const std::uint64_t grow = Site(view, name, "49 8B 54 36 ?? 49 8D 3C 36 48 FF C2 4C 8D 47 ??");
+        const std::uint64_t address = Site(view, name, "48 8B 47 ?? 48 8D 0C C0 48 8B 47 ?? 48 8D 1C C8");
+        const std::uint64_t level = Site(view, name, "8B 08 89 0B 48 8B 45 ?? 0F B7 08 89 4B ??");
+        const std::uint64_t position = Site(view, name, "0F 10 00 0F 11 43 ?? F2 0F 10 48 10 F2 0F 11 4B ??");
+        Check(access != 0 && grow != 0 && address != 0 && level != 0 && position != 0, "every altar gate site is found");
+        if (access != 0 && grow != 0 && address != 0 && level != 0 && position != 0)
+        {
+            altarsRefused(access + 3, ExeBuilds::U32(build->baseList + 0x10), "A2 refuses a bound that is not the list's count");
+            altarsRefused(access + 23, ExeBuilds::U32(0xBD0), "A6 refuses a stride only one system uses");
+            altarsRefused(access + 23, ExeBuilds::U32(0x80), "A2 refuses a tiny base stride");
+            altarsRefused(grow + 15, { 0x40 }, "A3 refuses another capacity offset");
+            altarsRefused(address + 7, { 0x80 }, "A3 refuses another element stride");
+            altarsRefused(address + 11, { 0x20 }, "A3 refuses another element pointer");
+            altarsRefused(level + 8, { 0x0F, 0xB6 }, "A4 refuses a level that is not 16 bits wide");
+            altarsRefused(position + 16, { 0x40 }, "A5 refuses a split position");
+        }
+        return build;
     }
 
     // ---- runtime through the real marker capture ----
@@ -613,7 +667,7 @@ namespace
         const std::uint64_t initRva = reinterpret_cast<std::uint64_t>(&FakeIterInit) - exeBase;
         if (!MinimapImage::IsFunctionStartInProcess(initRva))
         {
-            std::printf("SKIP: fake iterator init has no primary pdata entry; runtime checks skipped\n");
+            Check(false, "the fake iterator init has a primary pdata entry (else the runtime checks can't run)");
             return;
         }
 
@@ -637,6 +691,9 @@ namespace
         markers.mainHeader = kMainHeader;
         markers.extraHeader = kExtraHeader;
         markers.deathHeader = kDeathHeader;
+        markers.clearHeaders[0] = kMainHeader;
+        markers.clearHeaders[1] = kDeathHeader;
+        markers.clearHeaders[2] = kExtraHeader;
         markers.iterInitRva = initRva;
         const auto sink = [](const char* message) { g_logs.emplace_back(message); };
         MinimapMarkers::Initialize(sink, markers, exeBase);
@@ -782,9 +839,56 @@ namespace
         MinimapMarkers::SetCaptureEnabled(false);
         Check(!MinimapWaypoint::IsReady() && !MinimapAltars::IsReady(), "SetEnabled(false) stops both feeds");
     }
+
+    // Build 27054636 with the old decoder: no marker list, but the UI state and the player array
+    // are known. The marked point must still work.
+    void TestWaypointWithoutMarkerLists()
+    {
+        const auto exeBase = reinterpret_cast<std::uint64_t>(GetModuleHandleW(nullptr));
+        const std::uint64_t exeSize = MinimapImage::ImageSizeFromHeaders(reinterpret_cast<const std::uint8_t*>(exeBase));
+        MinimapMarkers::Layout markers;
+        markers.iterInitRva = reinterpret_cast<std::uint64_t>(&FakeIterInit) - exeBase;
+        markers.clearHeaders[0] = kMainHeader;
+        markers.clearHeaders[1] = kDeathHeader;
+        markers.clearHeaders[2] = kExtraHeader;
+        if (!MinimapImage::IsFunctionStartInProcess(markers.iterInitRva))
+        {
+            Check(false, "waypoint without lists: the fake iterator init has a primary pdata entry");
+            return;
+        }
+        g_fakeState.assign(0x10000 / 8, 0);
+        WriteMarkerList(kMainHeader, 4, true);
+        WriteMarkerList(kExtraHeader, 0, false);
+        WriteMarkerList(kDeathHeader, 0, false);
+        std::uint8_t* header = StateBytes() + kRuntimeArray;
+        Put(header, 0x00, StateAddress() + kRuntimeArray + 0x30);
+        Put(header, 0x08, static_cast<std::uint64_t>(1));
+        Put(header, 0x10, static_cast<std::uint64_t>(16));
+        Put(header, 0x18, reinterpret_cast<std::uint64_t>(&Touch));
+        WritePlayer(header + 0x30, 1, 3312.4f, 2430.9f, 1, 4361.67, 827.5, 2802.7);
+
+        const auto sink = [](const char* message) { g_logs.emplace_back(message); };
+        MinimapMarkers::ResetSession();
+        MinimapWaypoint::ResetSession();
+        MinimapMarkers::Initialize(sink, markers, exeBase);
+        MinimapMarkers::SetCaptureEnabled(true);
+        MinimapWaypoint::Initialize(sink, WaypointLayout(kRuntimeArray), exeBase, exeSize);
+        MinimapWaypoint::SetEnabled(true);
+        std::uint64_t context[2] = { reinterpret_cast<std::uint64_t>(g_fakeSystem), 27 };
+        Capture(context);
+        std::uint32_t now = GetTickCount();
+        MinimapWaypoint::Tick(now, 3312.4f, 2430.9f, true);
+        MinimapWaypoint::Tick(now += 100, 3312.4f, 2430.9f, true);
+        MinimapWaypoint::Waypoint waypoint;
+        MinimapMarkers::Snapshot snapshot;
+        Check(MinimapWaypoint::CopyWaypoint(waypoint, now) && Near(waypoint.x, 4361.67f) &&
+            !MinimapMarkers::CopySnapshot(snapshot, now), "the waypoint works without any marker list");
+        MinimapWaypoint::SetEnabled(false);
+        MinimapMarkers::SetCaptureEnabled(false);
+    }
 }
 
-int main()
+int wmain(int argc, wchar_t** argv)
 {
     TestParsePlayerEntry();
     TestSelectLocalEntry();
@@ -792,8 +896,18 @@ int main()
     TestParseBaseElement();
     TestBuildZones();
     TestReaders();
-    TestGatesOnExe();
+    if (ExeBuilds::NoExe(argc, argv))
+        std::printf("SKIP (--no-exe): the exe checks did not run; not enough for a release\n");
+    else
+    {
+        std::vector<const ExeBuilds::Build*> seen;
+        for (int i = 1; i < argc; ++i)
+            seen.push_back(TestGatesOnExe(argv[i]));
+        const std::string missing = ExeBuilds::Missing(seen);
+        Check(missing.empty(), ("an exe copy of every build in exe_builds.h (--no-exe runs without them); missing: " + missing).c_str());
+    }
     TestRuntime();
+    TestWaypointWithoutMarkerLists();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

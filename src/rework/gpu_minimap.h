@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 #include "exe_image.h"   // LogSink only
+#include "output_color.h"
 #include "vk_min.h"
 
 namespace MinimapGpu
@@ -66,9 +67,10 @@ namespace MinimapGpu
         void* device = nullptr;
         std::uint32_t queueFamilyIndex = 0;
         void* renderPass = nullptr;           // integration's pass: 1 colour attachment, LOAD/STORE, PRESENT_SRC
-        std::uint32_t colorFormat = 37;       // swapchain format (37 R8G8B8A8_UNORM in game)
+        std::uint32_t colorFormat = 37;       // swapchain format (37 R8G8B8A8_UNORM in SDR, 64 A2B10G10R10 in HDR)
+        bool hdr10 = false;                   // BT.2020 PQ swapchain; needs a 10-bit colorFormat
         std::uint32_t width = 0, height = 0;  // framebuffer extent
-        std::uint32_t imageCount = 0;         // swapchain images (one dynamic staging slot each)
+        std::uint32_t imageCount = 0;         // host frame slots (command buffer + fence), one dynamic staging slot each
         // Optional memory properties: copied as given (game path, forwarded by minimap_layer.dll),
         // else queried through the function (offscreen test). Without either, types are tried in order.
         const MinimapVk::VkPhysicalDeviceMemoryProperties* memoryProperties = nullptr;
@@ -88,7 +90,7 @@ namespace MinimapGpu
         const std::uint8_t* arrowRgba = nullptr; std::uint32_t arrowSize = 0; // 512, straight RGBA8
     };
 
-    enum class MarkerKind : std::uint8_t { MapMarker = 0, CustomPin = 1, Death = 2, HintArea = 3, RemotePlayer = 4, Ping = 5, Waypoint = 6 };
+    enum class MarkerKind : std::uint8_t { MapMarker = 0, CustomPin = 1, Death = 2, BigDungeon = 3, RemotePlayer = 4, Ping = 5, Waypoint = 6 };
 
     // docs/pins-altars.md 2.3. All off by default: markers without flags draw exactly as before.
     enum MarkerFlags : std::uint8_t
@@ -163,9 +165,14 @@ namespace MinimapGpu
         void Destroy();                                    // caller guarantees the device is idle
         bool Ready() const;
 
-        void SetFogMask(const std::uint8_t* mask, std::uint32_t size, std::uint64_t version); // copies when version changed
+        // Copies when version changed. mask is the whole mask; only rows [firstRow, endRow) may
+        // differ from the one passed before (the first call always takes every row).
+        void SetFogMask(const std::uint8_t* mask, std::uint32_t size, std::uint64_t version,
+            std::uint32_t firstRow = 0, std::uint32_t endRow = kFogSize);
         void SetFlameLevel(int flameLevel);               // rebuilds shroud density on change
-        // Outside a render pass, before vkCmdBeginRenderPass. imageIndex < imageCount.
+        void SetHdrWhite(float nits) { m_hdrWhite = MinimapColor::ClampHdrWhite(nits); }   // hdr10 targets only; next RecordDraw
+        // Outside a render pass, before vkCmdBeginRenderPass. imageIndex < imageCount: the frame
+        // slot, whose previous submission must have completed.
         bool RecordUploads(void* commandBuffer, std::uint32_t imageIndex);
         // Inside the render pass (subpass 0) begun on target.renderPass with a framebuffer of target.width x height.
         bool RecordDraw(void* commandBuffer, std::uint32_t imageIndex, const FrameParams& frame);
@@ -195,7 +202,7 @@ namespace MinimapGpu
         };
         struct AtlasCell { float u0 = 0, v0 = 0, u1 = 0, v1 = 0; std::uint32_t width = 0, height = 0; };
         struct IconCells { AtlasCell icon, shadow; };
-        struct StaticCopy { Texture* texture = nullptr; std::uint64_t offset = 0; };
+        struct StaticCopy { Texture* texture = nullptr; std::uint64_t offset = 0; std::uint32_t firstRow = 0, rows = 0; }; // rows 0 = all
 
         bool CreateUnguarded(const DeviceApi& api, const TargetInfo& target, const StaticData& data, MinimapImage::LogSink log);
         void Fail(const std::string& reason);
@@ -215,6 +222,7 @@ namespace MinimapGpu
         MinimapImage::LogSink m_log = nullptr;
         bool m_ready = false;
         bool m_srgbTarget = false;
+        float m_hdrWhite = static_cast<float>(MinimapColor::kHdrWhiteDefault);
         MinimapVk::VkPhysicalDeviceMemoryProperties m_memoryProperties{};
         bool m_haveMemoryProperties = false;
 
@@ -235,12 +243,12 @@ namespace MinimapGpu
         std::vector<StaticCopy> m_staticCopies;
         bool m_staticRecorded = false;
         std::uint32_t m_staticImageIndex = 0;
-        std::vector<HostBuffer> m_dynamicStaging;         // one per swapchain image: fog + shroud
+        std::vector<HostBuffer> m_dynamicStaging;         // one per frame slot: fog + shroud
 
         std::vector<std::uint8_t> m_fogData;              // kFogSize^2
         std::uint64_t m_fogVersion = 0;
         bool m_fogVersionSet = false;
-        bool m_fogPending = false;
+        std::uint32_t m_fogFirstRow = 0, m_fogEndRow = 0; // rows of m_fogData not uploaded yet
 
         bool m_hasShroud = false;
         bool m_shroudDynamic = false;

@@ -12,7 +12,7 @@ struct MapPush                 // 80 bytes, std430 float4 rows
     float4 target;             // 2/width, 2/height, timeSeconds, asfloat(flags)
     float4 view;               // playerX, playerZ, unitsPerPixel, headingRad
     float4 heightInfo;         // heightMin, heightMax - heightMin, contourStep, contoursEnabled
-    float4 options;            // shroudEnabled, srgbTarget, flameLevel (info), reserved
+    float4 options;            // shroudEnabled, srgbTarget (HDR10: white nits), flameLevel (info), reserved
 };
 [[vk::push_constant]] MapPush pc;
 
@@ -245,7 +245,11 @@ float4 psmain(VsOut i) : SV_Target
         P.a = bandA + P.a * (1.0 - bandA);
     }
 
+#if OUTPUT_PQ
+    return OutputHdr10(P, pc.options.y);                     // hdr10_output.hlsl
+#else
     if (pc.options.y > 0.5 && P.a > 0.0)
         P.rgb = SrgbToLinear(saturate(P.rgb / P.a)) * P.a;   // sRGB swapchain: hardware re-encodes
     return P;
+#endif
 }

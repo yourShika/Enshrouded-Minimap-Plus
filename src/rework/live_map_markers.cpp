@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "live_map_markers.h"
+#include "camera_iterators.h"
 #include "map_coords.h"
 
 #include <algorithm>
@@ -19,16 +20,19 @@ namespace MinimapMarkers
 
         constexpr std::uint32_t kIterRecordSize = 0x10;          // clear passes r8d = 10h
         constexpr std::size_t kIterRecordSlack = 32;             // u64 slots; iterInit sizes the record itself
-        constexpr std::size_t kCameraScanBytes = 0x60;
         constexpr std::size_t kReplicateScanBytes = 0xA00;
         constexpr std::size_t kAllocatorScanBytes = 0x100;
         constexpr std::size_t kCustomScanBytes = 0x200;
         constexpr std::size_t kMaxScanMatches = 256;
+        constexpr std::size_t kMaxMainSelectBytes = 0x40;        // 0x19 and 0x16 on the checked builds
+        constexpr std::size_t kTypeCompareBytes = 0x17;          // load/xor/or of a GUID, before its jne
+        constexpr std::size_t kMaxTypeOperands = 8;
+        constexpr std::uint32_t kTombstoneKey = 0x1AD8F96E;      // icon key of the death list's marker type
+        constexpr std::uint32_t kBigDungeonKey = 0x4ECE72CC;     // icon key of the extra list's marker type
         constexpr std::uint32_t kMinStateOffset = 0x1000;
         constexpr std::uint32_t kMaxStateOffset = 0x1000000;
         constexpr std::uint32_t kMinStride = 0x40;
         constexpr std::uint32_t kMaxStride = 0x200;
-        constexpr std::uint32_t kMinUsefulStride = 0x38;         // visibility byte at +0x34 must fit
         constexpr float kMinMapCoord = 0.0f;
         constexpr float kMaxMapCoord = MinimapCoords::kWorldSize + 64.0f;
         constexpr float kMaxAbsHeight = 4096.0f;
@@ -45,6 +49,16 @@ namespace MinimapMarkers
         {
             failure = reason;
             return false;
+        }
+
+        std::string CountText(std::size_t count)
+        {
+            return count == SIZE_MAX ? std::string("overflow") : std::to_string(count);
+        }
+
+        void AddNote(std::string& notes, const std::string& note)
+        {
+            notes += (notes.empty() ? "" : "; ") + note;
         }
 
         // Matches of pattern in [startRva, +length) that belong to function `root`
@@ -99,6 +113,232 @@ namespace MinimapMarkers
                 stride = found;
             }
             return stride != 0;
+        }
+
+        // True when [startRva, +length) compares with a marker-type GUID whose FNV-1a hash is `key`
+        // (the hash the game stores as the icon key, entry +0x30): two RIP-relative 64-bit loads or
+        // xors of its halves. Other bytes that look like such an instruction cannot give that hash.
+        bool ComparesMarkerType(const ImageView& image, std::uint64_t startRva, std::size_t length, std::uint32_t key)
+        {
+            std::uint64_t operands[kMaxTypeOperands] = {};
+            std::size_t count = 0;
+            for (std::size_t offset = 0; offset + 7 <= length; ++offset)
+            {
+                const std::uint8_t* code = image.At(startRva + offset, 7);
+                if (code == nullptr || count == kMaxTypeOperands)
+                    return false;
+                // REX.W(R) mov/xor reg,[rip+rel32]
+                if ((code[0] & 0xFB) != 0x48 || (code[1] != 0x8B && code[1] != 0x33) || (code[2] & 0xC7) != 0x05)
+                    continue;
+                std::int32_t rel = 0;
+                std::memcpy(&rel, code + 3, sizeof(rel));
+                operands[count++] = startRva + offset + 7 + static_cast<std::int64_t>(rel);
+            }
+            for (std::size_t low = 0; low < count; ++low)
+            {
+                const std::uint8_t* guid = image.At(operands[low], 16);
+                if (guid == nullptr || std::find(operands, operands + count, operands[low] + 8) == operands + count)
+                    continue;
+                std::uint32_t hash = 0x811C9DC5u;
+                for (int i = 0; i < 16; ++i)
+                    hash = (hash ^ guid[i]) * 0x01000193u;
+                if (hash == key)
+                    return true;
+            }
+            return false;
+        }
+
+        // What all four lists share: the entry fields, the allocator replicate calls at `join`
+        // (add rcx,<UI state>; call) and the entry stride. No list is usable without them.
+        bool DecodeEntries(const ImageView& image, Layout& layout, std::uint64_t& join, std::string& failure)
+        {
+            const std::uint64_t replicate = MinimapImage::FindNamedSystemFunctionRva(image, "replicate_map_markers_for_ui");
+            if (replicate == 0)
+                return Fail(failure, "replicate_map_markers_for_ui not found");
+            if (!MinimapImage::IsFunctionStartRva(image, replicate))
+                return Fail(failure, "replicate_map_markers_for_ui " + Hex(replicate) + " is not a function start");
+            layout.replicateRva = replicate;
+
+            std::uint64_t match[kMaxScanMatches];
+            std::size_t count = FindInFunction(image, replicate, replicate, kReplicateScanBytes,
+                "0F 10 07 0F 11 46 ?? F2 0F 10 4F 10 F2 0F 11 4E ??", match, kMaxScanMatches);
+            if (count != 1)
+                return Fail(failure, "replicate position write count " + CountText(count));
+            std::uint8_t positionXY = 0, positionZ = 0;
+            if (!image.ReadRva(match[0] + 6, positionXY) || !image.ReadRva(match[0] + 16, positionZ) || positionZ != positionXY + 0x10)
+                return Fail(failure, "replicate position offsets inconsistent");
+
+            // The key is stored right after the last FNV-1a step, the visibility right after its load.
+            count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "69 C2 93 01 00 01 89 46 30", match, kMaxScanMatches);
+            if (count != 1)
+                return Fail(failure, "replicate key write count " + CountText(count));
+            count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "0F B6 08 88 4E 34", match, kMaxScanMatches);
+            if (count != 1)
+                return Fail(failure, "replicate visibility write count " + CountText(count));
+
+            count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "49 0F 44 C9 48 03 4D ?? E8", match, kMaxScanMatches);
+            if (count != 1)
+                return Fail(failure, "replicate list join count " + CountText(count));
+            join = match[0] + 4;
+            std::uint64_t allocator = 0;
+            if (!MinimapImage::DecodeRel32Call(image, join + 4, allocator) || !MinimapImage::IsFunctionStartRva(image, allocator))
+                return Fail(failure, "replicate allocator call invalid");
+
+            // Grow-if-full prologue, then entry = data + count * (5 << n).
+            MinimapImage::BytePattern allocatorPattern;
+            if (!MinimapImage::ParsePattern("40 53 48 83 EC 20 48 8B 51 08 48 8B D9 48 FF C2 48 3B 51 10", allocatorPattern) ||
+                !MinimapImage::MatchPatternAt(image, allocator, allocatorPattern))
+                return Fail(failure, "marker allocator code changed");
+            std::uint32_t stride = 0;
+            if (!DecodeFiveShiftStride(image, allocator, kAllocatorScanBytes, "48 8D 0C 80", "48 C1 E1", stride))
+                return Fail(failure, "marker entry stride not found");
+            if (stride < kMinStride || stride > kMaxStride || positionXY + 24u > stride || layout.keyOffset + 4 > stride ||
+                layout.visibilityOffset + 1 > stride || layout.extentOffset + 8 > stride)
+                return Fail(failure, "marker entry stride " + Hex(stride) + " implausible");
+            layout.positionOffset = positionXY;
+            layout.allocatorRva = allocator;
+            layout.stride = stride;
+            return true;
+        }
+
+        // Which of the lists clear empties is which. Raw "B9 imm32" bytes also occur inside operands
+        // (build 27054636: call E8 F1 49 B9 00), so every select is tied to replicate's control flow:
+        //   type == tombstone?  jne main; mov ecx,death; jmp join
+        //   main: type == big dungeon?  mov ecx,main; cmove rcx,r9   (r9 = extra, set twice)
+        //   join: add rcx,<UI state>; call <allocator>
+        // Every problem turns off the lists it concerns; none is replaced by a guess.
+        void DecodeReplicateLists(const ImageView& image, std::uint64_t join, Layout& layout, std::string& notes)
+        {
+            const std::uint64_t replicate = layout.replicateRva, cmove = join - 4;
+            const auto isCleared = [&layout](std::uint32_t header)
+            {
+                return std::find(std::begin(layout.clearHeaders), std::end(layout.clearHeaders), header) != std::end(layout.clearHeaders);
+            };
+
+            std::uint64_t match[kMaxScanMatches];
+            std::size_t count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "75 07 B9 ?? ?? ?? ?? EB ??",
+                match, kMaxScanMatches);
+            std::uint64_t deathSelect = 0;
+            std::uint32_t death = 0, deathSelects = 0;
+            for (std::size_t i = 0; count != SIZE_MAX && i < count; ++i)
+            {
+                std::uint32_t imm = 0;
+                std::int8_t rel = 0;
+                if (!ReadImageU32(image, match[i] + 3, imm) || !image.ReadRva(match[i] + 8, rel) || !isCleared(imm) ||
+                    match[i] + 9 + static_cast<std::int64_t>(rel) != join)
+                    continue;
+                ++deathSelects;
+                deathSelect = match[i];
+                death = imm;
+            }
+            const std::uint64_t mainStart = deathSelect + 9;       // where the jne goes
+            if (deathSelects != 1)
+                return AddNote(notes, "main, death and extra lists unavailable: death select count " + std::to_string(deathSelects));
+            if (mainStart >= cmove || cmove - mainStart > kMaxMainSelectBytes)
+                return AddNote(notes, "main, death and extra lists unavailable: main select block implausible");
+            if (!ComparesMarkerType(image, deathSelect - kTypeCompareBytes, kTypeCompareBytes, kTombstoneKey))
+                return AddNote(notes, "main, death and extra lists unavailable: the death select is not for tombstones");
+            const std::size_t mainBytes = static_cast<std::size_t>(cmove - mainStart);
+
+            count = FindInFunction(image, replicate, mainStart, mainBytes, "B9 ?? ?? ?? ??", match, kMaxScanMatches);
+            std::uint32_t main = 0, mainSelects = 0;
+            for (std::size_t i = 0; count != SIZE_MAX && i < count; ++i)
+            {
+                std::uint8_t before = 0;
+                std::uint32_t imm = 0;
+                if (!image.ReadRva(match[i] - 1, before) || before == 0x41 || !ReadImageU32(image, match[i] + 1, imm) || !isCleared(imm))
+                    continue;                                     // mov r9d, or operand bytes
+                ++mainSelects;
+                main = imm;
+            }
+            if (mainSelects != 1)
+            {
+                AddNote(notes, "main list unavailable: select count " + std::to_string(mainSelects));
+                main = 0;
+            }
+
+            count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "41 B9 ?? ?? ?? ??", match, kMaxScanMatches);
+            std::uint32_t extra = 0, extraBefore = 0, extraAfter = 0;
+            bool extraAgrees = true;
+            for (std::size_t i = 0; count != SIZE_MAX && i < count; ++i)
+            {
+                std::uint32_t imm = 0;
+                if (!ReadImageU32(image, match[i] + 2, imm) || !isCleared(imm))
+                    continue;
+                extraAgrees = extraAgrees && (extra == 0 || extra == imm);
+                extra = imm;
+                ++(match[i] < join ? extraBefore : extraAfter);
+            }
+            if (extraBefore != 1 || extraAfter != 1 || !extraAgrees)
+            {
+                AddNote(notes, "extra list unavailable: select count " + std::to_string(extraBefore) + "+" +
+                    std::to_string(extraAfter) + (extraAgrees ? "" : ", different lists"));
+                extra = 0;
+            }
+            else if (!ComparesMarkerType(image, mainStart, mainBytes, kBigDungeonKey))
+            {
+                AddNote(notes, "extra list unavailable: its select is not for big dungeons");
+                extra = 0;
+            }
+
+            // One list for two types: neither is certain.
+            const bool mainDeath = main != 0 && main == death, mainExtra = main != 0 && main == extra, deathExtra = death == extra;
+            if (mainDeath || mainExtra || deathExtra)
+                AddNote(notes, std::string(mainDeath ? "main and death" : mainExtra ? "main and extra" : "death and extra") +
+                    " lists unavailable: same offset");
+            layout.mainHeader = mainDeath || mainExtra ? 0 : main;
+            layout.deathHeader = mainDeath || deathExtra ? 0 : death;
+            layout.extraHeader = mainExtra || deathExtra ? 0 : extra;
+        }
+
+        // custom_map_markers_ui fills its own list, rebuilt on a version change. clear never empties it.
+        // The function also takes the address of another object (lea rbx), so the one in rsi must be
+        // the list that the same code empties, checks for space and adds the entries to.
+        bool DecodeCustomList(const ImageView& image, Layout& layout, std::string& failure)
+        {
+            const std::uint64_t custom = MinimapImage::FindNamedSystemFunctionRva(image, "custom_map_markers_ui");
+            if (custom == 0)
+                return Fail(failure, "custom_map_markers_ui not found");
+            if (!MinimapImage::IsFunctionStartRva(image, custom))
+                return Fail(failure, "custom_map_markers_ui is not a function start");
+            MinimapImage::BytePattern recordPattern;
+            if (!MinimapImage::ParsePattern("41 B8 18 00 00 00", recordPattern) || !MinimapImage::MatchPatternAt(image, custom + 8, recordPattern))
+                return Fail(failure, "custom_map_markers_ui record size changed");
+            std::uint64_t match[kMaxScanMatches];
+            std::size_t count = FindInFunction(image, custom, custom, kCustomScanBytes, "48 8D B7 ?? ?? ?? ??", match, kMaxScanMatches);
+            if (count != 1)
+                return Fail(failure, "custom list lea count " + CountText(count));
+            std::uint32_t header = 0;
+            if (!ReadImageU32(image, match[0] + 3, header) || !IsPlausibleStateOffset(header) ||
+                std::find(std::begin(layout.clearHeaders), std::end(layout.clearHeaders), header) != std::end(layout.clearHeaders))
+                return Fail(failure, "custom list offset " + Hex(header) + " implausible");
+
+            const struct { const char* name; const char* pattern; std::uint32_t offset; } uses[] = {
+                { "count reset", "4C 89 BF ?? ?? ?? ??", header + 8 },              // mov [rdi+X],r15
+                { "count load", "48 8B 97 ?? ?? ?? ??", header + 8 },               // mov rdx,[rdi+X]
+                { "capacity compare", "48 3B 97 ?? ?? ?? ??", header + 0x10 } };    // cmp rdx,[rdi+X]
+            for (const auto& use : uses)
+            {
+                count = FindInFunction(image, custom, custom, kCustomScanBytes, use.pattern, match, kMaxScanMatches);
+                std::uint32_t found = 0, offset = 0;
+                for (std::size_t i = 0; count != SIZE_MAX && i < count; ++i)
+                    found += ReadImageU32(image, match[i] + 3, offset) && offset == use.offset ? 1 : 0;
+                if (found != 1)
+                    return Fail(failure, "custom list " + Hex(header) + " " + use.name + " count " + std::to_string(found));
+            }
+
+            // mov rax,[rsi+8]; lea r8,[rax+rax*4]; (2 bytes); shl r8,imm8; add r8,[rsi]
+            count = FindInFunction(image, custom, custom, kCustomScanBytes, "48 8B 46 08 4C 8D 04 80 ?? ?? 49 C1 E0 ?? 4C 03 06",
+                match, kMaxScanMatches);
+            if (count != 1)
+                return Fail(failure, "custom list entry address count " + CountText(count));
+            std::uint8_t shift = 0;
+            if (!image.ReadRva(match[0] + 13, shift) || shift > 12 || (5u << shift) != layout.stride)
+                return Fail(failure, "custom list stride differs (shift " + std::to_string(shift) + ")");
+            layout.customRva = custom;
+            layout.customHeader = header;
+            layout.customAvailable = true;
+            return true;
         }
 
         // ---- runtime state ----
@@ -217,6 +457,20 @@ namespace MinimapMarkers
             return true;
         }
 
+        // Without the main list, the three lists clear empties still prove the UI state.
+        bool CheckClearedLists(std::uint64_t state, std::string& reason)
+        {
+            for (const std::uint32_t offset : s_layout.clearHeaders)
+            {
+                ListHeader header{};
+                if (!MinimapImage::SafeReadValue(static_cast<std::uintptr_t>(state + offset), header))
+                    return Fail(reason, "list header unreadable");
+                if (!ValidateListHeader(header, state + offset, reason))
+                    return false;
+            }
+            return true;
+        }
+
         void PublishInvalid(std::uint32_t generation, std::uint32_t now)
         {
             std::lock_guard<std::mutex> lock(s_snapshotMutex);
@@ -278,8 +532,9 @@ namespace MinimapMarkers
 
             std::string reason;
             std::uint64_t state = 0;
-            const bool mainOk = ResolveUiState(ctx, state, reason) && ReadList(state, Category::Main, s_building, reason);
-            if (!mainOk)
+            const bool stateOk = ResolveUiState(ctx, state, reason) && (s_layout.mainHeader != 0 ?
+                ReadList(state, Category::Main, s_building, reason) : CheckClearedLists(state, reason));
+            if (!stateOk)
             {
                 s_failures.fetch_add(1);
                 PublishInvalid(generation, now);
@@ -301,12 +556,15 @@ namespace MinimapMarkers
                 }
             }
 
+            if (!HasLists(s_layout))
+                return;                                           // only the waypoint feed uses the UI state
+
             std::uint32_t counts[kCategoryCount] = {};
             counts[static_cast<int>(Category::Main)] = static_cast<std::uint32_t>(s_building.size());
             const Category secondary[] = { Category::Custom, Category::Death, Category::Extra };
             for (const Category category : secondary)
             {
-                if (category == Category::Custom && !s_layout.customAvailable)
+                if (ListOffset(s_layout, category) == 0)
                     continue;
                 const std::size_t before = s_building.size();
                 std::string listReason;
@@ -354,6 +612,11 @@ namespace MinimapMarkers
         case Category::Extra: return layout.extraHeader;
         }
         return 0;
+    }
+
+    bool HasLists(const Layout& layout)
+    {
+        return layout.mainHeader != 0 || layout.deathHeader != 0 || layout.extraHeader != 0 || layout.customAvailable;
     }
 
     const char* CategoryName(Category category)
@@ -412,185 +675,51 @@ namespace MinimapMarkers
         const std::uint64_t camera = MinimapImage::FindNamedSystemFunctionRva(image, "player_camera_transform");
         if (camera == 0)
             return Fail(failure, "player_camera_transform not found");
-        std::uint64_t cameraCalls[8];
-        const std::size_t cameraCallCount = MinimapImage::FindPatternRvas(image, camera, kCameraScanBytes, "E8 ?? ?? ?? ??", cameraCalls, 8);
-        std::uint64_t cameraInit = 0;
-        for (std::size_t i = 0; i < cameraCallCount && i < 8 && cameraInit == 0; ++i)
-        {
-            std::uint64_t target = 0;
-            if (MinimapImage::DecodeRel32Call(image, cameraCalls[i], target) && MinimapImage::IsFunctionStartRva(image, target))
-                cameraInit = target;
-        }
-        if (cameraInit == 0 || cameraInit != iterInit)
-            return Fail(failure, "iterator init mismatch (clear " + Hex(iterInit) + ", camera " + Hex(cameraInit) + ")");
+        CameraIterators::Targets cameraCalls;
+        if (!CameraIterators::Decode(image, camera, cameraCalls))
+            return Fail(failure, "player_camera_transform iterator calls changed");
+        if (cameraCalls.init != iterInit)
+            return Fail(failure, "iterator init mismatch (clear " + Hex(iterInit) + ", camera " + Hex(cameraCalls.init) + ")");
         layout.iterInitRva = iterInit;
 
         // 3. The stores zero the count field (+8), so header = disp - 8.
-        std::uint32_t clearHeaders[3] = {};
         const std::uint64_t dispRvas[3] = { clear + 0x1E, clear + 0x25, clear + 0x2C };
         for (int i = 0; i < 3; ++i)
         {
             std::uint32_t disp = 0;
             if (!ReadImageU32(image, dispRvas[i], disp) || disp < 8 || !IsPlausibleStateOffset(disp - 8ull))
                 return Fail(failure, "clear count displacement " + Hex(disp) + " implausible");
-            clearHeaders[i] = disp - 8;
+            layout.clearHeaders[i] = disp - 8;
         }
-        if (clearHeaders[0] == clearHeaders[1] || clearHeaders[0] == clearHeaders[2] || clearHeaders[1] == clearHeaders[2])
+        if (layout.clearHeaders[0] == layout.clearHeaders[1] || layout.clearHeaders[0] == layout.clearHeaders[2] ||
+            layout.clearHeaders[1] == layout.clearHeaders[2])
             return Fail(failure, "clear count displacements not distinct");
 
-        // 4. replicate_map_markers_for_ui: entry writes and the list selection immediates.
-        const std::uint64_t replicate = MinimapImage::FindNamedSystemFunctionRva(image, "replicate_map_markers_for_ui");
-        if (replicate == 0)
-            return Fail(failure, "replicate_map_markers_for_ui not found");
-        if (!MinimapImage::IsFunctionStartRva(image, replicate))
-            return Fail(failure, "replicate_map_markers_for_ui " + Hex(replicate) + " is not a function start");
-        layout.replicateRva = replicate;
-
-        std::uint64_t match[kMaxScanMatches];
-        std::size_t count = FindInFunction(image, replicate, replicate, kReplicateScanBytes,
-            "0F 10 07 0F 11 46 ?? F2 0F 10 4F 10 F2 0F 11 4E ??", match, kMaxScanMatches);
-        if (count != 1)
-            return Fail(failure, "replicate position write count " + std::to_string(count));
-        std::uint8_t positionXY = 0, positionZ = 0;
-        if (!image.ReadRva(match[0] + 6, positionXY) || !image.ReadRva(match[0] + 16, positionZ) || positionZ != positionXY + 0x10)
-            return Fail(failure, "replicate position offsets inconsistent");
-        layout.positionOffset = positionXY;
-
-        count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "89 46 30", match, kMaxScanMatches);
-        if (count != 1)
-            return Fail(failure, "replicate key write count " + std::to_string(count));
-        layout.keyOffset = 0x30;
-
-        count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "88 4E 34", match, kMaxScanMatches);
-        if (count != 1)
-            return Fail(failure, "replicate visibility write count " + std::to_string(count));
-        layout.visibilityOffset = 0x34;
-
-        // `mov ecx,imm32` (no REX.B) selects death (followed by jmp) or main.
-        count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "B9 ?? ?? ?? ??", match, kMaxScanMatches);
-        if (count == SIZE_MAX)
-            return Fail(failure, "replicate list select scan overflow");
-        std::uint32_t mainHeader = 0, deathHeader = 0;
-        std::size_t selectCount = 0;
-        for (std::size_t i = 0; i < count && i < kMaxScanMatches; ++i)
-        {
-            std::uint8_t before = 0, after = 0;
-            if (!image.ReadRva(match[i] - 1, before) || before == 0x41)
-                continue;
-            ++selectCount;
-            std::uint32_t imm = 0;
-            if (!ReadImageU32(image, match[i] + 1, imm) || !image.ReadRva(match[i] + 5, after))
-                return Fail(failure, "replicate list select unreadable");
-            if (after == 0xEB)
-            {
-                if (deathHeader != 0)
-                    return Fail(failure, "replicate has two death list selects");
-                deathHeader = imm;
-            }
-            else
-            {
-                if (mainHeader != 0)
-                    return Fail(failure, "replicate has two main list selects");
-                mainHeader = imm;
-            }
-        }
-        if (selectCount != 2 || mainHeader == 0 || deathHeader == 0)
-            return Fail(failure, "replicate list select count " + std::to_string(selectCount));
-
-        count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "41 B9 ?? ?? ?? ??", match, kMaxScanMatches);
-        if (count == 0 || count == SIZE_MAX)
-            return Fail(failure, "replicate extra list select count " + std::to_string(count == SIZE_MAX ? 0 : count));
-        std::uint32_t extraHeader = 0;
-        for (std::size_t i = 0; i < count && i < kMaxScanMatches; ++i)
-        {
-            std::uint32_t imm = 0;
-            if (!ReadImageU32(image, match[i] + 2, imm) || (extraHeader != 0 && imm != extraHeader))
-                return Fail(failure, "replicate extra list selects disagree");
-            extraHeader = imm;
-        }
-
-        count = FindInFunction(image, replicate, replicate, kReplicateScanBytes, "48 03 4D ?? E8", match, kMaxScanMatches);
-        if (count != 1)
-            return Fail(failure, "replicate allocator call count " + std::to_string(count));
-        std::uint64_t allocator = 0;
-        if (!MinimapImage::DecodeRel32Call(image, match[0] + 4, allocator) || !MinimapImage::IsFunctionStartRva(image, allocator))
-            return Fail(failure, "replicate allocator call invalid");
-        layout.allocatorRva = allocator;
-
-        // 5. The lists replicate fills must be exactly the lists clear empties.
-        const std::uint32_t replicateHeaders[3] = { mainHeader, deathHeader, extraHeader };
-        for (const std::uint32_t header : replicateHeaders)
-        {
-            if (!IsPlausibleStateOffset(header))
-                return Fail(failure, "replicate list offset " + Hex(header) + " implausible");
-            if (std::find(std::begin(clearHeaders), std::end(clearHeaders), header) == std::end(clearHeaders))
-                return Fail(failure, "replicate list " + Hex(header) + " is not cleared by clear_map_markers_for_ui");
-        }
-        if (mainHeader == deathHeader || mainHeader == extraHeader || deathHeader == extraHeader)
-            return Fail(failure, "replicate list offsets not distinct");
-        layout.mainHeader = mainHeader;
-        layout.deathHeader = deathHeader;
-        layout.extraHeader = extraHeader;
-
-        // 6. Allocator: grow-if-full prologue, then entry = data + count * (5 << n).
-        MinimapImage::BytePattern allocatorPattern;
-        if (!MinimapImage::ParsePattern("40 53 48 83 EC 20 48 8B 51 08 48 8B D9 48 FF C2 48 3B 51 10", allocatorPattern) ||
-            !MinimapImage::MatchPatternAt(image, allocator, allocatorPattern))
-            return Fail(failure, "marker allocator code changed");
-        std::uint32_t stride = 0;
-        if (!DecodeFiveShiftStride(image, allocator, kAllocatorScanBytes, "48 8D 0C 80", "48 C1 E1", stride))
-            return Fail(failure, "marker entry stride not found");
-        if (stride < kMinStride || stride > kMaxStride || stride < kMinUsefulStride)
-            return Fail(failure, "marker entry stride " + Hex(stride) + " implausible");
-        layout.stride = stride;
-        if (layout.positionOffset + 24 > stride || layout.keyOffset + 4 > stride || layout.visibilityOffset + 1 > stride ||
-            layout.extentOffset + 8 > stride)
-            return Fail(failure, "marker entry fields exceed stride");
-
-        // 7. custom_map_markers_ui (optional): its own list, rebuilt on a version change.
-        std::string notes;
-        const std::uint64_t custom = MinimapImage::FindNamedSystemFunctionRva(image, "custom_map_markers_ui");
-        std::string customFailure;
-        if (custom == 0)
-            customFailure = "custom_map_markers_ui not found";
+        // The UI state is known from here on. Each list is optional.
+        std::string notes, reason;
+        std::uint64_t join = 0;
+        if (!DecodeEntries(image, layout, join, reason))
+            AddNote(notes, "no marker lists: " + reason);
         else
         {
-            MinimapImage::BytePattern recordPattern;
-            std::uint32_t customHeader = 0, customStride = 0;
-            if (!MinimapImage::IsFunctionStartRva(image, custom))
-                customFailure = "custom_map_markers_ui is not a function start";
-            else if (!MinimapImage::ParsePattern("41 B8 18 00 00 00", recordPattern) || !MinimapImage::MatchPatternAt(image, custom + 8, recordPattern))
-                customFailure = "custom_map_markers_ui record size changed";
-            else if ((count = MinimapImage::FindPatternRvas(image, custom, kCustomScanBytes, "48 8D B7 ?? ?? ?? ??", match, kMaxScanMatches)) != 1)
-                customFailure = "custom list lea count " + std::to_string(count);
-            else if (!ReadImageU32(image, match[0] + 3, customHeader) || !IsPlausibleStateOffset(customHeader) ||
-                customHeader == mainHeader || customHeader == deathHeader || customHeader == extraHeader)
-                customFailure = "custom list offset " + Hex(customHeader) + " implausible";
-            else if (!DecodeFiveShiftStride(image, custom, kCustomScanBytes, "4C 8D 04 80", "49 C1 E0", customStride) || customStride != stride)
-                customFailure = "custom list stride " + Hex(customStride) + " differs";
-            else
-            {
-                layout.customRva = custom;
-                layout.customHeader = customHeader;
-                layout.customAvailable = true;
-            }
+            DecodeReplicateLists(image, join, layout, notes);
+            if (!DecodeCustomList(image, layout, reason))
+                AddNote(notes, "custom list unavailable: " + reason);
         }
-        if (!layout.customAvailable)
-            notes = "custom list unavailable: " + customFailure;
 
-        // 8. Info: the lists are laid out back to back (header + 1024 inline entries).
-        std::vector<std::uint32_t> headers = { mainHeader, deathHeader, extraHeader };
-        if (layout.customAvailable)
-            headers.push_back(layout.customHeader);
-        std::sort(headers.begin(), headers.end());
-        const std::uint64_t spacing = kInlineDataOffset + static_cast<std::uint64_t>(kInlineEntries) * stride;
-        for (std::size_t i = 1; i < headers.size(); ++i)
+        // Info: the lists are laid out back to back (header + 1024 inline entries).
+        if (layout.mainHeader != 0 && layout.deathHeader != 0 && layout.extraHeader != 0 && layout.customAvailable)
         {
-            if (headers[i] - headers[i - 1] != spacing)
+            std::uint32_t headers[kCategoryCount] = { layout.mainHeader, layout.deathHeader, layout.extraHeader, layout.customHeader };
+            std::sort(std::begin(headers), std::end(headers));
+            const std::uint64_t spacing = kInlineDataOffset + static_cast<std::uint64_t>(kInlineEntries) * layout.stride;
+            for (std::uint32_t i = 1; i < kCategoryCount; ++i)
             {
-                notes += (notes.empty() ? "" : "; ") + std::string("list header spacing ") + Hex(headers[i] - headers[i - 1]) +
-                    " != " + Hex(spacing);
-                break;
+                if (headers[i] - headers[i - 1] != spacing)
+                {
+                    AddNote(notes, "list header spacing " + Hex(headers[i] - headers[i - 1]) + " != " + Hex(spacing));
+                    break;
+                }
             }
         }
         failure = notes;
@@ -661,7 +790,8 @@ namespace MinimapMarkers
     {
         s_initialized.store(false);
         s_log = log;
-        if (exeBase == 0 || layout.iterInitRva == 0 || layout.stride == 0 || layout.mainHeader == 0)
+        if (exeBase == 0 || layout.iterInitRva == 0 || (layout.stride == 0 && HasLists(layout)) ||
+            std::find(std::begin(layout.clearHeaders), std::end(layout.clearHeaders), 0u) != std::end(layout.clearHeaders))
         {
             Emit("[Minimap] world-map marker capture not initialised: layout incomplete");
             return;
@@ -731,7 +861,7 @@ namespace MinimapMarkers
 
     bool IsAvailable()
     {
-        return s_initialized.load() && s_captureEnabled.load() && !s_disabled.load();
+        return s_initialized.load() && s_captureEnabled.load() && !s_disabled.load() && s_layout.mainHeader != 0;
     }
 
     void ResetSession()
@@ -782,10 +912,16 @@ namespace MinimapMarkers
     Status GetStatus()
     {
         Status status{};
+        status.initialized = s_initialized.load();
         status.enabled = s_captureEnabled.load();
         status.disabled = s_disabled.load();
         status.captures = s_captures.load();
         status.failures = s_failures.load();
+        status.lastAttemptTick = s_lastCaptureTick.load();
+        {
+            std::lock_guard<std::mutex> uiLock(s_uiStateMutex);
+            status.lastValidTick = s_uiStateTick;
+        }
         std::lock_guard<std::mutex> lock(s_snapshotMutex);
         status.sequence = s_snapshot.sequence;
         std::memcpy(status.counts, s_snapshot.counts, sizeof(status.counts));

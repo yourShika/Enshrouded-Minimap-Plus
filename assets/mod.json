@@ -13,6 +13,7 @@
       "active": true,
       "position": "bottom-right",
       "toggle_key": "F10",
+      "loot_menu_key": "F9",
       "render_camera_fallback": true,
       "debug_logging": false,
       "show_other_players": true,
@@ -31,6 +32,7 @@
       "show_hint_markers": true,
       "animate_fog": true,
       "minimap_size": 100,
+      "hdr_white_nits": 250,
       "legacy_render_hooks": false,
       "show_pin_highlight": true,
       "pin_rim_clamp": true,
@@ -38,7 +40,8 @@
       "show_altar_zones": true,
       "altar_zone_fallback": 0,
       "live_hooks": true,
-      "debug_reveal_map": false
+      "debug_reveal_map": false,
+      "cave_detect_log": true
     }
   }
 }

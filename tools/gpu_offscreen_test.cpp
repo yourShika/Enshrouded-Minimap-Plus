@@ -4,16 +4,28 @@
 // it compares against the CPU mockup (mean abs diff <= 8, >= 90 % of pixels within 16).
 //
 // Build (developer prompt, repo root):
-//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp
-//      [src\rework\map_layers.cpp] /Fe:build\tools\gpu_offscreen_test.exe
+//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp
+//      src\rework\map_layers.cpp src\rework\gpu_menu.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp
+//      src\rework\game_input.cpp user32.lib gdi32.lib /Fe:build\tools\gpu_offscreen_test.exe
 // map_layers.cpp is picked up automatically (EMSHRD02/EMHGT001 through MinimapLayers) when
 // src\rework\map_layers.h exists; otherwise the test parses those files itself.
 //
 // The pins and altar-zone cases (docs/pins-altars.md 2.5) go to --pins-outdir (default
 // <outdir>\pins_altars); --no-extra skips them with the other extra cases.
 //
-// It loads the system vulkan-1.dll with LoadLibraryW (no import library). Only this process's
-// Vulkan objects are touched; the game is never opened.
+// --menu renders the loot menu cases (docs/loot-menu.md 4.6) at 1920x1080, 2560x1440 and
+// 3840x2160 into --menu-outdir (default <outdir>\menu): crops around the panel, full frames
+// for menu_only and menu_with_minimap. --menu-only skips every minimap case before them.
+//
+// --target <mode> renders everything into another output (kOutputModes in common/vk_offscreen.h,
+// default rgba8) and decodes it to sRGB8 for the PNGs and checks. The *-hdr modes use the HDR10
+// shaders with --hdr-white nits (default 250). They also render each case in rgba8 (PNGs in
+// <outdir>\sdr), compare the two, and check colour patches and backdrops. --bench <n> renders
+// menu_with_minimap at 1440p n times and prints the GPU time of the render pass.
+//
+// --gpu <name> picks the GPU by a part of its name; without a match the test stops. Without
+// --gpu the first discrete GPU is used. Only this process's Vulkan objects are touched; the
+// game is never opened.
 
 #include "pch.h"
 
@@ -24,13 +36,18 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <regex>
 #include <string>
 #include <vector>
 
 #include "common/png_write.h"
+#include "common/vk_offscreen.h"
+#include "rework/gpu_menu.h"
 #include "rework/gpu_minimap.h"
+#include "rework/loot_menu.h"
 #include "rework/map_coords.h"
+#include "rework/menu_labels.h"
 
 #if __has_include("rework/map_layers.h")
 #include "rework/map_layers.h"
@@ -38,12 +55,15 @@
 #endif
 
 using namespace MinimapVk;
+using namespace GpuTest;
 
 namespace
 {
     // ------------------------------------------------------------------ small utilities
 
-    int g_failures = 0;
+    OutputMode g_output = kOutputModes[0];
+    float g_hdrWhite = static_cast<float>(MinimapColor::kHdrWhiteDefault);
+    std::vector<ImageError> g_hdrErrors;        // one per compared case
 
     void TestLog(const char* message) { std::printf("  log: %s\n", message); }
 
@@ -61,13 +81,6 @@ namespace
     }
 
     std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
-
-    void Check(bool condition, const char* what)
-    {
-        std::printf("  [%s] %s\n", condition ? "ok" : "FAIL", what);
-        if (!condition)
-            ++g_failures;
-    }
 
     // ------------------------------------------------------------------ input data
 
@@ -278,7 +291,7 @@ namespace
             marker.z = number(5);
             marker.key = static_cast<std::uint32_t>(std::stoul(m[7].str(), nullptr, 16));
             marker.visibility = static_cast<std::uint8_t>(std::stoi(m[8].str()));
-            marker.kind = line.rfind("list3BEA50", 0) == 0 ? MinimapGpu::MarkerKind::HintArea : MinimapGpu::MarkerKind::MapMarker;
+            marker.kind = line.rfind("list3BEA50", 0) == 0 ? MinimapGpu::MarkerKind::BigDungeon : MinimapGpu::MarkerKind::MapMarker;
             in.markers.push_back(marker);
         }
         return !in.markers.empty();
@@ -347,351 +360,6 @@ namespace
         return found;
     }
 
-    // ------------------------------------------------------------------ Vulkan harness
-
-    struct Vk
-    {
-        HMODULE module = nullptr;
-        PFN_GetInstanceProcAddr getInstanceProcAddr = nullptr;
-        PFN_GetDeviceProcAddr getDeviceProcAddr = nullptr;
-        PFN_CreateInstance createInstance = nullptr;
-        PFN_DestroyInstance destroyInstance = nullptr;
-        PFN_EnumeratePhysicalDevices enumeratePhysicalDevices = nullptr;
-        PFN_GetPhysicalDeviceProperties getPhysicalDeviceProperties = nullptr;
-        PFN_GetPhysicalDeviceMemoryProperties getPhysicalDeviceMemoryProperties = nullptr;
-        PFN_GetPhysicalDeviceQueueFamilyProperties getQueueFamilyProperties = nullptr;
-        PFN_CreateDevice createDevice = nullptr;
-        PFN_DestroyDevice destroyDevice = nullptr;
-        PFN_GetDeviceQueue getDeviceQueue = nullptr;
-        PFN_DeviceWaitIdle deviceWaitIdle = nullptr;
-        PFN_CreateRenderPass createRenderPass = nullptr;
-        PFN_DestroyRenderPass destroyRenderPass = nullptr;
-        PFN_CreateFramebuffer createFramebuffer = nullptr;
-        PFN_DestroyFramebuffer destroyFramebuffer = nullptr;
-        PFN_CreateCommandPool createCommandPool = nullptr;
-        PFN_DestroyCommandPool destroyCommandPool = nullptr;
-        PFN_AllocateCommandBuffers allocateCommandBuffers = nullptr;
-        PFN_BeginCommandBuffer beginCommandBuffer = nullptr;
-        PFN_EndCommandBuffer endCommandBuffer = nullptr;
-        PFN_ResetCommandBuffer resetCommandBuffer = nullptr;
-        PFN_CmdBeginRenderPass cmdBeginRenderPass = nullptr;
-        PFN_CmdEndRenderPass cmdEndRenderPass = nullptr;
-        PFN_CmdClearColorImage cmdClearColorImage = nullptr;
-        PFN_CmdCopyImageToBuffer cmdCopyImageToBuffer = nullptr;
-        PFN_CmdPipelineBarrier cmdPipelineBarrier = nullptr;
-        PFN_CreateFence createFence = nullptr;
-        PFN_DestroyFence destroyFence = nullptr;
-        PFN_ResetFences resetFences = nullptr;
-        PFN_WaitForFences waitForFences = nullptr;
-        PFN_QueueSubmit queueSubmit = nullptr;
-        PFN_CreateImage createImage = nullptr;
-        PFN_DestroyImage destroyImage = nullptr;
-        PFN_CreateImageView createImageView = nullptr;
-        PFN_DestroyImageView destroyImageView = nullptr;
-        PFN_GetImageMemoryRequirements getImageMemoryRequirements = nullptr;
-        PFN_CreateBuffer createBuffer = nullptr;
-        PFN_DestroyBuffer destroyBuffer = nullptr;
-        PFN_GetBufferMemoryRequirements getBufferMemoryRequirements = nullptr;
-        PFN_AllocateMemory allocateMemory = nullptr;
-        PFN_FreeMemory freeMemory = nullptr;
-        PFN_BindImageMemory bindImageMemory = nullptr;
-        PFN_BindBufferMemory bindBufferMemory = nullptr;
-        PFN_MapMemory mapMemory = nullptr;
-        PFN_InvalidateMappedMemoryRanges invalidateMappedMemoryRanges = nullptr;
-
-        void* instance = nullptr;
-        void* physicalDevice = nullptr;
-        void* device = nullptr;
-        void* queue = nullptr;
-        std::uint32_t queueFamily = 0;
-        VkPhysicalDeviceMemoryProperties memory{};
-        void* commandPool = nullptr;
-        void* commandBuffer = nullptr;
-        void* fence = nullptr;
-        bool deviceLost = false;
-    };
-
-    bool VkOk(Vk& vk, std::int32_t result, const char* what)
-    {
-        if (result == VK_SUCCESS)
-            return true;
-        std::printf("  Vulkan error %d in %s%s\n", result, what, result == VK_ERROR_DEVICE_LOST ? " (DEVICE LOST)" : "");
-        if (result == VK_ERROR_DEVICE_LOST)
-            vk.deviceLost = true;
-        ++g_failures;
-        return false;
-    }
-
-    template <typename Fn>
-    bool InstanceFn(Vk& vk, Fn& out, const char* name)
-    {
-        out = reinterpret_cast<Fn>(vk.getInstanceProcAddr(vk.instance, name));
-        if (out == nullptr)
-            std::printf("  missing instance function %s\n", name);
-        return out != nullptr;
-    }
-
-    template <typename Fn>
-    bool DeviceFn(Vk& vk, Fn& out, const char* name)
-    {
-        out = reinterpret_cast<Fn>(vk.getDeviceProcAddr(vk.device, name));
-        if (out == nullptr)
-            std::printf("  missing device function %s\n", name);
-        return out != nullptr;
-    }
-
-    std::uint32_t FindMemoryType(const Vk& vk, std::uint32_t bits, std::uint32_t want)
-    {
-        for (std::uint32_t i = 0; i < vk.memory.memoryTypeCount; ++i)
-            if ((bits & (1u << i)) != 0 && (vk.memory.memoryTypes[i].propertyFlags & want) == want)
-                return i;
-        return 0xFFFFFFFFu;
-    }
-
-    bool CreateVulkan(Vk& vk, const std::string& gpuFilter, bool keepLayers)
-    {
-        if (!keepLayers)
-            SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", L"~implicit~"); // overlays (Steam, OBS, ...) stay out
-        vk.module = LoadLibraryW(L"vulkan-1.dll");
-        if (vk.module == nullptr)
-        {
-            std::printf("  vulkan-1.dll not found\n");
-            return false;
-        }
-        vk.getInstanceProcAddr = reinterpret_cast<PFN_GetInstanceProcAddr>(GetProcAddress(vk.module, "vkGetInstanceProcAddr"));
-        if (vk.getInstanceProcAddr == nullptr)
-            return false;
-        if (!InstanceFn(vk, vk.createInstance, "vkCreateInstance"))
-            return false;
-
-        VkApplicationInfo app{};
-        app.pApplicationName = "gpu_offscreen_test";
-        app.pEngineName = "embervale_minimap";
-        VkInstanceCreateInfo instanceInfo{};
-        instanceInfo.pApplicationInfo = &app;
-        if (!VkOk(vk, vk.createInstance(&instanceInfo, nullptr, &vk.instance), "vkCreateInstance"))
-            return false;
-
-        bool ok = InstanceFn(vk, vk.destroyInstance, "vkDestroyInstance") &&
-            InstanceFn(vk, vk.enumeratePhysicalDevices, "vkEnumeratePhysicalDevices") &&
-            InstanceFn(vk, vk.getPhysicalDeviceProperties, "vkGetPhysicalDeviceProperties") &&
-            InstanceFn(vk, vk.getPhysicalDeviceMemoryProperties, "vkGetPhysicalDeviceMemoryProperties") &&
-            InstanceFn(vk, vk.getQueueFamilyProperties, "vkGetPhysicalDeviceQueueFamilyProperties") &&
-            InstanceFn(vk, vk.createDevice, "vkCreateDevice") &&
-            InstanceFn(vk, vk.getDeviceProcAddr, "vkGetDeviceProcAddr");
-        if (!ok)
-            return false;
-
-        std::uint32_t count = 0;
-        if (!VkOk(vk, vk.enumeratePhysicalDevices(vk.instance, &count, nullptr), "vkEnumeratePhysicalDevices") || count == 0)
-            return false;
-        std::vector<void*> devices(count);
-        if (!VkOk(vk, vk.enumeratePhysicalDevices(vk.instance, &count, devices.data()), "vkEnumeratePhysicalDevices"))
-            return false;
-        void* byName = nullptr;
-        void* discrete = nullptr;
-        std::string chosenName;
-        for (void* pd : devices)
-        {
-            alignas(8) std::uint8_t props[kPhysicalDevicePropertiesSize] = {};
-            vk.getPhysicalDeviceProperties(pd, props);
-            const auto* head = reinterpret_cast<const VkPhysicalDevicePropertiesHead*>(props);
-            std::uint32_t maxPush = 0;
-            std::memcpy(&maxPush, props + kLimitMaxPushConstantsSizeOffset, 4);
-            std::printf("  gpu: %s (type %u, api %u.%u.%u, maxPushConstants %u)\n", head->deviceName, head->deviceType,
-                head->apiVersion >> 22, (head->apiVersion >> 12) & 0x3FF, head->apiVersion & 0xFFF, maxPush);
-            if (byName == nullptr && !gpuFilter.empty() && std::strstr(head->deviceName, gpuFilter.c_str()) != nullptr)
-                byName = pd;
-            if (discrete == nullptr && head->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
-                discrete = pd;
-        }
-        vk.physicalDevice = byName != nullptr ? byName : (discrete != nullptr ? discrete : devices[0]);
-        {
-            alignas(8) std::uint8_t props[kPhysicalDevicePropertiesSize] = {};
-            vk.getPhysicalDeviceProperties(vk.physicalDevice, props);
-            chosenName = reinterpret_cast<const VkPhysicalDevicePropertiesHead*>(props)->deviceName;
-        }
-        std::printf("  using: %s%s\n", chosenName.c_str(), byName == nullptr ? " (filter did not match)" : "");
-        vk.getPhysicalDeviceMemoryProperties(vk.physicalDevice, &vk.memory);
-
-        std::uint32_t familyCount = 0;
-        vk.getQueueFamilyProperties(vk.physicalDevice, &familyCount, nullptr);
-        std::vector<VkQueueFamilyProperties> families(familyCount);
-        vk.getQueueFamilyProperties(vk.physicalDevice, &familyCount, families.data());
-        bool haveFamily = false;
-        for (std::uint32_t i = 0; i < familyCount; ++i)
-            if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0 && families[i].queueCount > 0)
-            {
-                vk.queueFamily = i;
-                haveFamily = true;
-                break;
-            }
-        if (!haveFamily)
-        {
-            std::printf("  no graphics queue family\n");
-            return false;
-        }
-
-        const float priority = 1.0f;
-        VkDeviceQueueCreateInfo queueInfo{};
-        queueInfo.queueFamilyIndex = vk.queueFamily;
-        queueInfo.pQueuePriorities = &priority;
-        VkDeviceCreateInfo deviceInfo{};
-        deviceInfo.queueCreateInfoCount = 1;
-        deviceInfo.pQueueCreateInfos = &queueInfo;
-        if (!VkOk(vk, vk.createDevice(vk.physicalDevice, &deviceInfo, nullptr, &vk.device), "vkCreateDevice"))
-            return false;
-
-        ok = DeviceFn(vk, vk.destroyDevice, "vkDestroyDevice") && DeviceFn(vk, vk.getDeviceQueue, "vkGetDeviceQueue") &&
-            DeviceFn(vk, vk.deviceWaitIdle, "vkDeviceWaitIdle") && DeviceFn(vk, vk.createRenderPass, "vkCreateRenderPass") &&
-            DeviceFn(vk, vk.destroyRenderPass, "vkDestroyRenderPass") && DeviceFn(vk, vk.createFramebuffer, "vkCreateFramebuffer") &&
-            DeviceFn(vk, vk.destroyFramebuffer, "vkDestroyFramebuffer") && DeviceFn(vk, vk.createCommandPool, "vkCreateCommandPool") &&
-            DeviceFn(vk, vk.destroyCommandPool, "vkDestroyCommandPool") && DeviceFn(vk, vk.allocateCommandBuffers, "vkAllocateCommandBuffers") &&
-            DeviceFn(vk, vk.beginCommandBuffer, "vkBeginCommandBuffer") && DeviceFn(vk, vk.endCommandBuffer, "vkEndCommandBuffer") &&
-            DeviceFn(vk, vk.resetCommandBuffer, "vkResetCommandBuffer") && DeviceFn(vk, vk.cmdBeginRenderPass, "vkCmdBeginRenderPass") &&
-            DeviceFn(vk, vk.cmdEndRenderPass, "vkCmdEndRenderPass") && DeviceFn(vk, vk.cmdClearColorImage, "vkCmdClearColorImage") &&
-            DeviceFn(vk, vk.cmdCopyImageToBuffer, "vkCmdCopyImageToBuffer") && DeviceFn(vk, vk.cmdPipelineBarrier, "vkCmdPipelineBarrier") &&
-            DeviceFn(vk, vk.createFence, "vkCreateFence") && DeviceFn(vk, vk.destroyFence, "vkDestroyFence") &&
-            DeviceFn(vk, vk.resetFences, "vkResetFences") && DeviceFn(vk, vk.waitForFences, "vkWaitForFences") &&
-            DeviceFn(vk, vk.queueSubmit, "vkQueueSubmit") && DeviceFn(vk, vk.createImage, "vkCreateImage") &&
-            DeviceFn(vk, vk.destroyImage, "vkDestroyImage") && DeviceFn(vk, vk.createImageView, "vkCreateImageView") &&
-            DeviceFn(vk, vk.destroyImageView, "vkDestroyImageView") && DeviceFn(vk, vk.getImageMemoryRequirements, "vkGetImageMemoryRequirements") &&
-            DeviceFn(vk, vk.createBuffer, "vkCreateBuffer") && DeviceFn(vk, vk.destroyBuffer, "vkDestroyBuffer") &&
-            DeviceFn(vk, vk.getBufferMemoryRequirements, "vkGetBufferMemoryRequirements") && DeviceFn(vk, vk.allocateMemory, "vkAllocateMemory") &&
-            DeviceFn(vk, vk.freeMemory, "vkFreeMemory") && DeviceFn(vk, vk.bindImageMemory, "vkBindImageMemory") &&
-            DeviceFn(vk, vk.bindBufferMemory, "vkBindBufferMemory") && DeviceFn(vk, vk.mapMemory, "vkMapMemory") &&
-            DeviceFn(vk, vk.invalidateMappedMemoryRanges, "vkInvalidateMappedMemoryRanges");
-        if (!ok)
-            return false;
-        vk.getDeviceQueue(vk.device, vk.queueFamily, 0, &vk.queue);
-
-        VkCommandPoolCreateInfo poolInfo{};
-        poolInfo.queueFamilyIndex = vk.queueFamily;
-        if (!VkOk(vk, vk.createCommandPool(vk.device, &poolInfo, nullptr, &vk.commandPool), "vkCreateCommandPool"))
-            return false;
-        VkCommandBufferAllocateInfo cbInfo{};
-        cbInfo.commandPool = vk.commandPool;
-        cbInfo.commandBufferCount = 1;
-        if (!VkOk(vk, vk.allocateCommandBuffers(vk.device, &cbInfo, &vk.commandBuffer), "vkAllocateCommandBuffers"))
-            return false;
-        VkFenceCreateInfo fenceInfo{};
-        return VkOk(vk, vk.createFence(vk.device, &fenceInfo, nullptr, &vk.fence), "vkCreateFence");
-    }
-
-    void DestroyVulkan(Vk& vk)
-    {
-        if (vk.device != nullptr)
-        {
-            vk.deviceWaitIdle(vk.device);
-            if (vk.fence != nullptr) vk.destroyFence(vk.device, vk.fence, nullptr);
-            if (vk.commandPool != nullptr) vk.destroyCommandPool(vk.device, vk.commandPool, nullptr);
-            vk.destroyDevice(vk.device, nullptr);
-        }
-        if (vk.instance != nullptr && vk.destroyInstance != nullptr)
-            vk.destroyInstance(vk.instance, nullptr);
-        if (vk.module != nullptr)
-            FreeLibrary(vk.module);
-        vk = Vk{};
-    }
-
-    // Offscreen "swapchain image" plus the integration-equivalent render pass and framebuffer.
-    struct Target
-    {
-        std::uint32_t width = 0, height = 0;
-        void* image = nullptr;
-        void* imageMemory = nullptr;
-        void* view = nullptr;
-        void* renderPass = nullptr;
-        void* framebuffer = nullptr;
-        void* readback = nullptr;
-        void* readbackMemory = nullptr;
-        void* mapped = nullptr;
-    };
-
-    bool CreateTarget(Vk& vk, Target& t, std::uint32_t width, std::uint32_t height, std::uint32_t format = VK_FORMAT_R8G8B8A8_UNORM)
-    {
-        t = Target{};
-        t.width = width;
-        t.height = height;
-        VkImageCreateInfo imageInfo{};
-        imageInfo.format = format;
-        imageInfo.extent.width = width;
-        imageInfo.extent.height = height;
-        imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        if (!VkOk(vk, vk.createImage(vk.device, &imageInfo, nullptr, &t.image), "vkCreateImage(target)"))
-            return false;
-        VkMemoryRequirements req{};
-        vk.getImageMemoryRequirements(vk.device, t.image, &req);
-        VkMemoryAllocateInfo alloc{};
-        alloc.allocationSize = req.size;
-        alloc.memoryTypeIndex = FindMemoryType(vk, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (alloc.memoryTypeIndex == 0xFFFFFFFFu)
-            alloc.memoryTypeIndex = FindMemoryType(vk, req.memoryTypeBits, 0);
-        if (!VkOk(vk, vk.allocateMemory(vk.device, &alloc, nullptr, &t.imageMemory), "vkAllocateMemory(target)") ||
-            !VkOk(vk, vk.bindImageMemory(vk.device, t.image, t.imageMemory, 0), "vkBindImageMemory(target)"))
-            return false;
-        VkImageViewCreateInfo viewInfo{};
-        viewInfo.image = t.image;
-        viewInfo.format = format;
-        if (!VkOk(vk, vk.createImageView(vk.device, &viewInfo, nullptr, &t.view), "vkCreateImageView(target)"))
-            return false;
-
-        // exactly like integration: 1 colour attachment, LOAD/STORE, PRESENT_SRC in and out, no dependencies
-        VkAttachmentDescription attachment{};
-        attachment.format = format;
-        VkAttachmentReference reference{};
-        VkSubpassDescription subpass{};
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &reference;
-        VkRenderPassCreateInfo passInfo{};
-        passInfo.attachmentCount = 1;
-        passInfo.pAttachments = &attachment;
-        passInfo.subpassCount = 1;
-        passInfo.pSubpasses = &subpass;
-        if (!VkOk(vk, vk.createRenderPass(vk.device, &passInfo, nullptr, &t.renderPass), "vkCreateRenderPass"))
-            return false;
-        VkFramebufferCreateInfo fbInfo{};
-        fbInfo.renderPass = t.renderPass;
-        fbInfo.attachmentCount = 1;
-        fbInfo.pAttachments = &t.view;
-        fbInfo.width = width;
-        fbInfo.height = height;
-        if (!VkOk(vk, vk.createFramebuffer(vk.device, &fbInfo, nullptr, &t.framebuffer), "vkCreateFramebuffer"))
-            return false;
-
-        VkBufferCreateInfo bufferInfo{};
-        bufferInfo.size = static_cast<std::uint64_t>(width) * height * 4u;
-        bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (!VkOk(vk, vk.createBuffer(vk.device, &bufferInfo, nullptr, &t.readback), "vkCreateBuffer(readback)"))
-            return false;
-        vk.getBufferMemoryRequirements(vk.device, t.readback, &req);
-        alloc.allocationSize = req.size;
-        alloc.memoryTypeIndex = FindMemoryType(vk, req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (alloc.memoryTypeIndex == 0xFFFFFFFFu)
-        {
-            std::printf("  no host-visible coherent memory for readback\n");
-            return false;
-        }
-        return VkOk(vk, vk.allocateMemory(vk.device, &alloc, nullptr, &t.readbackMemory), "vkAllocateMemory(readback)") &&
-            VkOk(vk, vk.bindBufferMemory(vk.device, t.readback, t.readbackMemory, 0), "vkBindBufferMemory(readback)") &&
-            VkOk(vk, vk.mapMemory(vk.device, t.readbackMemory, 0, req.size, 0, &t.mapped), "vkMapMemory(readback)");
-    }
-
-    void DestroyTarget(Vk& vk, Target& t)
-    {
-        if (vk.device == nullptr)
-            return;
-        vk.deviceWaitIdle(vk.device);
-        if (t.framebuffer) vk.destroyFramebuffer(vk.device, t.framebuffer, nullptr);
-        if (t.renderPass) vk.destroyRenderPass(vk.device, t.renderPass, nullptr);
-        if (t.view) vk.destroyImageView(vk.device, t.view, nullptr);
-        if (t.image) vk.destroyImage(vk.device, t.image, nullptr);
-        if (t.imageMemory) vk.freeMemory(vk.device, t.imageMemory, nullptr);
-        if (t.readback) vk.destroyBuffer(vk.device, t.readback, nullptr);
-        if (t.readbackMemory) vk.freeMemory(vk.device, t.readbackMemory, nullptr);
-        t = Target{};
-    }
-
     // ------------------------------------------------------------------ one rendered case
 
     struct Case
@@ -707,8 +375,10 @@ namespace
         float timeSeconds = 0.0f;
         std::uint32_t flags = MinimapGpu::FrameShowHintMarkers;
         bool zeroFog = false;
+        int rowFog = 0;                         // 1: start from another mask, then update rows; 2: the same, one update missing
         bool noMarkers = false;
-        bool srgbTarget = false;                // R8G8B8A8_SRGB swapchain format (43)
+        bool srgbTarget = false;                // R8G8B8A8_SRGB swapchain format (43), only with --target rgba8
+        float background[3] = { 74.0f / 255.0f, 74.0f / 255.0f, 76.0f / 255.0f };   // sRGB
         std::vector<MinimapGpu::MarkerInput> extraMarkers; // appended to the dump markers
         std::vector<MinimapGpu::AltarZoneInput> zones;     // altar build areas (docs/pins-altars.md 2.2)
         std::uint32_t maxRimTicks = 3;
@@ -723,8 +393,36 @@ namespace
         std::uint32_t sprites = 0, altars = 0;
     };
 
+    // HDR10 case against the same case in SDR. The limits are the ones of the analysis prototype.
+    void CompareWithSdr(const std::string& name, const DecodedImage& sdr, const DecodedImage& hdr, const float background[3])
+    {
+        if (sdr.rgb.size() != hdr.rgb.size())
+        {
+            Check(false, ("SDR twin of " + name + " rendered").c_str());
+            return;
+        }
+        std::vector<std::uint8_t> drawn(sdr.rgb.size() / 3), untouched(drawn.size());
+        for (std::size_t i = 0; i < drawn.size(); ++i)
+        {
+            for (int k = 0; k < 3; ++k)
+                drawn[i] |= std::fabs(sdr.rgb[i * 3 + k] - background[k] * 255.0f) > 0.75f ? 1 : 0;
+        }
+        for (std::size_t i = 1; i + 1 < drawn.size(); ++i)   // a single map pixel can have the backdrop's colour by chance
+            untouched[i] = drawn[i - 1] == 0 && drawn[i] == 0 && drawn[i + 1] == 0 ? 1 : 0;
+        const ImageError rest = CompareImages(sdr.rgb, hdr.rgb, untouched);
+        Check(rest.worst <= 1.5, ("pixels without overlay stay the backdrop in " + name).c_str());
+        Check(hdr.maxNits <= g_hdrWhite * 1.02, ("nothing is brighter than the white level in " + name).c_str());
+        const ImageError e = CompareImages(sdr.rgb, hdr.rgb, drawn);
+        std::printf("  max %.1f nits\n", hdr.maxNits);
+        if (e.pixels == 0)
+            return;                                          // the closed menu
+        PrintError("HDR vs SDR", e);
+        Check(e.p99 <= 9.0 && e.over24 <= 0.1, ("HDR looks like SDR in " + name).c_str());
+        g_hdrErrors.push_back(e);
+    }
+
     bool RenderCase(Vk& vk, const Inputs& in, const Case& c, bool trialMemory, const std::string& outDir, std::vector<std::uint8_t>* outPixels = nullptr,
-        RenderStats* stats = nullptr)
+        RenderStats* stats = nullptr, DecodedImage* outDecoded = nullptr)
     {
         const float u = c.radiusPx / MinimapCoords::kDesignRadiusPx;
         const std::uint32_t disc = static_cast<std::uint32_t>(std::ceil(2.0f * (c.radiusPx + 16.0f * u))) + 2u * static_cast<std::uint32_t>(c.pad);
@@ -734,8 +432,8 @@ namespace
             c.flameLevel, c.heading, trialMemory ? " [trial memory]" : "");
 
         Target target;
-        const std::uint32_t format = c.srgbTarget ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
-        if (!CreateTarget(vk, target, width, height, format))
+        const OutputMode output = c.srgbTarget ? kOutputModes[2] : g_output;
+        if (!CreateTarget(vk, target, width, height, output.format))
         {
             DestroyTarget(vk, target);
             return false;
@@ -752,7 +450,8 @@ namespace
         info.device = vk.device;
         info.queueFamilyIndex = vk.queueFamily;
         info.renderPass = target.renderPass;
-        info.colorFormat = format;
+        info.colorFormat = output.format;
+        info.hdr10 = output.hdr10;
         info.width = width;
         info.height = height;
         info.imageCount = 1;
@@ -793,6 +492,7 @@ namespace
             DestroyTarget(vk, target);
             return false;
         }
+        renderer.SetHdrWhite(g_hdrWhite);
         std::printf("  create %.1f ms, atlas icons %u\n", createMs, renderer.AtlasIconCount());
 
         std::vector<std::uint8_t> zeros;
@@ -801,6 +501,20 @@ namespace
         {
             zeros.assign(1280u * 1280u, 0);
             fog = zeros.data();
+        }
+        // rowFog: both row blocks (around the player's row 1101 and north of it) start inverted.
+        std::vector<std::uint8_t> otherFog, halfFog;
+        if (c.rowFog != 0)
+        {
+            const auto invert = [](std::vector<std::uint8_t>& mask, std::size_t first, std::size_t end)
+            {
+                for (std::size_t i = first * 1280u; i < end * 1280u; ++i)
+                    mask[i] = static_cast<std::uint8_t>(255 - mask[i]);
+            };
+            halfFog = in.fog;
+            invert(halfFog, 1024, 1056);
+            otherFog = halfFog;
+            invert(otherFog, 1088, 1152);
         }
 
         MinimapGpu::FrameParams frame;
@@ -838,36 +552,26 @@ namespace
         double gpuMs[2] = {};
         for (int pass = 0; pass < 2 && ok; ++pass)
         {
-            ok &= VkOk(vk, vk.resetCommandBuffer(vk.commandBuffer, 0), "vkResetCommandBuffer");
-            VkCommandBufferBeginInfo begin{};
-            ok = ok && VkOk(vk, vk.beginCommandBuffer(vk.commandBuffer, &begin), "vkBeginCommandBuffer");
+            ok = BeginCommands(vk);
             if (!ok)
                 break;
 
-            // mimic the game: the swapchain image holds a finished frame in PRESENT_SRC
-            VkImageMemoryBarrier toClear{};
-            toClear.image = target.image;
-            toClear.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            toClear.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toClear.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            vk.cmdPipelineBarrier(vk.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toClear);
-            VkClearColorValue clear{};
-            const auto toLinear = [&](float v) { return c.srgbTarget ? (v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f)) : v; };
-            clear.float32[0] = toLinear(74.0f / 255.0f); clear.float32[1] = toLinear(74.0f / 255.0f); clear.float32[2] = toLinear(76.0f / 255.0f); clear.float32[3] = 1.0f;
-            VkImageSubresourceRange range{};
-            vk.cmdClearColorImage(vk.commandBuffer, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
-            VkImageMemoryBarrier toPresent{};
-            toPresent.image = target.image;
-            toPresent.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            toPresent.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-            toPresent.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            toPresent.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            vk.cmdPipelineBarrier(vk.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &toPresent);
+            RecordClear(vk, target, ClearValue(output, c.background, g_hdrWhite));
 
             // integration call order (section 8.4)
             const auto r0 = std::chrono::steady_clock::now();
             renderer.SetFlameLevel(c.flameLevel);
-            renderer.SetFogMask(fog, 1280, 1);
+            if (c.rowFog == 0)
+                renderer.SetFogMask(fog, 1280, 1);
+            else if (pass == 0)
+                renderer.SetFogMask(otherFog.data(), 1280, 1);
+            else
+            {
+                // Two versions before one upload: the upload must cover both row blocks.
+                if (c.rowFog == 1)
+                    renderer.SetFogMask(halfFog.data(), 1280, 2, 1088, 1152);
+                renderer.SetFogMask(fog, 1280, 3, 1024, 1056);
+            }
             if (!renderer.RecordUploads(vk.commandBuffer, 0))
             {
                 std::printf("  RecordUploads failed\n");
@@ -889,33 +593,13 @@ namespace
             vk.cmdEndRenderPass(vk.commandBuffer);
             recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
 
-            VkImageMemoryBarrier toRead{};
-            toRead.image = target.image;
-            toRead.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-            toRead.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            toRead.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            toRead.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            vk.cmdPipelineBarrier(vk.commandBuffer, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &toRead);
-            VkBufferImageCopy copy{};
-            copy.imageExtent.width = width;
-            copy.imageExtent.height = height;
-            vk.cmdCopyImageToBuffer(vk.commandBuffer, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, target.readback, 1, &copy);
-            VkBufferMemoryBarrier toHost{};
-            toHost.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-            toHost.buffer = target.readback;
-            vk.cmdPipelineBarrier(vk.commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, nullptr, 1, &toHost, 0, nullptr);
+            RecordReadback(vk, target);
 
             ok = VkOk(vk, vk.endCommandBuffer(vk.commandBuffer), "vkEndCommandBuffer") && ok;
             if (!ok)
                 break;
-            VkSubmitInfo submit{};
-            submit.commandBufferCount = 1;
-            submit.pCommandBuffers = &vk.commandBuffer;
             const auto s0 = std::chrono::steady_clock::now();
-            ok = VkOk(vk, vk.resetFences(vk.device, 1, &vk.fence), "vkResetFences") &&
-                VkOk(vk, vk.queueSubmit(vk.queue, 1, &submit, vk.fence), "vkQueueSubmit") &&
-                VkOk(vk, vk.waitForFences(vk.device, 1, &vk.fence, 1, 10ull * 1000 * 1000 * 1000), "vkWaitForFences");
+            ok = SubmitAndWait(vk);
             gpuMs[pass] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
         }
         std::printf("  record (uploads+draw) %.2f ms, sprites %u, submit->fence %.2f ms (first frame, uploads) / %.2f ms (steady, incl. clear+readback)\n",
@@ -928,20 +612,13 @@ namespace
             stats->altars = renderer.LastAltarCount();
         }
 
-        std::vector<std::uint8_t> rgb;
+        DecodedImage image;
+        const std::vector<std::uint8_t>& rgb = image.rgb8;
         if (ok)
         {
-            const std::uint8_t* px = static_cast<const std::uint8_t*>(target.mapped);
-            rgb.resize(static_cast<std::size_t>(width) * height * 3u);
-            bool opaque = true;
-            for (std::size_t i = 0; i < static_cast<std::size_t>(width) * height; ++i)
-            {
-                rgb[i * 3] = px[i * 4];
-                rgb[i * 3 + 1] = px[i * 4 + 1];
-                rgb[i * 3 + 2] = px[i * 4 + 2];
-                opaque &= px[i * 4 + 3] == 255;      // blend must keep the swapchain alpha
-            }
-            Check(opaque, "swapchain alpha preserved (all 255)");
+            image = Decode(output, target.mapped, static_cast<std::size_t>(width) * height, g_hdrWhite);
+            std::printf("  raw pixels %016llx\n", image.hash);
+            Check(image.opaque, "swapchain alpha preserved (all 1.0)");    // blend must keep it
             const std::wstring path = Widen(outDir + "\\" + c.name);
             Check(MinimapTools::WritePng(path, width, height, 3, rgb.data()), ("wrote " + c.name).c_str());
             if (outPixels != nullptr)
@@ -1009,6 +686,16 @@ namespace
             std::printf("  device lost\n");
             return false;
         }
+        if (outDecoded != nullptr)
+            *outDecoded = std::move(image);
+        else if (ok && output.hdr10)
+        {
+            DecodedImage sdr;
+            g_output = kOutputModes[0];
+            ok = RenderCase(vk, in, c, trialMemory, outDir + "\\sdr", nullptr, nullptr, &sdr);
+            g_output = output;
+            CompareWithSdr(c.name, sdr, image, c.background);
+        }
         return ok;
     }
 
@@ -1044,6 +731,11 @@ namespace
         MinimapGpu::TargetInfo badInfo = info;
         badInfo.renderPass = nullptr;
         Check(!renderer.Create(api, badInfo, data, &TestLog), "Create fails cleanly without a render pass");
+        badInfo = info;
+        badInfo.hdr10 = true;
+        MinimapGpu::MenuRenderer badMenu;
+        Check(!renderer.Create(api, badInfo, data, &TestLog) && !badMenu.Create(api, badInfo, &TestLog),
+            "HDR10 output is refused for an 8-bit format");
         MinimapGpu::DeviceApi broken = api;
         broken.createGraphicsPipelines = nullptr;
         Check(!renderer.Create(broken, info, data, &TestLog), "Create fails cleanly with a missing device function");
@@ -1407,6 +1099,579 @@ namespace
         }
     }
 
+    // ------------------------------------------------------------------ loot menu (docs/loot-menu.md 4.6)
+
+    struct MenuCase
+    {
+        std::string name;                        // file name without the _<height>p.png suffix
+        LONG enabled = 0x6, available = 0xF, effective = 0x6, reasons = 0, mode = EmbervaleLoot::kModeSolo;
+        bool heartbeatStale = false;
+        bool open = true;
+        int selected = 0;
+        bool fallbackInput = false;
+        bool drawMinimap = false;
+        bool fullFrame = false;                  // write the whole frame (placement), else a crop around the panel
+        int flashRow = -1;                       // a refused toggle on this row just now
+        int pressRow = -1;                       // an accepted toggle on this row just now (not acknowledged yet)
+        int passes = 2;                          // frames to render; more for --bench
+        float background[3] = { 58.0f / 255.0f, 66.0f / 255.0f, 60.0f / 255.0f };   // sRGB
+    };
+
+    // Labels with a non-ASCII character (umlaut, sharp s, ellipsis, en dash).
+    bool LabelHasNonAscii(std::uint16_t id)
+    {
+        const std::wstring text = MenuLabels::LabelText(static_cast<MenuLabels::LabelId>(id), VK_F9);
+        for (wchar_t ch : text)
+            if (ch > 127)
+                return true;
+        return false;
+    }
+
+    bool RenderMenuCase(Vk& vk, const Inputs& in, const MenuCase& mc, std::uint32_t width, std::uint32_t height, bool trialMemory, const std::string& outDir,
+        DecodedImage* outDecoded = nullptr)
+    {
+        char suffix[32];
+        std::snprintf(suffix, sizeof(suffix), "_%up.png", height);
+        const std::string fileName = mc.name + suffix;
+        std::printf("menu case %s: %ux%u\n", fileName.c_str(), width, height);
+
+        // Labels as the loader thread would publish them for this height.
+        std::string bakeError;
+        std::shared_ptr<MenuLabels::LabelSet> baked = MenuLabels::Bake(height, VK_F9, &bakeError);
+        Check(baked != nullptr, ("labels baked (" + (baked != nullptr ? std::string("ok") : bakeError) + ")").c_str());
+        if (baked == nullptr)
+            return false;
+        std::printf("  labels: face %ls, px title %u row %u sub %u state %u small %u, atlas rows %u, %.1f ms, fallback %u, missing %u\n",
+            baked->face, baked->rolePx[0], baked->rolePx[1], baked->rolePx[2], baked->rolePx[3], baked->rolePx[4], baked->usedHeight,
+            baked->bakeMs, baked->fallbackLabels, baked->missingGlyphLabels);
+        bool allPresent = true, nonAsciiOk = true;
+        for (std::uint16_t id = 0; id < MenuLabels::kLabelCount; ++id)
+        {
+            const MenuLabels::LabelRect& r = baked->rects[id];
+            allPresent &= r.present && r.inkRight > r.inkLeft;
+            if (LabelHasNonAscii(id))
+                nonAsciiOk &= r.present && r.glyphsOk;
+        }
+        Check(allPresent, "every label strip has ink");
+        Check(nonAsciiOk, "strips with umlauts, sharp s, ellipsis or en dash have full glyph coverage");
+        Check(baked->missingGlyphLabels == 0, "no label without glyph coverage");
+        // Only German letters, en dash and ellipsis beyond ASCII (catches UTF-8 read as ANSI).
+        bool textClean = true;
+        for (std::uint16_t id = 0; id < MenuLabels::kLabelCount; ++id)
+            for (wchar_t ch : MenuLabels::LabelText(static_cast<MenuLabels::LabelId>(id), VK_F9))
+                textClean &= ch < 128 || ch == 0xE4 || ch == 0xF6 || ch == 0xFC || ch == 0xC4 || ch == 0xD6 || ch == 0xDC ||
+                    ch == 0xDF || ch == 0x2013 || ch == 0x2026;
+        Check(textClean, "label text holds only ASCII, umlauts, sharp s, en dash and ellipsis");
+        MenuLabels::Publish(std::move(baked));
+
+        // Menu state exactly as the loot mod would publish it.
+        const std::uint32_t now = 100000;
+        static EmbervaleLoot::LootShared shared;  // 64-byte aligned
+        std::memset(&shared, 0, sizeof(shared));
+        shared.magic = EmbervaleLoot::kMagic;
+        shared.layout = EmbervaleLoot::kLayout;
+        shared.size = static_cast<LONG>(sizeof(EmbervaleLoot::LootShared));
+        shared.lootHeartbeat = static_cast<LONG>(mc.heartbeatStale ? now - 10000 : now - 120);
+        shared.enabledMask = mc.enabled;
+        shared.availableMask = mc.available;
+        shared.effectiveMask = mc.effective;
+        shared.reasons = mc.reasons;
+        shared.mode = mc.mode;
+        LootMenu::MenuCore core;
+        core.SetInputKind(mc.fallbackInput ? LootMenu::InputKind::Fallback : LootMenu::InputKind::Subclass);
+        core.ReadShared(&shared, now);
+        if (mc.open)
+            core.Open(now);
+        core.Select(mc.selected);
+        if (mc.flashRow >= 0)
+            core.Toggle(mc.flashRow, now - 50, &shared);
+        if (mc.pressRow >= 0)
+        {
+            Check(core.Toggle(mc.pressRow, now - 200, &shared) && shared.toggleRequests[mc.pressRow] == 1,
+                "a row without effect accepts a press");
+            core.Tick(now - 200, false, true, false); // the next frame starts the knob's slide (done by now)
+        }
+        core.Tick(now, false, true, false);
+
+        Target target;
+        const OutputMode output = g_output;
+        if (!CreateTarget(vk, target, width, height, output.format))
+        {
+            DestroyTarget(vk, target);
+            return false;
+        }
+        MinimapGpu::DeviceApi api;
+        if (!MinimapGpu::LoadDeviceApi(api, vk.device, reinterpret_cast<MinimapGpu::GetDeviceProcAddrFn>(vk.getDeviceProcAddr)))
+        {
+            DestroyTarget(vk, target);
+            return false;
+        }
+        MinimapGpu::TargetInfo info;
+        info.device = vk.device;
+        info.queueFamilyIndex = vk.queueFamily;
+        info.renderPass = target.renderPass;
+        info.colorFormat = output.format;
+        info.hdr10 = output.hdr10;
+        info.width = width;
+        info.height = height;
+        info.imageCount = 1;
+        if (!trialMemory)
+            info.memoryProperties = &vk.memory;
+
+        // Minimap at the default bottom-right spot, scaled like the game (uiScale = height / 1080).
+        const float u = static_cast<float>(height) / 1080.0f;
+        MinimapGpu::Renderer minimap;
+        MinimapGpu::FrameParams frame;
+        float mapX0 = 0, mapY0 = 0, mapX1 = 0, mapY1 = 0;
+        if (mc.drawMinimap)
+        {
+            MinimapGpu::StaticData data;
+            data.mapRgba = in.map.data();
+            data.mapSize = in.mapSize;
+            if (!in.height.empty())
+            {
+                data.height = in.height.data();
+                data.heightSize = 1280;
+                data.heightMin = in.heightMin;
+                data.heightMax = in.heightMax;
+            }
+            if (!in.shroudLevel.empty())
+            {
+                data.shroudLevel = in.shroudLevel.data();
+                data.shroudSize = 1280;
+            }
+            data.icons = in.icons.data();
+            data.iconCount = static_cast<std::uint32_t>(in.icons.size());
+            data.removeIconBackplates = true;
+            if (!in.arrow.empty())
+            {
+                data.arrowRgba = in.arrow.data();
+                data.arrowSize = 512;
+            }
+            if (!minimap.Create(api, info, data, &TestLog))
+            {
+                Check(false, "minimap renderer created");
+                DestroyTarget(vk, target);
+                return false;
+            }
+            minimap.SetHdrWhite(g_hdrWhite);
+            frame.radiusPx = 125.0f * u;
+            frame.centerX = static_cast<float>(width) - (58.0f + 12.0f + 125.0f) * u;
+            frame.centerY = static_cast<float>(height) - (70.0f + 12.0f + 125.0f) * u;
+            frame.playerX = 3746.0f;
+            frame.playerZ = 1429.0f;
+            frame.headingRad = -2.10f;
+            frame.unitsPerPixel = MinimapCoords::UnitsPerScreenPixel(frame.radiusPx, 0);
+            frame.flags = MinimapGpu::FrameShowHintMarkers;
+            frame.markers = in.markers.data();
+            frame.markerCount = static_cast<std::uint32_t>(in.markers.size());
+            const float extent = frame.radiusPx + 16.0f * u;   // disc + frame + shadow
+            mapX0 = frame.centerX - extent; mapX1 = frame.centerX + extent;
+            mapY0 = frame.centerY - extent; mapY1 = frame.centerY + extent;
+        }
+
+        MinimapGpu::MenuRenderer menu;
+        const bool menuCreated = menu.Create(api, info, &TestLog);
+        Check(menuCreated, "MenuRenderer created");
+        if (!menuCreated)
+        {
+            minimap.Destroy();
+            DestroyTarget(vk, target);
+            return false;
+        }
+
+        menu.SetHdrWhite(g_hdrWhite);
+
+        LootMenu::MenuFrame menuFrame;
+        bool built = false;
+        bool ok = true;
+        double recordMs = 0.0;
+        std::vector<double> passMs;
+        for (int pass = 0; pass < mc.passes && ok; ++pass)
+        {
+            ok = BeginCommands(vk);
+            if (!ok)
+                break;
+            RecordClear(vk, target, ClearValue(output, mc.background, g_hdrWhite));
+
+            // Integration order: uploads outside the pass, the frame built from the uploaded
+            // labels, minimap first, menu last. A closed menu records and uploads nothing.
+            const auto r0 = std::chrono::steady_clock::now();
+            if (mc.drawMinimap)
+            {
+                minimap.SetFlameLevel(5);
+                minimap.SetFogMask(in.fog.data(), 1280, 1);
+                ok = ok && minimap.RecordUploads(vk.commandBuffer, 0);
+            }
+            if (mc.open)
+                ok = ok && menu.RecordUploads(vk.commandBuffer, 0);
+            LootMenu::MenuViewport vp;
+            vp.width = width;
+            vp.height = height;
+            vp.minimapVisible = mc.drawMinimap;
+            vp.mapX0 = mapX0; vp.mapY0 = mapY0; vp.mapX1 = mapX1; vp.mapY1 = mapY1;
+            vp.placeRight = true;
+            vp.placeBottom = true;
+            vp.labels = menu.UploadedLabels();
+            vp.nowMs = now;
+            // Closed: the integration API builds nothing (the global menu is never opened here).
+            built = mc.open ? LootMenu::BuildFrame(core, vp, menuFrame) : LootMenu::BuildMenuFrame(vp, menuFrame);
+            VkRenderPassBeginInfo rp{};
+            rp.renderPass = target.renderPass;
+            rp.framebuffer = target.framebuffer;
+            rp.renderArea.extent.width = width;
+            rp.renderArea.extent.height = height;
+            WriteTimestamp(vk, 0);
+            vk.cmdBeginRenderPass(vk.commandBuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
+            if (ok && mc.drawMinimap)
+                ok = minimap.RecordDraw(vk.commandBuffer, 0, frame);
+            if (ok && built)
+                ok = menu.RecordDraw(vk.commandBuffer, 0, menuFrame);
+            vk.cmdEndRenderPass(vk.commandBuffer);
+            WriteTimestamp(vk, 1);
+            recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
+
+            RecordReadback(vk, target);
+            ok = VkOk(vk, vk.endCommandBuffer(vk.commandBuffer), "vkEndCommandBuffer") && ok;
+            if (!ok)
+                break;
+            ok = SubmitAndWait(vk);
+            if (ok && pass > 0)
+                passMs.push_back(TimestampMs(vk));
+            if (mc.open && pass == 0)
+                Check(menu.UploadedLabels() != nullptr, "labels uploaded in the first frame");
+        }
+        if (!ok)
+            Check(false, "menu frame recorded and submitted");
+        std::printf("  record %.2f ms, menu sprites %u (text %u, drawn %u), scale %.3f, panel %.0f,%.0f-%.0f,%.0f\n", recordMs, menuFrame.count,
+            menuFrame.textSprites, menu.LastSpriteCount(), menuFrame.scale, menuFrame.panelX0, menuFrame.panelY0, menuFrame.panelX1, menuFrame.panelY1);
+        if (!passMs.empty())
+        {
+            std::sort(passMs.begin(), passMs.end());
+            std::printf("  render pass on the GPU, median %.4f ms, 95 %% below %.4f ms (%zu frames, %s)\n", passMs[passMs.size() / 2],
+                passMs[passMs.size() * 95 / 100], passMs.size(), output.name);
+        }
+
+        DecodedImage image;
+        const std::vector<std::uint8_t>& rgb = image.rgb8;
+        if (ok && outDecoded == nullptr)
+        {
+            const std::size_t count = static_cast<std::size_t>(width) * height;
+            image = Decode(output, target.mapped, count, g_hdrWhite);
+            std::size_t untouched = 0;
+            for (std::size_t i = 0; i < count; ++i)
+                untouched += (rgb[i * 3] == 58 && rgb[i * 3 + 1] == 66 && rgb[i * 3 + 2] == 60) ? 1 : 0;
+            std::printf("  raw pixels %016llx\n", image.hash);
+            Check(image.opaque, "swapchain alpha preserved (all 1.0)");
+            if (!mc.open)
+            {
+                Check(!built && menuFrame.count == 0, "closed menu builds no frame");
+                Check(untouched == count, "closed menu leaves every pixel untouched");
+            }
+            else
+            {
+                Check(built && !menuFrame.truncated && menuFrame.count <= LootMenu::kMaxMenuSprites, "frame built within 64 sprites");
+                Check(menu.LastSpriteCount() == menuFrame.count, "every sprite drawn (text included)");
+                Check(menuFrame.boundsX0 >= 0.0f && menuFrame.boundsY0 >= 0.0f && menuFrame.boundsX1 <= width && menuFrame.boundsY1 <= height,
+                    "panel (with shadow) fully on screen");
+                const float expectW = std::floor(560.0f * menuFrame.scale + 0.5f), expectH = std::floor(330.0f * menuFrame.scale + 0.5f);
+                Check(std::fabs((menuFrame.panelX1 - menuFrame.panelX0) - expectW) < 0.5f && std::fabs((menuFrame.panelY1 - menuFrame.panelY0) - expectH) < 0.5f,
+                    "panel is 560 x 330 x s");
+                if (mc.drawMinimap)
+                {
+                    const bool intersects = menuFrame.panelX0 < mapX1 && menuFrame.panelX1 > mapX0 && menuFrame.panelY0 < mapY1 && menuFrame.panelY1 > mapY0;
+                    Check(!intersects, "panel does not intersect the minimap rectangle");
+                }
+                // Parchment near the left edge at mid height, dark ink in the title area.
+                const auto at = [&](float x, float y) { return &rgb[(static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)) * 3u]; };
+                const std::uint8_t* paper = at(menuFrame.panelX0 + 10.0f * menuFrame.scale, menuFrame.panelY0 + 72.0f * menuFrame.scale);
+                Check(paper[0] > 190 && paper[1] > 170 && paper[2] > 120, "parchment fill visible");
+                std::size_t ink = 0;
+                for (float y = menuFrame.panelY0 + 12.0f * menuFrame.scale; y < menuFrame.panelY0 + 46.0f * menuFrame.scale; y += 1.0f)
+                    for (float x = menuFrame.panelX0 + 20.0f * menuFrame.scale; x < menuFrame.panelX0 + 260.0f * menuFrame.scale; x += 1.0f)
+                        ink += at(x, y)[0] < 110 ? 1 : 0;
+                Check(ink > static_cast<std::size_t>(200.0f * menuFrame.scale * menuFrame.scale), "title text drawn (dark ink pixels)");
+            }
+
+            // Output: the whole frame for placement cases, else a crop around the panel.
+            const std::wstring path = Widen(outDir + "\\" + fileName);
+            if (mc.fullFrame)
+                Check(MinimapTools::WritePng(path, width, height, 3, rgb.data()), ("wrote " + fileName).c_str());
+            else
+            {
+                float cx0 = menuFrame.boundsX0, cy0 = menuFrame.boundsY0, cx1 = menuFrame.boundsX1, cy1 = menuFrame.boundsY1;
+                if (!mc.open)
+                {
+                    LootMenu::MenuViewport vp;
+                    vp.width = width;
+                    vp.height = height;
+                    float s = 1.0f;
+                    LootMenu::PanelPlacement(vp, s, cx0, cy0, cx1, cy1);
+                }
+                const std::uint32_t x0 = static_cast<std::uint32_t>((std::max)(0.0f, std::floor(cx0) - 12.0f));
+                const std::uint32_t y0 = static_cast<std::uint32_t>((std::max)(0.0f, std::floor(cy0) - 12.0f));
+                const std::uint32_t x1 = static_cast<std::uint32_t>((std::min)(static_cast<float>(width), std::ceil(cx1) + 12.0f));
+                const std::uint32_t y1 = static_cast<std::uint32_t>((std::min)(static_cast<float>(height), std::ceil(cy1) + 12.0f));
+                std::vector<std::uint8_t> crop(static_cast<std::size_t>(x1 - x0) * (y1 - y0) * 3u);
+                for (std::uint32_t y = y0; y < y1; ++y)
+                    std::memcpy(&crop[static_cast<std::size_t>(y - y0) * (x1 - x0) * 3u], &rgb[(static_cast<std::size_t>(y) * width + x0) * 3u], static_cast<std::size_t>(x1 - x0) * 3u);
+                Check(MinimapTools::WritePng(path, x1 - x0, y1 - y0, 3, crop.data()), ("wrote " + fileName + " (crop)").c_str());
+            }
+        }
+
+        if (ok && outDecoded != nullptr)
+            *outDecoded = Decode(output, target.mapped, static_cast<std::size_t>(width) * height, g_hdrWhite);
+
+        vk.deviceWaitIdle(vk.device);
+        menu.Destroy();
+        minimap.Destroy();
+        DestroyTarget(vk, target);
+        MenuLabels::ResetPublished();
+        if (ok && output.hdr10 && outDecoded == nullptr && !vk.deviceLost)
+        {
+            DecodedImage sdr;
+            g_output = kOutputModes[0];
+            ok = RenderMenuCase(vk, in, mc, width, height, trialMemory, outDir, &sdr);
+            g_output = output;
+            CompareWithSdr(fileName, sdr, image, mc.background);
+        }
+        return ok && !vk.deviceLost;
+    }
+
+    // ------------------------------------------------------------------ HDR10 (docs/minimap-build-27054636.md 8)
+
+    // Boxes (sprite mode 8) with known colours: the 10-bit codes in the middle of each.
+    bool RenderPatches(Vk& vk, const float (*colors)[4], std::uint32_t count, const float background[3], float white, std::vector<std::uint32_t>& out)
+    {
+        const std::uint32_t width = 32 * count, height = 32;
+        Target target;
+        MinimapGpu::DeviceApi api;
+        MinimapGpu::MenuRenderer menu;
+        bool ok = CreateTarget(vk, target, width, height, g_output.format) &&
+            MinimapGpu::LoadDeviceApi(api, vk.device, reinterpret_cast<MinimapGpu::GetDeviceProcAddrFn>(vk.getDeviceProcAddr));
+        MinimapGpu::TargetInfo info;
+        info.device = vk.device;
+        info.queueFamilyIndex = vk.queueFamily;
+        info.renderPass = target.renderPass;
+        info.colorFormat = g_output.format;
+        info.hdr10 = g_output.hdr10;
+        info.width = width;
+        info.height = height;
+        info.imageCount = 1;
+        info.memoryProperties = &vk.memory;
+        ok = ok && menu.Create(api, info, nullptr);
+        menu.SetHdrWhite(white);
+        LootMenu::MenuFrame frame;
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            LootMenu::MenuSprite& s = frame.sprites[frame.count++];
+            s.mode = 8;
+            s.rect[0] = 32.0f * i + 16.0f; s.rect[1] = 16.0f; s.rect[2] = s.rect[3] = 14.0f;
+            s.uv[0] = s.uv[1] = 12.0f;
+            std::copy(colors[i], colors[i] + 4, s.color);
+        }
+        ok = ok && BeginCommands(vk);
+        if (ok)
+        {
+            RecordClear(vk, target, ClearValue(g_output, background, white));
+            ok = menu.RecordUploads(vk.commandBuffer, 0);
+            VkRenderPassBeginInfo rp{};
+            rp.renderPass = target.renderPass;
+            rp.framebuffer = target.framebuffer;
+            rp.renderArea.extent.width = width;
+            rp.renderArea.extent.height = height;
+            vk.cmdBeginRenderPass(vk.commandBuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
+            ok = menu.RecordDraw(vk.commandBuffer, 0, frame) && ok;
+            vk.cmdEndRenderPass(vk.commandBuffer);
+            RecordReadback(vk, target);
+            ok = VkOk(vk, vk.endCommandBuffer(vk.commandBuffer), "vkEndCommandBuffer") && ok && SubmitAndWait(vk);
+        }
+        out.clear();
+        if (ok)
+            for (std::uint32_t i = 0; i < count; ++i)
+                out.push_back(static_cast<const std::uint32_t*>(target.mapped)[16 * width + 32 * i + 16]);
+        menu.Destroy();
+        DestroyTarget(vk, target);
+        return ok;
+    }
+
+    bool CodesNear(std::uint32_t pixel, int r, int g, int b)
+    {
+        int c[3] = { static_cast<int>(pixel & 1023), static_cast<int>((pixel >> 10) & 1023), static_cast<int>((pixel >> 20) & 1023) };
+        if (g_output.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32)
+            std::swap(c[0], c[2]);
+        const bool ok = std::abs(c[0] - r) <= 1 && std::abs(c[1] - g) <= 1 && std::abs(c[2] - b) <= 1 && (pixel >> 30) == 3;
+        if (!ok)
+            std::printf("  codes %d/%d/%d alpha %u, want %d/%d/%d\n", c[0], c[1], c[2], pixel >> 30, r, g, b);
+        return ok;
+    }
+
+    void RunHdrPatches(Vk& vk)
+    {
+        std::printf("HDR10 colour patches (%s)\n", g_output.name);
+        const float black[3] = {};
+        const float colors[8][4] = { { 1, 1, 1, 1 }, { 0, 0, 0, 1 }, { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 0, 0, 1, 1 },
+            { 236 / 255.0f, 218 / 255.0f, 176 / 255.0f, 1 }, { 178 / 255.0f, 140 / 255.0f, 88 / 255.0f, 1 }, { 46 / 255.0f, 26 / 255.0f, 12 / 255.0f, 1 } };
+        // White, black, red, green, blue, parchment, gold, ink at 250 nits.
+        const int codes[8][3] = { { 616, 616, 616 }, { 0, 0, 0 }, { 567, 352, 239 }, { 500, 607, 374 }, { 313, 215, 605 },
+            { 589, 579, 535 }, { 512, 481, 400 }, { 256, 215, 161 } };
+        std::vector<std::uint32_t> px;
+        bool ok = RenderPatches(vk, colors, 8, black, 250.0f, px);
+        for (std::size_t i = 0; i < px.size(); ++i)
+            ok = CodesNear(px[i], codes[i][0], codes[i][1], codes[i][2]) && ok;
+        Check(ok && px.size() == 8, "opaque colours at 250 nits have the reference codes (+-1)");
+        for (std::size_t i = 0; i < px.size() && i < 1; ++i)
+            std::printf("  white is %.1f nits\n", NitsFromPq((px[0] & 1023) / 1023.0));
+
+        const struct { float white; int code; } whites[] = { { 80.0f, 497 }, { 203.0f, 594 }, { 400.0f, 668 }, { 20.0f, 497 }, { 10000.0f, 668 }, { std::nanf(""), 616 } };
+        ok = true;
+        for (const auto& w : whites)
+            ok = RenderPatches(vk, colors, 1, black, w.white, px) && px.size() == 1 && CodesNear(px[0], w.code, w.code, w.code) && ok;
+        Check(ok, "white level: 80, 203 and 400 nits; 20, 10,000 and NaN are limited");
+
+        // A colour over itself stays the same whatever the coverage; alpha 0 changes nothing.
+        ok = true;
+        for (int i = 0; i < 8; ++i)
+        {
+            float same[4][4];
+            const float alphas[4] = { 0.0f, 0.02f, 0.5f, 0.998f };
+            for (int k = 0; k < 4; ++k)
+            {
+                std::copy(colors[i], colors[i] + 3, same[k]);
+                same[k][3] = alphas[k];
+            }
+            ok = RenderPatches(vk, same, 4, colors[i], 250.0f, px) && px.size() == 4 && ok;
+            for (std::uint32_t p : px)
+                ok = CodesNear(p, codes[i][0], codes[i][1], codes[i][2]) && ok;
+        }
+        Check(ok, "a translucent colour over itself keeps its codes (+-1)");
+    }
+
+    // SDR over black and over white gives the overlay's colour and its transparency, so the
+    // gamma-space result is known over every backdrop, also over ones brighter than white.
+    void RunHdrBackdrops(Vk& vk, const Inputs& in, bool trialMemory, const std::string& dir, bool withMenu)
+    {
+        CreateDirectoryA(dir.c_str(), nullptr);
+        const OutputMode hdrMode = g_output;
+        const struct { const char* name; float srgb[3]; } backdrops[] = {
+            { "black", { 0, 0, 0 } }, { "night", { 0.08f, 0.09f, 0.13f } }, { "grey", { 0.5f, 0.5f, 0.5f } }, { "snow", { 0.92f, 0.94f, 0.97f } },
+            { "sky", { 0.42f, 0.63f, 0.95f } }, { "fire", { 0.97f, 0.45f, 0.10f } }, { "grass", { 0.25f, 0.48f, 0.12f } },
+            { "sun1000", { 1.83f, 1.83f, 1.78f } } };        // about 1000 nits at 250 nits white
+        const auto render = [&](const OutputMode& mode, int scene, const float background[3], const std::string& label, DecodedImage& out)
+        {
+            g_output = mode;
+            bool ok = false;
+            if (scene < 2)
+            {
+                Case c;
+                c.name = "backdrop_" + label;
+                c.radiusPx = scene == 0 ? 125.0f : 375.0f;
+                c.pad = scene == 0 ? 0 : 40;
+                c.timeSeconds = 0.6f;
+                c.zones.push_back(MakeZone(3746.25f, 1429.25f, 3));
+                c.extraMarkers.push_back(MakeMarker(c.playerX + 900.0f, c.playerZ, MinimapGpu::MarkerKind::Waypoint,
+                    MinimapGpu::MarkerPulse | MinimapGpu::MarkerRimClamp));
+                std::copy(background, background + 3, c.background);
+                ok = RenderCase(vk, in, c, trialMemory, dir, nullptr, nullptr, &out);
+            }
+            else
+            {
+                MenuCase mc;
+                mc.name = "backdrop_" + label;
+                mc.drawMinimap = true;
+                std::copy(background, background + 3, mc.background);
+                ok = RenderMenuCase(vk, in, mc, 2560, 1440, trialMemory, dir, &out);
+            }
+            g_output = hdrMode;
+            return ok;
+        };
+        const char* sceneNames[3] = { "map_1x", "map_3x", "menu_1440p" };
+        for (int scene = 0; scene < (withMenu ? 3 : 2); ++scene)
+        {
+            const float black[3] = {}, white[3] = { 1, 1, 1 };
+            DecodedImage overBlack, overWhite;
+            if (!render(kOutputModes[0], scene, black, std::string(sceneNames[scene]) + "_sdr_black.png", overBlack) ||
+                !render(kOutputModes[0], scene, white, std::string(sceneNames[scene]) + "_sdr_white.png", overWhite) ||
+                overBlack.rgb.size() != overWhite.rgb.size())
+            {
+                Check(false, "SDR renders over black and white");
+                return;
+            }
+            std::vector<std::uint8_t> drawn(overBlack.rgb.size() / 3), edge(drawn.size());
+            for (std::size_t i = 0; i < drawn.size(); ++i)
+            {
+                const float through = (overWhite.rgb[i * 3 + 1] - overBlack.rgb[i * 3 + 1]) / 255.0f;
+                drawn[i] = through < 0.998f ? 1 : 0;
+                edge[i] = drawn[i] != 0 && through > 0.002f ? 1 : 0;
+            }
+            for (const auto& b : backdrops)
+            {
+                DecodedImage hdr;
+                const std::string label = std::string(sceneNames[scene]) + "_" + b.name;
+                if (!render(hdrMode, scene, b.srgb, label + ".png", hdr) || hdr.rgb.size() != overBlack.rgb.size())
+                {
+                    Check(false, ("rendered " + label).c_str());
+                    continue;
+                }
+                std::vector<float> expected(overBlack.rgb.size());
+                for (std::size_t i = 0; i < expected.size(); ++i)
+                    expected[i] = overBlack.rgb[i] + (overWhite.rgb[i] - overBlack.rgb[i]) * b.srgb[i % 3];
+                PrintError((label + ", everything drawn").c_str(), CompareImages(expected, hdr.rgb, drawn));
+                const ImageError e = CompareImages(expected, hdr.rgb, edge);
+                PrintError((label + ", translucent only").c_str(), e);
+                Check(hdr.opaque, ("alpha preserved in " + label).c_str());
+                // The coverage is fitted to backdrops up to white. The brighter one is 1.83 times
+                // as high in gamma space, so its limit is 12 % of that.
+                const bool bright = b.srgb[0] > 1.0f;
+                Check(bright ? e.p99 <= 56.0 : e.p99 <= 16.0 && e.over24 <= 0.2, ("translucent parts look like SDR over " + label).c_str());
+            }
+        }
+    }
+
+    void RunMenuCases(Vk& vk, const Inputs& in, bool trialMemory, const std::string& dir)
+    {
+        CreateDirectoryA(dir.c_str(), nullptr);
+        std::vector<MenuCase> cases;
+        MenuCase c;
+        c = MenuCase{}; c.name = "menu_closed"; c.open = false; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_all_off_sel1"; c.enabled = 0; c.effective = 0; c.selected = 0; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_defaults_sel3"; c.selected = 2; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_ground_on_sel2"; c.enabled = 0x7; c.effective = 0x7; c.selected = 1; cases.push_back(c);
+        // mixed: rows 1/2 available, row 3 failed check (reason 2), row 4 unsafe (reason 5), a refused toggle on row 4
+        c = MenuCase{}; c.name = "menu_mixed_locked_sel4"; c.enabled = 0xB; c.available = 0x3; c.effective = 0x3;
+        c.reasons = (EmbervaleLoot::kReasonSiteFailed << 8) | (EmbervaleLoot::kReasonUnsafe << 12); c.mode = EmbervaleLoot::kModeHost;
+        c.selected = 3; c.flashRow = 3; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_client"; c.available = 0; c.effective = 0; c.reasons = 0x1111; c.mode = EmbervaleLoot::kModeClient; cases.push_back(c);
+        // 9.9: no effect right now, but every row keeps its colours and can be switched
+        c = MenuCase{}; c.name = "menu_client_all_on_sel4"; c.enabled = 0xF; c.available = 0; c.effective = 0; c.reasons = 0x1111;
+        c.mode = EmbervaleLoot::kModeClient; c.selected = 3; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_waiting"; c.reasons = 0x7777; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_starting"; c.available = 0; c.effective = 0; c.reasons = 0x4444;
+        c.mode = EmbervaleLoot::kModeUnknown; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_restart"; c.available = 0; c.effective = 0; c.reasons = 0x8888;
+        c.mode = EmbervaleLoot::kModeUnknown; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_no_player_press"; c.available = 0; c.effective = 0; c.reasons = 0x6666;
+        c.mode = EmbervaleLoot::kModeHost; c.selected = 1; c.pressRow = 1; cases.push_back(c);
+        // row 1 failed (hard), the others are only without effect on this server
+        c = MenuCase{}; c.name = "menu_client_mixed_locked"; c.enabled = 0xE; c.available = 0; c.effective = 0; c.reasons = 0x1112;
+        c.mode = EmbervaleLoot::kModeClient; c.fallbackInput = true; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_conflict"; c.available = 0; c.effective = 0; c.reasons = 0x3333; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_missing"; c.heartbeatStale = true; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_fallback_footer"; c.fallbackInput = true; c.selected = 1; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_only"; c.fullFrame = true; cases.push_back(c);
+        c = MenuCase{}; c.name = "menu_with_minimap"; c.drawMinimap = true; c.fullFrame = true; c.selected = 2; cases.push_back(c);
+
+        const std::uint32_t sizes[3][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
+        for (const MenuCase& mc : cases)
+            for (const auto& size : sizes)
+            {
+                const bool ok = RenderMenuCase(vk, in, mc, size[0], size[1], trialMemory, dir);
+                Check(ok, ("rendered menu case " + mc.name).c_str());
+                if (vk.deviceLost)
+                    return;
+            }
+    }
+
     std::string ArgValue(int argc, char** argv, const char* name, const std::string& fallback)
     {
         for (int i = 1; i + 1 < argc; ++i)
@@ -1436,13 +1701,29 @@ int main(int argc, char** argv)
     const std::string reference1x = ArgValue(argc, argv, "--reference-1x", "");
     const std::string referenceDeadly = ArgValue(argc, argv, "--reference-deadly", "");
     const std::string gpu = ArgValue(argc, argv, "--gpu", "");
+    const std::string targetName = ArgValue(argc, argv, "--target", kOutputModes[0].name);
+    const int bench = std::atoi(ArgValue(argc, argv, "--bench", "0").c_str());
+    g_hdrWhite = MinimapColor::ClampHdrWhite(static_cast<float>(std::atof(ArgValue(argc, argv, "--hdr-white", "250").c_str())));
+    const OutputMode* mode = std::find_if(std::begin(kOutputModes), std::end(kOutputModes), [&](const OutputMode& m) { return targetName == m.name; });
+    if (mode == std::end(kOutputModes))
+    {
+        std::printf("unknown --target %s\n", targetName.c_str());
+        return 2;
+    }
+    g_output = *mode;
     const bool trialMemory = HasFlag(argc, argv, "--trial-memory");
     const bool keepLayers = HasFlag(argc, argv, "--keep-implicit-layers");
     const bool extra = !HasFlag(argc, argv, "--no-extra");
     const std::string pinsDir = ArgValue(argc, argv, "--pins-outdir", outDir + "\\pins_altars");
+    const bool menuOnly = HasFlag(argc, argv, "--menu-only");
+    const bool menu = menuOnly || HasFlag(argc, argv, "--menu");
+    const std::string menuDir = ArgValue(argc, argv, "--menu-outdir", outDir + "\\menu");
     CreateDirectoryA(outDir.c_str(), nullptr);
+    for (const std::string& dir : { outDir, pinsDir })
+        if (g_output.hdr10 && (CreateDirectoryA(dir.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS))
+            CreateDirectoryA((dir + "\\sdr").c_str(), nullptr);
 
-    std::printf("gpu_offscreen_test%s\n", trialMemory ? " (by-trial memory, as with an older layer)" : " (memory properties, as in game)");
+    std::printf("gpu_offscreen_test%s, target %s\n", trialMemory ? " (by-trial memory, as with an older layer)" : " (memory properties, as in game)", g_output.name);
     Inputs in;
     {
         if (!ReadFileBytes(assets + "\\embervale_realmap_1280.rgba", in.map) || in.map.size() != 1280u * 1280u * 4u)
@@ -1490,6 +1771,23 @@ int main(int argc, char** argv)
         std::printf("Vulkan setup failed\n");
         return 3;
     }
+    if (!FormatUsable(vk, g_output.format))
+    {
+        DestroyVulkan(vk);
+        std::printf("this GPU cannot blend into format %u: not tested\n", g_output.format);
+        return 4;
+    }
+    if (bench > 0)
+    {
+        MenuCase mc;
+        mc.name = "bench";
+        mc.drawMinimap = true;
+        mc.passes = bench + 1;
+        DecodedImage ignored;
+        Check(RenderMenuCase(vk, in, mc, 2560, 1440, trialMemory, outDir, &ignored), "bench rendered");
+        DestroyVulkan(vk);
+        return g_failures == 0 ? 0 : 1;
+    }
 
     std::vector<Case> cases;
     {
@@ -1534,10 +1832,15 @@ int main(int argc, char** argv)
         c = Case{}; c.name = "case_flame1_purple_3x.png"; c.flameLevel = 1; c.radiusPx = 375.0f; c.pad = 40; cases.push_back(c);
         c = Case{}; c.name = "case_fog_zero_1x.png"; c.zeroFog = true; c.noMarkers = true; cases.push_back(c);
         c = Case{}; c.name = "case_fog_zero_markers_3x.png"; c.zeroFog = true; c.radiusPx = 375.0f; c.pad = 40; cases.push_back(c);
+        c = Case{}; c.name = "case_fog_rows_1x.png"; c.rowFog = 1; cases.push_back(c);
+        c = Case{}; c.name = "case_fog_rows_missing_1x.png"; c.rowFog = 2; cases.push_back(c);
         c = Case{}; c.name = "case_reveal_all_1x.png"; c.flags |= MinimapGpu::FrameRevealAll; cases.push_back(c);
         c = Case{}; c.name = "case_animated_t40_1x.png"; c.flags |= MinimapGpu::FrameAnimate; c.timeSeconds = 40.0f; cases.push_back(c);
         c = Case{}; c.name = "case_r240_1x.png"; c.radiusPx = 240.0f; cases.push_back(c);
-        c = Case{}; c.name = "case_srgb_target_1x.png"; c.srgbTarget = true; cases.push_back(c);
+        if (g_output.format == VK_FORMAT_R8G8B8A8_UNORM)
+        {
+            c = Case{}; c.name = "case_srgb_target_1x.png"; c.srgbTarget = true; cases.push_back(c);
+        }
         {
             // every sprite kind near the player, heading 0 (north up): remote player facing east
             // (arrow must point right), ping, waypoint, death and custom pin without atlas icons
@@ -1561,6 +1864,8 @@ int main(int argc, char** argv)
         c.centerX = 1920.0f - 58.0f - 12.0f - 125.0f; c.centerY = 70.0f + 12.0f + 125.0f; cases.push_back(c);
     }
 
+    if (menuOnly)
+        cases.clear();
     std::vector<std::uint8_t> unorm1x;
     for (const Case& c : cases)
     {
@@ -1571,6 +1876,10 @@ int main(int argc, char** argv)
             break;
         if (ok && c.name == "pergament_gpu_1x.png")
             unorm1x = pixels;
+        if (ok && c.rowFog == 1)
+            Check(!pixels.empty() && pixels == unorm1x, "updating fog rows gives exactly the image of a full upload");
+        if (ok && c.rowFog == 2)
+            Check(!pixels.empty() && pixels != unorm1x, "a missing row update is visible (the check above can fail)");
         if (ok && c.srgbTarget && unorm1x.size() == pixels.size())
         {
             // The sRGB path linearises in the shader and the hardware re-encodes: opaque pixels match
@@ -1616,10 +1925,30 @@ int main(int argc, char** argv)
             Check(total > 0 && bright * 1000 < total, "fog all zero renders only smoke (no parchment)");
         }
     }
-    if (extra && !vk.deviceLost)
+    if (extra && !menuOnly && !vk.deviceLost)
         RunPinsAltars(vk, in, trialMemory, pinsDir);
-    if (!vk.deviceLost)
+    if (!menuOnly && !vk.deviceLost)
         RunNegativeChecks(vk, in);
+    if (menu && !vk.deviceLost)
+        RunMenuCases(vk, in, trialMemory, menuDir);
+    if (g_output.hdr10 && !vk.deviceLost)
+    {
+        RunHdrPatches(vk);
+        if (!menuOnly)
+            RunHdrBackdrops(vk, in, trialMemory, outDir + "\\backdrops", menu);
+        ImageError sum;
+        for (const ImageError& e : g_hdrErrors)
+        {
+            sum.mean += e.mean / g_hdrErrors.size();
+            sum.over8 += e.over8 / g_hdrErrors.size();
+            sum.p99 = (std::max)(sum.p99, e.p99);
+            sum.worst = (std::max)(sum.worst, e.worst);
+            sum.over24 = (std::max)(sum.over24, e.over24);
+        }
+        std::printf("HDR vs SDR over %zu cases: mean of means %.2f, worst p99 %.1f, worst pixel %.1f, average share over 8 %.2f %%, worst share over 24 %.3f %%\n",
+            g_hdrErrors.size(), sum.mean, sum.p99, sum.worst, sum.over8, sum.over24);
+        Check(!g_hdrErrors.empty() && sum.mean <= 1.5 && sum.over8 <= 1.0, "HDR vs SDR: mean of means <= 1.5, average share over 8 <= 1 %");
+    }
 
     DestroyVulkan(vk);
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");

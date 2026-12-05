@@ -65,11 +65,13 @@ int main()
     std::memcpy(image + 0x100, systemName, sizeof(systemName));
     uintptr_t descriptor[3] = { g_exeBase + 0x100, sizeof(systemName) - 1, g_exeBase + 0x300 };
     std::memcpy(image + 0x40, descriptor, sizeof(descriptor));
-    Check(IsNamedSystemAt(0x40, systemName, 0x300), "resolve named registry using length excluding NUL");
-    Check(!IsNamedSystemAt(0x40, systemName, 0x310), "reject wrong function with matching name");
-    Check(!IsNamedSystemAt(0x40, "player_waypoints_ui", 0x300), "reject wrong system name");
+    Check(FindNamedSystemFunctionRva(systemName) == 0x300, "resolve named registry using length excluding NUL");
+    Check(FindNamedSystemFunctionRva("player_waypoints_ui") == 0, "reject wrong system name");
+    reinterpret_cast<uintptr_t*>(image + 0x40)[2] = g_exeBase + sizeof(image);
+    Check(FindNamedSystemFunctionRva(systemName) == 0, "reject a function outside the image");
 
     g_directCameraTrackingSupported = true;
+    g_cameraEntityList = 0x7E0;
     g_iterInit = TestInit;
     g_iterNext = TestNext;
     const auto ids = reinterpret_cast<uintptr_t>(entityIds);
@@ -78,6 +80,7 @@ int main()
     playerTransform = { { WorldToFixed(3810), WorldToFixed(825), WorldToFixed(1898) }, { 0, 0, 0, 1 } };
     cameraTransform = playerTransform;
     CapturePlayerCameraTransformHook(context, nullptr, nullptr, nullptr);
+    Check(g_playerPosition.playerId == 9, "the sample carries the local player's entity id");
     Check(g_playerPosition.valid, "capture through camera hook");
     Check(context[1] == 0, "leave game iterator cursor untouched");
     Check(nextCalls == 2, "advance despite init placeholders and skip remote entity");
@@ -96,6 +99,27 @@ int main()
         g_playerPosition.z == playerTransform.position[2] &&
         std::abs(g_playerPosition.headingRadians - 1.5707963f) < 0.0001f,
         "update player center and camera heading independently");
+
+    // The entity list moves between builds (0x830 on 26430625): the decoded offset decides.
+    std::memset(testDescriptor.data() + 0x7E0, 0, sizeof(ids));
+    std::memcpy(testDescriptor.data() + 0x600, &ids, sizeof(ids));
+    uintptr_t movedRecord[10] = {};
+    std::uint32_t verified = 77;
+    Check(TryReadLocalCameraRecord(context, movedRecord, &verified) && verified == 0,
+        "a stale entity list: the first record is shown but never verified as ours");
+    g_cameraEntityList = 0x600;
+    verified = 0;
+    Check(TryReadLocalCameraRecord(context, movedRecord, &verified) && verified == 9, "the decoded entity list verifies our record");
+    localPlayerData[1] = 55;
+    verified = 77;
+    Check(TryReadLocalCameraRecord(context, movedRecord, &verified) && verified == 0, "only other players in the list: not verified");
+    localPlayerData[1] = 9;
+    g_cameraEntityList = 0;
+    verified = 77;
+    Check(TryReadLocalCameraRecord(context, movedRecord, &verified) && verified == 0, "unknown entity list: never verified");
+    CapturePlayerCameraTransformHook(context, nullptr, nullptr, nullptr);
+    Check(g_playerPosition.valid && g_playerPosition.playerId == 0, "an unverified sample has no player id");
+    g_cameraEntityList = 0x600;
 
     const auto good = g_playerPosition;
     auto stale = good;
@@ -131,5 +155,13 @@ int main()
     PublishPlayerPosition(stale);
     Check(g_playerPosition.x == stale.x && g_playerPosition.channel == stale.channel,
         "retain legacy position publishing when named camera tracking is unavailable");
+
+    // The camera hook can stamp a sample just after the present thread read the clock.
+    CapturedPlayerPosition out{};
+    g_playerPosition.lastUpdateTick = GetTickCount() + 1000;
+    Check(HasFreshPlayerPosition() && TryGetPlayerPosition(out), "a sample newer than the clock is fresh");
+    g_playerPosition.lastUpdateTick = GetTickCount() - WORLD_DATA_STALE_MS - 1000;
+    Check(!HasFreshPlayerPosition() && !TryGetPlayerPosition(out), "an old sample is stale");
+    Check(TickAgeMs(5, 0xFFFFFFF0u) == 21 && TickAgeMs(0xFFFFFFF0u, 5) == 0, "the age survives the clock wrap");
     return 0;
 }

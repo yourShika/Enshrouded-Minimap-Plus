@@ -12,7 +12,7 @@
 //
 // Exit codes: 0 ok, 2 game not running, 3 resolve failed, 4 no valid object.
 
-#include "common/game_process.h"
+#include "common/exe_builds.h"
 #include "common/png_write.h"
 #include "rework/live_fog.h"
 #include "rework/map_coords.h"
@@ -129,8 +129,8 @@ namespace
             static_cast<unsigned long long>(plan.callRva), static_cast<unsigned long long>(plan.revealRva));
         std::printf("[%s] prologue (%zu bytes): %s\n", source, MinimapFog::kPrologueSize,
             HexBytes(plan.prologue, MinimapFog::kPrologueSize).c_str());
-        const bool expected = plan.systemRva == 0x30C670 && plan.callRva == 0x30C734 && plan.revealRva == 0x3A2780;
-        std::printf("[%s] matches build 26404966 values: %s\n", source, expected ? "yes" : "no (different build?)");
+        const ExeBuilds::Build* build = ExeBuilds::Find(image);
+        std::printf("[%s] build %s, values match: %s\n", source, ExeBuilds::Name(build), ExeBuilds::FogMatches(build, plan) ? "yes" : "NO");
         const auto shellcode = MinimapImage::BuildEntryHookShellcodeSaveXmm(plan.prologue, MinimapFog::kPrologueSize);
         std::printf("[%s] save-xmm entry stub: %zu bytes, handler imm at %zu, jmp at %zu\n", source, shellcode.size(),
             MinimapImage::kSaveXmmHandlerImmOffset, shellcode.size() - 5);

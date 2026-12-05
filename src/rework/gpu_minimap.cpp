@@ -672,8 +672,11 @@ namespace MinimapGpu
 
     bool Renderer::CreatePipelines()
     {
-        const std::uint32_t* code[4] = { kPergamentMapVertSpv, kPergamentMapFragSpv, kPergamentSpriteVertSpv, kPergamentSpriteFragSpv };
-        const std::size_t sizes[4] = { kPergamentMapVertSpvSize, kPergamentMapFragSpvSize, kPergamentSpriteVertSpvSize, kPergamentSpriteFragSpvSize };
+        const bool hdr = m_target.hdr10;
+        const std::uint32_t* code[4] = { kPergamentMapVertSpv, hdr ? kPergamentMapHdrFragSpv : kPergamentMapFragSpv,
+            kPergamentSpriteVertSpv, hdr ? kPergamentSpriteHdrFragSpv : kPergamentSpriteFragSpv };
+        const std::size_t sizes[4] = { kPergamentMapVertSpvSize, hdr ? kPergamentMapHdrFragSpvSize : kPergamentMapFragSpvSize,
+            kPergamentSpriteVertSpvSize, hdr ? kPergamentSpriteHdrFragSpvSize : kPergamentSpriteFragSpvSize };
         for (int i = 0; i < 4; ++i)
         {
             if (sizes[i] < 20 || code[i][0] != 0x07230203u)
@@ -913,6 +916,11 @@ namespace MinimapGpu
             Fail("invalid target (device, render pass, extent or image count)");
             return false;
         }
+        if (target.hdr10 && !MinimapColor::IsHdr10Format(target.colorFormat))
+        {
+            Fail("HDR10 needs a 10-bit format");
+            return false;
+        }
         if (data.mapRgba == nullptr || data.mapSize < 64 || data.mapSize > kMaxTextureSide)
         {
             Fail("map texture missing");
@@ -954,7 +962,8 @@ namespace MinimapGpu
         m_heightRange = m_hasHeight ? static_cast<float>(data.heightMax - data.heightMin) : 1.0f;
 
         m_fogData.assign(static_cast<std::size_t>(kFogSize) * kFogSize, 0);  // unexplored until the first mask
-        m_fogPending = true;
+        m_fogFirstRow = 0;                                // the first copy fills the whole texture
+        m_fogEndRow = kFogSize;
         m_fogVersionSet = false;
 
         // ---- textures ----
@@ -1036,9 +1045,9 @@ namespace MinimapGpu
         {
             char line[320];
             std::snprintf(line, sizeof(line),
-                "[Minimap] Pergament renderer ready | map=%u | shroud=%s | contours=%s | icons=%u | arrow=%s | images=%u | format=%u%s | memory=%s",
+                "[Minimap] Pergament renderer ready | map=%u | shroud=%s | contours=%s | icons=%u | arrow=%s | frame_slots=%u | format=%u%s | memory=%s",
                 data.mapSize, m_hasShroud ? "yes" : "no", m_hasHeight ? "yes" : "no", static_cast<unsigned>(m_cells.size()),
-                m_hasArrow ? "yes" : "no", target.imageCount, target.colorFormat, m_srgbTarget ? " (srgb)" : "",
+                m_hasArrow ? "yes" : "no", target.imageCount, target.colorFormat, m_target.hdr10 ? " (hdr10)" : m_srgbTarget ? " (srgb)" : "",
                 m_haveMemoryProperties ? "properties" : "trial");
             m_log(line);
         }
@@ -1086,7 +1095,7 @@ namespace MinimapGpu
         m_fogData.clear();
         m_fogVersion = 0;
         m_fogVersionSet = false;
-        m_fogPending = false;
+        m_fogFirstRow = m_fogEndRow = 0;
         m_hasShroud = m_shroudDynamic = m_shroudPending = false;
         m_shroudLevel.clear();
         m_shroudRg.clear();
@@ -1105,17 +1114,29 @@ namespace MinimapGpu
         return m_ready;
     }
 
-    void Renderer::SetFogMask(const std::uint8_t* mask, std::uint32_t size, std::uint64_t version)
+    void Renderer::SetFogMask(const std::uint8_t* mask, std::uint32_t size, std::uint64_t version,
+        std::uint32_t firstRow, std::uint32_t endRow)
     {
         if (!m_ready || (m_fogVersionSet && version == m_fogVersion))
             return;
-        if (mask != nullptr && size == kFogSize)
-            std::memcpy(m_fogData.data(), mask, m_fogData.size());
+        const bool valid = mask != nullptr && size == kFogSize;
+        if (!valid || !m_fogVersionSet || firstRow >= endRow || endRow > kFogSize)
+        {
+            firstRow = 0;
+            endRow = kFogSize;
+        }
+        const std::size_t offset = static_cast<std::size_t>(firstRow) * kFogSize;
+        const std::size_t bytes = static_cast<std::size_t>(endRow - firstRow) * kFogSize;
+        if (valid)
+            std::memcpy(m_fogData.data() + offset, mask + offset, bytes);
         else
-            std::fill(m_fogData.begin(), m_fogData.end(), static_cast<std::uint8_t>(0)); // fail closed: all smoke
+            std::memset(m_fogData.data(), 0, m_fogData.size()); // fail closed: all smoke
+        // The texture keeps its other rows, so rows that were not uploaded yet stay in the range.
+        const bool pending = m_fogFirstRow < m_fogEndRow;
+        m_fogFirstRow = pending && m_fogFirstRow < firstRow ? m_fogFirstRow : firstRow;
+        m_fogEndRow = pending && m_fogEndRow > endRow ? m_fogEndRow : endRow;
         m_fogVersion = version;
         m_fogVersionSet = true;
-        m_fogPending = true;
     }
 
     void Renderer::SetFlameLevel(int flameLevel)
@@ -1170,8 +1191,9 @@ namespace MinimapGpu
             Texture& t = *copies[i].texture;
             VkBufferImageCopy region{};
             region.bufferOffset = copies[i].offset;
+            region.imageOffset.y = static_cast<std::int32_t>(copies[i].firstRow);
             region.imageExtent.width = t.width;
-            region.imageExtent.height = t.height;
+            region.imageExtent.height = copies[i].rows != 0 ? copies[i].rows : t.height;
             m_api.cmdCopyBufferToImage(commandBuffer, source.buffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         }
         m_api.cmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, count, toShader);
@@ -1194,15 +1216,17 @@ namespace MinimapGpu
         StaticCopy dynamicCopies[2];
         std::uint32_t dynamicCount = 0;
         const std::uint64_t fogBytes = static_cast<std::uint64_t>(kFogSize) * kFogSize;
-        if (m_fogPending)
+        if (m_fogFirstRow < m_fogEndRow)
         {
-            std::memcpy(slot.mapped, m_fogData.data(), static_cast<std::size_t>(fogBytes));
-            dynamicCopies[dynamicCount++] = { &m_fog, 0 };
+            const std::uint32_t rows = m_fogEndRow - m_fogFirstRow;
+            std::memcpy(slot.mapped, m_fogData.data() + static_cast<std::size_t>(m_fogFirstRow) * kFogSize,
+                static_cast<std::size_t>(rows) * kFogSize);
+            dynamicCopies[dynamicCount++] = { &m_fog, 0, m_fogFirstRow, rows };
         }
         if (m_shroudDynamic && m_shroudPending)
         {
             std::memcpy(static_cast<std::uint8_t*>(slot.mapped) + fogBytes, m_shroudRg.data(), m_shroudRg.size());
-            dynamicCopies[dynamicCount++] = { &m_shroud, fogBytes };
+            dynamicCopies[dynamicCount++] = { &m_shroud, fogBytes, 0, 0 };
         }
         if (dynamicCount > 0 && !FlushHostBuffer(slot))
         {
@@ -1218,7 +1242,7 @@ namespace MinimapGpu
         }
         if (dynamicCount > 0)
             RecordTextureCopies(commandBuffer, slot, dynamicCopies, dynamicCount);
-        m_fogPending = false;
+        m_fogFirstRow = m_fogEndRow = 0;
         if (m_shroudDynamic)
             m_shroudPending = false;
         return true;
@@ -1247,7 +1271,7 @@ namespace MinimapGpu
         const float R = frame.radiusPx;
         const float cx = frame.centerX, cy = frame.centerY;
         const float w2 = 2.0f / static_cast<float>(m_target.width), h2 = 2.0f / static_cast<float>(m_target.height);
-        const float srgb = m_srgbTarget ? 1.0f : 0.0f;
+        const float output = m_target.hdr10 ? m_hdrWhite : m_srgbTarget ? 1.0f : 0.0f;   // what the fragment shader expects
 
         // ---- sprites, built before anything is recorded ----
         std::vector<SpritePush> sprites;
@@ -1264,7 +1288,7 @@ namespace MinimapGpu
                 for (int i = 0; i < 4; ++i)
                     s.color2[i] = outline[i];
             s.misc[0] = static_cast<float>(mode); s.misc[1] = rotation; s.misc[2] = w2; s.misc[3] = h2;
-            s.misc2[0] = u; s.misc2[1] = srgb;
+            s.misc2[0] = u; s.misc2[1] = output;
             sprites.push_back(s);
         };
         const auto cellUv = [](const AtlasCell& c, float out[4]) { out[0] = c.u0; out[1] = c.v0; out[2] = c.u1; out[3] = c.v1; };
@@ -1344,7 +1368,7 @@ namespace MinimapGpu
             const MarkerInput& m = frame.markers[i];
             if (!Finite(m.x) || !Finite(m.z))
                 continue;
-            const bool poi = m.kind == MarkerKind::MapMarker || m.kind == MarkerKind::CustomPin || m.kind == MarkerKind::Death || m.kind == MarkerKind::HintArea;
+            const bool poi = m.kind == MarkerKind::MapMarker || m.kind == MarkerKind::CustomPin || m.kind == MarkerKind::Death || m.kind == MarkerKind::BigDungeon;
             if (poi && (m.visibility == 0 || m.visibility > 3 || (m.visibility == 1 && (frame.flags & FrameShowHintMarkers) == 0)))
                 continue;
             float sx = 0.0f, sy = 0.0f;
@@ -1573,7 +1597,7 @@ namespace MinimapGpu
         std::memcpy(&map.target[3], &flags, sizeof(flags));
         map.view[0] = frame.playerX; map.view[1] = frame.playerZ; map.view[2] = frame.unitsPerPixel; map.view[3] = frame.headingRad;
         map.heightInfo[0] = m_heightMin; map.heightInfo[1] = m_heightRange; map.heightInfo[2] = kContourStep; map.heightInfo[3] = m_hasHeight ? 1.0f : 0.0f;
-        map.options[0] = m_hasShroud ? 1.0f : 0.0f; map.options[1] = srgb; map.options[2] = static_cast<float>(m_flameLevel);
+        map.options[0] = m_hasShroud ? 1.0f : 0.0f; map.options[1] = output; map.options[2] = static_cast<float>(m_flameLevel);
 
         // ---- record ----
         VkViewport viewport{};

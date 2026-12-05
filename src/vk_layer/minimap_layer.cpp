@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -116,6 +117,9 @@ namespace
         std::uint32_t clipped;
         void* oldSwapchain;
     };
+    static_assert(offsetof(SwapchainCreateInfo, imageFormat) == 0x24 && offsetof(SwapchainCreateInfo, imageColorSpace) == 0x28 &&
+        offsetof(SwapchainCreateInfo, width) == 0x2C && offsetof(SwapchainCreateInfo, oldSwapchain) == 0x60 &&
+        sizeof(SwapchainCreateInfo) == 0x68, "VkSwapchainCreateInfoKHR layout (the mod reads imageColorSpace)");
 
     using OnPresentFn = VkResult (*)(void* queue, std::uint32_t family, void* device, const void* presentInfo, void* nextPresent);
     using OnSwapchainFn = void (*)(void* device, const void* createInfo, void* swapchain);
