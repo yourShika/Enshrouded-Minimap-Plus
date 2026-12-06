@@ -113,6 +113,19 @@ namespace MinimapGpu
     // Flame-altar build area: an axis-aligned square in world x/z (docs/pins-altars.md 2.2).
     struct AltarZoneInput { float x = 0, z = 0; float halfExtent = 0; std::uint8_t level = 0; };  // world units
 
+    // Cave view (docs/cave-map.md 3.3): a 256x256 RGBA8 raster at 1 m around the player (R current
+    // floor, G other floors, B underlay, A reserved), drawn by its own pipeline instead of the map quad.
+    constexpr std::uint32_t kCaveRasterSize = 256;
+    constexpr std::uint32_t kMaxCaveSprites = 48;
+    struct CaveSprite { float x = 0, z = 0; std::uint8_t kind = 0; };   // 0 up, 1 down, 2 exit, 3 hall portal
+    struct CaveFrame
+    {
+        float westX = 0, northZ = 0, texelMetres = 1.0f; std::uint32_t size = 0;   // must match the texture (256)
+        bool tail = false; float tailX = 0, tailZ = 0;                            // last trail point -> player
+        bool underlay = false;
+        const CaveSprite* sprites = nullptr; std::uint32_t spriteCount = 0;       // <= kMaxCaveSprites (48)
+    };
+
     enum FrameFlags : std::uint32_t
     {
         FrameAnimate = 1u << 0,                 // slow drift of smoke/cloud detail (animate_fog)
@@ -131,6 +144,10 @@ namespace MinimapGpu
         const MarkerInput* markers = nullptr; std::uint32_t markerCount = 0;
         const AltarZoneInput* altarZones = nullptr; std::uint32_t altarZoneCount = 0;
         std::uint32_t maxRimTicks = 3;                     // custom-pin rim ticks (0 = none)
+        const CaveFrame* cave = nullptr;                   // nullptr = the surface frame exactly as before
+        // The cave view key's forced mode (docs/cave-map.md 1.1): 0 Auto (nothing drawn, the frame
+        // exactly as before), 1 Surface, 2 Cave: a small badge on the rim opposite the N badge.
+        std::uint8_t forcedView = 0;
     };
 
     // Pin highlight and altar outline geometry (docs/pins-altars.md 2.1-2.3).
@@ -184,6 +201,19 @@ namespace MinimapGpu
         bool HasShroud() const { return m_hasShroud; }
         bool HasContours() const { return m_hasHeight; }
 
+        // Cave view (docs/cave-map.md 3.3). Optional: a failure leaves HasCave() false and never
+        // fails the renderer; the surface frame is drawn exactly as before.
+        bool HasCave() const { return m_hasCave; }
+        // Copies when version changed; size must be kCaveRasterSize. Uploaded by the next RecordUploads.
+        void SetCaveRaster(const std::uint8_t* rgba, std::uint32_t size, std::uint64_t version);
+        bool LastCaveDrawn() const { return m_lastCaveDrawn; }   // the last RecordDraw drew the cave view
+        // Tests only (gpu_offscreen_test --cave-fail*): the next Create fails only the cave resources.
+        // 0 = off, kCaveFailEarly before any cave object, kCaveFailLate at vkCreateGraphicsPipelines
+        // (every other cave object exists and is destroyed again), kCaveFailHelper as if the staging
+        // buffer helper failed (its detail goes into the unavailable line, not a renderer line).
+        enum CaveFailStage : int { kCaveFailOff = 0, kCaveFailEarly = 1, kCaveFailLate = 2, kCaveFailHelper = 3 };
+        static void SetCaveFailForTest(int stage);
+
     private:
         struct Texture
         {
@@ -205,6 +235,8 @@ namespace MinimapGpu
         struct StaticCopy { Texture* texture = nullptr; std::uint64_t offset = 0; std::uint32_t firstRow = 0, rows = 0; }; // rows 0 = all
 
         bool CreateUnguarded(const DeviceApi& api, const TargetInfo& target, const StaticData& data, MinimapImage::LogSink log);
+        // Logs "[Minimap] Pergament renderer: <reason>", or only keeps the first reason in
+        // *m_failDetail while CreateCaveResources runs (a cave failure writes one unavailable line).
         void Fail(const std::string& reason);
         bool AllocateMemory(const MinimapVk::VkMemoryRequirements& requirements, bool hostVisible, void** memory, void** mapped);
         bool CreateTexture(Texture& texture, std::uint32_t width, std::uint32_t height, std::uint32_t format, std::uint32_t texelBytes, const char* label);
@@ -216,10 +248,14 @@ namespace MinimapGpu
         bool CreateDescriptors();
         bool BuildAtlas(const StaticData& data, std::vector<std::uint8_t>& atlasRgba, std::uint32_t& atlasHeight);
         void RecordTextureCopies(void* commandBuffer, const HostBuffer& source, const StaticCopy* copies, std::uint32_t count);
+        bool CreateCaveResources(std::string& reason);
+        void DestroyCaveResources();
+        void CaveUnavailable(const std::string& reason);
 
         DeviceApi m_api;
         TargetInfo m_target;
         MinimapImage::LogSink m_log = nullptr;
+        std::string* m_failDetail = nullptr;
         bool m_ready = false;
         bool m_srgbTarget = false;
         float m_hdrWhite = static_cast<float>(MinimapColor::kHdrWhiteDefault);
@@ -266,6 +302,22 @@ namespace MinimapGpu
         std::uint32_t m_lastSpriteCount = 0;
         std::uint32_t m_lastAltarCount = 0;
         bool m_drawFailureLogged = false;
+
+        // Cave view: own texture, staging per frame slot, set layout, pool, pipeline layout and pipeline.
+        bool m_hasCave = false;
+        Texture m_cave;
+        std::vector<HostBuffer> m_caveStaging;
+        void* m_caveSetLayout = nullptr;
+        void* m_cavePool = nullptr;
+        void* m_caveSet = nullptr;
+        void* m_cavePipelineLayout = nullptr;
+        void* m_caveModules[2] = {};
+        void* m_cavePipeline = nullptr;
+        std::vector<std::uint8_t> m_caveData;              // kCaveRasterSize^2 * 4
+        std::uint64_t m_caveVersion = 0;
+        bool m_caveVersionSet = false;
+        bool m_cavePending = false;
+        bool m_lastCaveDrawn = false;
     };
 
     // Exposed for the offscreen test and tests/renderer checks.

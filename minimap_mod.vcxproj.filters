@@ -60,6 +60,12 @@
     <ClCompile Include="src\rework\cave_detect.cpp">
       <Filter>Source Files\rework</Filter>
     </ClCompile>
+    <ClCompile Include="src\rework\cave_map.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rework\cave_layout.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\pch.h">
@@ -117,6 +123,12 @@
       <Filter>Header Files\rework</Filter>
     </ClInclude>
     <ClInclude Include="src\rework\cave_detect.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\cave_map.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\cave_layout.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>
     <ClInclude Include="include\embervale_loot_shared.h">

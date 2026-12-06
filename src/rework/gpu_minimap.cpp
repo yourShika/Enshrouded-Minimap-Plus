@@ -38,6 +38,19 @@ namespace MinimapGpu
         };
         static_assert(sizeof(SpritePush) == 96, "SpritePush layout");
 
+        struct CavePush                    // mirrors shaders/pergament_cave.hlsl; disc/target/view as MapPush
+        {
+            float disc[4];
+            float target[4];
+            float view[4];
+            float cave[4];
+            float tail[4];
+            float options[4];
+        };
+        static_assert(sizeof(CavePush) == 96, "CavePush layout");
+
+        int s_caveFailForTest = 0;         // gpu_offscreen_test --cave-fail* (Renderer::CaveFailStage)
+
         enum SpriteMode : int { ModeIcon = 0, ModeShadow = 1, ModeBadge = 2, ModeDiamond = 3, ModeDot = 4, ModeAltar = 5, ModeRing = 6, ModeChevron = 7 };
 
         constexpr std::uint32_t kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -418,6 +431,16 @@ namespace MinimapGpu
     void Renderer::Fail(const std::string& reason)
     {
         // Also called from catch blocks; a second allocation failure only loses the line.
+        if (m_failDetail != nullptr)
+        {
+            try
+            {
+                if (m_failDetail->empty())
+                    *m_failDetail = reason;
+            }
+            catch (...) {}
+            return;
+        }
         if (m_log == nullptr)
             return;
         try { m_log(("[Minimap] Pergament renderer: " + reason).c_str()); }
@@ -1040,6 +1063,15 @@ namespace MinimapGpu
             return false;
         }
 
+        // Cave view (docs/cave-map.md 3.3): optional, its failure never fails the renderer.
+        std::string caveReason;
+        bool caveCreated = false;
+        try { caveCreated = CreateCaveResources(caveReason); }
+        catch (const std::bad_alloc&) { caveReason = "out of memory"; }
+        catch (...) { caveReason = "exception"; }
+        if (!caveCreated)
+            CaveUnavailable(caveReason);
+
         m_ready = true;
         if (m_log != nullptr)
         {
@@ -1050,12 +1082,252 @@ namespace MinimapGpu
                 m_hasArrow ? "yes" : "no", target.imageCount, target.colorFormat, m_target.hdr10 ? " (hdr10)" : m_srgbTarget ? " (srgb)" : "",
                 m_haveMemoryProperties ? "properties" : "trial");
             m_log(line);
+            if (m_hasCave)
+            {
+                std::snprintf(line, sizeof(line), "[Minimap] Pergament cave view ready | raster=%u | slots=%u", kCaveRasterSize,
+                    static_cast<unsigned>(m_caveStaging.size()));
+                m_log(line);
+            }
         }
         return true;
     }
 
+    void Renderer::SetCaveFailForTest(int stage)
+    {
+        s_caveFailForTest = stage;
+    }
+
+    void Renderer::CaveUnavailable(const std::string& reason)
+    {
+        DestroyCaveResources();
+        if (m_log == nullptr)
+            return;
+        try { m_log(("[Minimap] Pergament cave view unavailable | reason=" + reason).c_str()); }
+        catch (...) {}
+    }
+
+    bool Renderer::CreateCaveResources(std::string& reason)
+    {
+        DestroyCaveResources();
+        if (s_caveFailForTest == kCaveFailEarly)
+        {
+            reason = "test (cave fail)";
+            return false;
+        }
+        // The texture and buffer helpers report through Fail: here their detail goes into the one
+        // "cave view unavailable" line instead of a "Pergament renderer:" line (the renderer runs on).
+        std::string detail;
+        struct Capture
+        {
+            Renderer& r;
+            ~Capture() { r.m_failDetail = nullptr; }
+        } capture{ *this };
+        m_failDetail = &detail;
+        const auto withDetail = [&detail](const char* what) { return detail.empty() ? std::string(what) : std::string(what) + " (" + detail + ")"; };
+        const bool hdr = m_target.hdr10;
+        const std::uint32_t* fragCode = hdr ? kPergamentCaveHdrFragSpv : kPergamentCaveFragSpv;
+        const std::size_t fragSize = hdr ? kPergamentCaveHdrFragSpvSize : kPergamentCaveFragSpvSize;
+        if (fragSize < 20 || fragCode[0] != 0x07230203u || kPergamentMapVertSpvSize < 20 || kPergamentMapVertSpv[0] != 0x07230203u)
+        {
+            reason = "embedded SPIR-V is invalid";
+            return false;
+        }
+
+        // CPU copy first: zeros, uploaded by the first RecordUploads (an empty dark disc until a raster arrives).
+        const std::size_t bytes = static_cast<std::size_t>(kCaveRasterSize) * kCaveRasterSize * 4u;
+        m_caveData.assign(bytes, 0);
+        if (!CreateTexture(m_cave, kCaveRasterSize, kCaveRasterSize, VK_FORMAT_R8G8B8A8_UNORM, 4, "cave"))
+        {
+            reason = withDetail("texture");
+            return false;
+        }
+        m_caveStaging.resize(m_target.imageCount);
+        for (HostBuffer& buffer : m_caveStaging)
+        {
+            if (s_caveFailForTest == kCaveFailHelper)
+                Fail("test (helper detail for cave upload)");
+            if (s_caveFailForTest == kCaveFailHelper || !CreateHostBuffer(buffer, bytes, "cave upload"))
+            {
+                reason = withDetail("staging buffer");
+                return false;
+            }
+        }
+
+        VkDescriptorSetLayoutBinding binding{};
+        VkDescriptorSetLayoutCreateInfo layoutInfo{};
+        layoutInfo.bindingCount = 1;
+        layoutInfo.pBindings = &binding;
+        if (m_api.createDescriptorSetLayout(m_target.device, &layoutInfo, nullptr, &m_caveSetLayout) != VK_SUCCESS || m_caveSetLayout == nullptr)
+        {
+            m_caveSetLayout = nullptr;
+            reason = "vkCreateDescriptorSetLayout failed";
+            return false;
+        }
+        VkDescriptorPoolSize poolSize{};
+        poolSize.descriptorCount = 1;
+        VkDescriptorPoolCreateInfo poolInfo{};
+        poolInfo.maxSets = 1;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+        if (m_api.createDescriptorPool(m_target.device, &poolInfo, nullptr, &m_cavePool) != VK_SUCCESS || m_cavePool == nullptr)
+        {
+            m_cavePool = nullptr;
+            reason = "vkCreateDescriptorPool failed";
+            return false;
+        }
+        VkDescriptorSetAllocateInfo allocInfo{};
+        allocInfo.descriptorPool = m_cavePool;
+        allocInfo.descriptorSetCount = 1;
+        allocInfo.pSetLayouts = &m_caveSetLayout;
+        if (m_api.allocateDescriptorSets(m_target.device, &allocInfo, &m_caveSet) != VK_SUCCESS || m_caveSet == nullptr)
+        {
+            m_caveSet = nullptr;
+            reason = "vkAllocateDescriptorSets failed";
+            return false;
+        }
+        VkDescriptorImageInfo image{};
+        image.sampler = m_sampler;
+        image.imageView = m_cave.view;
+        VkWriteDescriptorSet write{};
+        write.dstSet = m_caveSet;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.pImageInfo = &image;
+        m_api.updateDescriptorSets(m_target.device, 1, &write, 0, nullptr);
+
+        const std::uint32_t* code[2] = { kPergamentMapVertSpv, fragCode };
+        const std::size_t sizes[2] = { kPergamentMapVertSpvSize, fragSize };
+        for (int i = 0; i < 2; ++i)
+        {
+            VkShaderModuleCreateInfo info{};
+            info.codeSize = sizes[i];
+            info.pCode = code[i];
+            if (m_api.createShaderModule(m_target.device, &info, nullptr, &m_caveModules[i]) != VK_SUCCESS || m_caveModules[i] == nullptr)
+            {
+                m_caveModules[i] = nullptr;
+                reason = "vkCreateShaderModule failed";
+                return false;
+            }
+        }
+
+        VkPushConstantRange range{ kPushStages, 0, static_cast<std::uint32_t>(sizeof(CavePush)) };
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
+        pipelineLayoutInfo.setLayoutCount = 1;
+        pipelineLayoutInfo.pSetLayouts = &m_caveSetLayout;
+        pipelineLayoutInfo.pushConstantRangeCount = 1;
+        pipelineLayoutInfo.pPushConstantRanges = &range;
+        if (m_api.createPipelineLayout(m_target.device, &pipelineLayoutInfo, nullptr, &m_cavePipelineLayout) != VK_SUCCESS || m_cavePipelineLayout == nullptr)
+        {
+            m_cavePipelineLayout = nullptr;
+            reason = "vkCreatePipelineLayout failed";
+            return false;
+        }
+
+        // The same fixed-function state as CreatePipelines (premultiplied blend).
+        VkPipelineVertexInputStateCreateInfo vertexInput{};
+        VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
+        VkPipelineViewportStateCreateInfo viewportState{};
+        viewportState.viewportCount = 1;
+        viewportState.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{};
+        VkPipelineMultisampleStateCreateInfo multisample{};
+        VkPipelineColorBlendAttachmentState blend{};
+        blend.blendEnable = 1;
+        blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.colorBlendOp = VK_BLEND_OP_ADD;
+        blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        blend.alphaBlendOp = VK_BLEND_OP_ADD;
+        blend.colorWriteMask = VK_COLOR_COMPONENT_RGBA;
+        VkPipelineColorBlendStateCreateInfo blendState{};
+        blendState.attachmentCount = 1;
+        blendState.pAttachments = &blend;
+        const std::uint32_t dynamicStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+        VkPipelineDynamicStateCreateInfo dynamicState{};
+        dynamicState.dynamicStateCount = 2;
+        dynamicState.pDynamicStates = dynamicStates;
+        VkPipelineShaderStageCreateInfo stages[2];
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = m_caveModules[0];
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = m_caveModules[1];
+        VkGraphicsPipelineCreateInfo info{};
+        info.stageCount = 2;
+        info.pStages = stages;
+        info.pVertexInputState = &vertexInput;
+        info.pInputAssemblyState = &inputAssembly;
+        info.pViewportState = &viewportState;
+        info.pRasterizationState = &raster;
+        info.pMultisampleState = &multisample;
+        info.pColorBlendState = &blendState;
+        info.pDynamicState = &dynamicState;
+        info.layout = m_cavePipelineLayout;
+        info.renderPass = m_target.renderPass;
+        info.subpass = 0;
+        if (s_caveFailForTest == kCaveFailLate)
+        {
+            reason = "test (late cave fail)";
+            return false;
+        }
+        const std::int32_t result = m_api.createGraphicsPipelines(m_target.device, nullptr, 1, &info, nullptr, &m_cavePipeline);
+        if (result != VK_SUCCESS || m_cavePipeline == nullptr)
+        {
+            m_cavePipeline = nullptr;
+            reason = "vkCreateGraphicsPipelines failed (" + std::to_string(result) + ")";
+            return false;
+        }
+
+        m_caveVersion = 0;
+        m_caveVersionSet = false;
+        m_cavePending = true;
+        m_hasCave = true;
+        return true;
+    }
+
+    void Renderer::DestroyCaveResources()
+    {
+        if (m_target.device != nullptr && m_api.Ready())
+        {
+            void* device = m_target.device;
+            if (m_cavePipeline != nullptr) m_api.destroyPipeline(device, m_cavePipeline, nullptr);
+            for (void* module : m_caveModules)
+                if (module != nullptr) m_api.destroyShaderModule(device, module, nullptr);
+            if (m_cavePipelineLayout != nullptr) m_api.destroyPipelineLayout(device, m_cavePipelineLayout, nullptr);
+            if (m_cavePool != nullptr) m_api.destroyDescriptorPool(device, m_cavePool, nullptr);   // frees the set
+            if (m_caveSetLayout != nullptr) m_api.destroyDescriptorSetLayout(device, m_caveSetLayout, nullptr);
+        }
+        DestroyTexture(m_cave);
+        for (HostBuffer& buffer : m_caveStaging)
+            DestroyHostBuffer(buffer);
+        m_caveStaging.clear();
+        m_cavePipeline = nullptr;
+        m_caveModules[0] = m_caveModules[1] = nullptr;
+        m_cavePipelineLayout = nullptr;
+        m_cavePool = m_caveSet = nullptr;
+        m_caveSetLayout = nullptr;
+        m_caveData.clear();
+        m_caveVersion = 0;
+        m_caveVersionSet = false;
+        m_cavePending = false;
+        m_hasCave = false;
+        m_lastCaveDrawn = false;
+    }
+
+    void Renderer::SetCaveRaster(const std::uint8_t* rgba, std::uint32_t size, std::uint64_t version)
+    {
+        if (!m_ready || !m_hasCave || rgba == nullptr || size != kCaveRasterSize || (m_caveVersionSet && version == m_caveVersion) ||
+            m_caveData.size() != static_cast<std::size_t>(size) * size * 4u)
+            return;
+        std::memcpy(m_caveData.data(), rgba, m_caveData.size());
+        m_caveVersion = version;
+        m_caveVersionSet = true;
+        m_cavePending = true;
+    }
+
     void Renderer::Destroy()
     {
+        DestroyCaveResources();
         const bool canDestroy = m_target.device != nullptr && m_api.Ready();
         if (canDestroy)
         {
@@ -1245,6 +1517,26 @@ namespace MinimapGpu
         m_fogFirstRow = m_fogEndRow = 0;
         if (m_shroudDynamic)
             m_shroudPending = false;
+
+        // Cave raster (docs/cave-map.md 3.3): its own staging slot and copy. A failure turns only
+        // the cave view off; the surface upload above already succeeded.
+        if (m_hasCave && m_cavePending && imageIndex < m_caveStaging.size() && m_caveStaging[imageIndex].mapped != nullptr)
+        {
+            HostBuffer& caveSlot = m_caveStaging[imageIndex];
+            std::memcpy(caveSlot.mapped, m_caveData.data(), m_caveData.size());
+            if (FlushHostBuffer(caveSlot))
+            {
+                const StaticCopy caveCopy{ &m_cave, 0, 0, 0 };
+                RecordTextureCopies(commandBuffer, caveSlot, &caveCopy, 1);
+                m_cavePending = false;
+            }
+            else
+            {
+                m_hasCave = false;
+                if (m_log != nullptr)
+                    m_log("[Minimap] Pergament cave view unavailable | reason=vkFlushMappedMemoryRanges failed (cave upload)");
+            }
+        }
         return true;
     }
 
@@ -1257,6 +1549,7 @@ namespace MinimapGpu
             Finite(frame.unitsPerPixel) && frame.unitsPerPixel > 0.001f && frame.unitsPerPixel < 1000.0f &&
             Finite(frame.timeSeconds) && (frame.markerCount == 0 || frame.markers != nullptr) &&
             (frame.altarZoneCount == 0 || frame.altarZones != nullptr);
+        m_lastCaveDrawn = false;
         if (!m_ready || commandBuffer == nullptr || imageIndex >= m_target.imageCount || !texturesReady || !paramsValid)
         {
             if (m_ready && !m_drawFailureLogged)
@@ -1273,9 +1566,18 @@ namespace MinimapGpu
         const float w2 = 2.0f / static_cast<float>(m_target.width), h2 = 2.0f / static_cast<float>(m_target.height);
         const float output = m_target.hdr10 ? m_hdrWhite : m_srgbTarget ? 1.0f : 0.0f;   // what the fragment shader expects
 
+        // Cave view (docs/cave-map.md 3.3): otherwise everything below runs exactly as before.
+        const CaveFrame* caveFrame = frame.cave;
+        const bool cave = caveFrame != nullptr && m_hasCave && m_cave.initialized && m_cavePipeline != nullptr &&
+            caveFrame->size == kCaveRasterSize && Finite(caveFrame->westX) && Finite(caveFrame->northZ) &&
+            Finite(caveFrame->texelMetres) && caveFrame->texelMetres > 0.0f &&
+            (!caveFrame->tail || (Finite(caveFrame->tailX) && Finite(caveFrame->tailZ))) &&
+            (caveFrame->spriteCount == 0 || caveFrame->sprites != nullptr);
+        const std::uint32_t caveSprites = cave ? (std::min)(caveFrame->spriteCount, kMaxCaveSprites) : 0u;
+
         // ---- sprites, built before anything is recorded ----
         std::vector<SpritePush> sprites;
-        sprites.reserve(static_cast<std::size_t>((std::min)(frame.markerCount, 512u)) * 2u + 8u);
+        sprites.reserve(static_cast<std::size_t>((std::min)(frame.markerCount, 512u)) * 2u + 8u + 3u * caveSprites);
         const auto push = [&](int mode, float px, float py, float hw, float hh, float rotation, const float uv[4],
             float r, float g, float b, float a, const float* outline = nullptr)
         {
@@ -1348,6 +1650,45 @@ namespace MinimapGpu
             m_lastAltarCount = zoneCount;
         }
 
+        // ---- cave view: stair chevrons and exits, above the altar outlines and below the markers ----
+        for (std::uint32_t i = 0; i < caveSprites; ++i)
+        {
+            const CaveSprite& cs = caveFrame->sprites[i];
+            if (!Finite(cs.x) || !Finite(cs.z) || cs.kind > 3)
+                continue;
+            float sx = 0.0f, sy = 0.0f;
+            toScreen(cs.x, cs.z, sx, sy);
+            const float d = std::sqrt(sx * sx + sy * sy);
+            if (!Finite(d) || d > R - 3.0f * u)
+                continue;
+            const float px = cx + sx, py = cy + sy;
+            if (cs.kind <= 1)
+            {
+                // screen-fixed: up = "goes up from this floor", down = "goes down"
+                const float arm = 3.2f * u, stroke = 1.4f * u, underlayExtra = 1.2f * u;
+                const float params[4] = { arm, stroke, underlayExtra, 0.0f };
+                const float underlay[4] = { 36.0f / 255.0f, 27.0f / 255.0f, 18.0f / 255.0f, 0.85f };
+                const float ext = 1.2f * arm + stroke + underlayExtra + 1.5f;
+                push(ModeChevron, px, py, ext, ext, cs.kind == 0 ? -1.57079633f : 1.57079633f, params,
+                    226.0f / 255.0f, 182.0f / 255.0f, 82.0f / 255.0f, 1.0f, underlay);
+            }
+            else
+            {
+                // exit: light ring with a dark centre; a Hollow Hall portal with the gold light ring
+                const bool portal = cs.kind == 3;
+                const float radii[3] = { 4.4f * u, 3.2f * u, 1.4f * u };
+                for (int k = 0; k < 3; ++k)
+                {
+                    const float dot[4] = { radii[k], 0.0f, 0.0f, 0.0f };
+                    const bool light = k == 1;
+                    const float r = light ? 226.0f : 36.0f;
+                    const float g = light ? (portal ? 182.0f : 210.0f) : 27.0f;
+                    const float b = light ? (portal ? 82.0f : 172.0f) : 18.0f;
+                    push(ModeDot, px, py, radii[k] + 1.5f, radii[k] + 1.5f, 0.0f, dot, r / 255.0f, g / 255.0f, b / 255.0f, 1.0f);
+                }
+            }
+        }
+
         // ---- markers ----
         const float rimR = R - kPinRimInset * u;
         // The N badge sits on the rim (radius 7.4u at R + 1.7u). Rim pins near its direction slide
@@ -1355,7 +1696,15 @@ namespace MinimapGpu
         float northX = 0.0f, northY = 0.0f;
         MinimapCoords::NorthDirectionOnScreen(frame.headingRad, northX, northY);
         const float northAngle = std::atan2(northY, northX);
-        const auto badgeClear = [&](float angle) { return SmoothStep(9.0f * u, 16.0f * u, AngleDistance(angle, northAngle) * R); };
+        // A forced view (the cave view key) adds a smaller badge opposite the N badge: rim pins
+        // keep clear of it the same way. In Auto the lambda is exactly the N badge's.
+        const bool forcedBadge = frame.forcedView == 1 || frame.forcedView == 2;
+        const float southAngle = std::atan2(-northY, -northX);
+        const auto badgeClear = [&](float angle)
+        {
+            const float clear = SmoothStep(9.0f * u, 16.0f * u, AngleDistance(angle, northAngle) * R);
+            return forcedBadge ? (std::min)(clear, SmoothStep(7.0f * u, 13.0f * u, AngleDistance(angle, southAngle) * R)) : clear;
+        };
         const float badgeInset = 6.5f * u;
         const float breath = PinBreath(frame.timeSeconds);
         const float phase = PinPhase(frame.timeSeconds);
@@ -1589,6 +1938,35 @@ namespace MinimapGpu
             push(ModeBadge, cx + ndx * distance, cy + ndy * distance, ext, ext, 0.0f, nullptr, 1.0f, 1.0f, 1.0f, 1.0f);
         }
 
+        // Forced view badge (docs/cave-map.md 1.1), opposite the N badge, upright: a gold-rimmed
+        // disc with a chevron. Cave: dark body, light chevron pointing down; Surface: parchment
+        // body, dark chevron pointing up. Built from the dot and chevron modes (no shader change).
+        if (forcedBadge)
+        {
+            const bool caveForced = frame.forcedView == 2;
+            const float distance = R + 1.5f * u;
+            const float bx = cx - northX * distance, by = cy - northY * distance;
+            const float br = 6.2f * u;
+            const float shadowR = br + 0.8f * u, rimR2 = br, bodyR = br - 1.1f * u;
+            const float shadow[4] = { shadowR, 0.0f, 0.0f, 0.0f };
+            push(ModeDot, bx, by + 0.8f * u, shadowR + 1.5f, shadowR + 1.5f, 0.0f, shadow, 0.0f, 0.0f, 0.0f, 80.0f / 255.0f);
+            const float rim[4] = { rimR2, 0.0f, 0.0f, 0.0f };
+            push(ModeDot, bx, by, rimR2 + 1.5f, rimR2 + 1.5f, 0.0f, rim, 178.0f / 255.0f, 140.0f / 255.0f, 88.0f / 255.0f, 1.0f);
+            const float body[4] = { bodyR, 0.0f, 0.0f, 0.0f };
+            if (caveForced)
+                push(ModeDot, bx, by, bodyR + 1.5f, bodyR + 1.5f, 0.0f, body, 36.0f / 255.0f, 27.0f / 255.0f, 18.0f / 255.0f, 1.0f);
+            else
+                push(ModeDot, bx, by, bodyR + 1.5f, bodyR + 1.5f, 0.0f, body, 226.0f / 255.0f, 210.0f / 255.0f, 172.0f / 255.0f, 1.0f);
+            const float arm = 2.7f * u, stroke = 1.5f * u;
+            const float params[4] = { arm, stroke, 0.0f, 0.0f };
+            const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            const float ext = 1.2f * arm + stroke + 1.5f;
+            if (caveForced)
+                push(ModeChevron, bx, by + 0.25f * u, ext, ext, 1.57079633f, params, 236.0f / 255.0f, 218.0f / 255.0f, 176.0f / 255.0f, 1.0f, none);
+            else
+                push(ModeChevron, bx, by - 0.25f * u, ext, ext, -1.57079633f, params, 46.0f / 255.0f, 26.0f / 255.0f, 12.0f / 255.0f, 1.0f, none);
+        }
+
         // ---- map push constants ----
         MapPush map{};
         std::uint32_t flags = frame.flags;
@@ -1609,10 +1987,29 @@ namespace MinimapGpu
         m_api.cmdSetViewport(commandBuffer, 0, 1, &viewport);
         m_api.cmdSetScissor(commandBuffer, 0, 1, &scissor);
 
-        m_api.cmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_mapPipeline);
-        m_api.cmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_mapPipelineLayout, 0, 1, &m_mapSet, 0, nullptr);
-        m_api.cmdPushConstants(commandBuffer, m_mapPipelineLayout, kPushStages, 0, sizeof(MapPush), &map);
-        m_api.cmdDraw(commandBuffer, 6, 1, 0, 0);
+        if (cave)
+        {
+            // the cave quad instead of the map quad (same disc, rim, shadow, vignette and view cone)
+            CavePush cp{};
+            std::memcpy(cp.disc, map.disc, sizeof(cp.disc));
+            std::memcpy(cp.target, map.target, sizeof(cp.target));
+            std::memcpy(cp.view, map.view, sizeof(cp.view));
+            cp.cave[0] = caveFrame->westX; cp.cave[1] = caveFrame->northZ;
+            cp.cave[2] = 1.0f / (static_cast<float>(caveFrame->size) * caveFrame->texelMetres); cp.cave[3] = caveFrame->texelMetres;
+            cp.tail[0] = caveFrame->tailX; cp.tail[1] = caveFrame->tailZ; cp.tail[2] = caveFrame->tail ? 1.0f : 0.0f; cp.tail[3] = 1.5f;
+            cp.options[0] = output; cp.options[1] = caveFrame->underlay ? 1.0f : 0.0f;
+            m_api.cmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_cavePipeline);
+            m_api.cmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_cavePipelineLayout, 0, 1, &m_caveSet, 0, nullptr);
+            m_api.cmdPushConstants(commandBuffer, m_cavePipelineLayout, kPushStages, 0, sizeof(CavePush), &cp);
+            m_api.cmdDraw(commandBuffer, 6, 1, 0, 0);
+        }
+        else
+        {
+            m_api.cmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_mapPipeline);
+            m_api.cmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_mapPipelineLayout, 0, 1, &m_mapSet, 0, nullptr);
+            m_api.cmdPushConstants(commandBuffer, m_mapPipelineLayout, kPushStages, 0, sizeof(MapPush), &map);
+            m_api.cmdDraw(commandBuffer, 6, 1, 0, 0);
+        }
 
         m_api.cmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_spritePipeline);
         m_api.cmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_spritePipelineLayout, 0, 1, &m_spriteSet, 0, nullptr);
@@ -1645,6 +2042,7 @@ namespace MinimapGpu
             m_api.cmdDraw(commandBuffer, 6, 1, 0, 0);
         }
         m_lastSpriteCount = static_cast<std::uint32_t>(sprites.size());
+        m_lastCaveDrawn = cave;
         return true;
     }
 }

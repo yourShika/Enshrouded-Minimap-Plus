@@ -241,6 +241,17 @@ namespace
         Check(change != nullptr && change->to == State::Surface && change->heldMs == 3000, "at 3.0 s: Surface, held 3000 ms");
 
         Check(w.Hold(5.0, 600000, &e) == nullptr && w.s.state() == State::Surface, "5 m for 10 min on the surface: no change");
+
+        // The first sample in the 2..8 m band decides nothing: unknown while the depth stays there
+        // (docs/cave-detect.md 2), then the timers as usual.
+        Walk k(flat);
+        k.s.Step(0, 5000.0, 1000.0 - 5.0, 5000.0);
+        Check(k.s.Change() == nullptr && k.s.state() == State::Unknown && k.Hold(5.0, 20000, &e) == nullptr &&
+            k.s.state() == State::Unknown, "starting 5 m below for 20 s: unknown, no line");
+        Check(k.Hold(12.0, 2000, &e) == nullptr && k.s.state() == State::Unknown, "then 12 m below for 1.9 s: still unknown");
+        change = k.Hold(12.0, 100, &e);
+        Check(change != nullptr && change->from == State::Unknown && change->to == State::Underground && change->heldMs == 2000,
+            "at 2.0 s: underground (was unknown), held 2000 ms");
         Walk u(flat);
         u.s.Step(0, 5000.0, 1000.0 - 25.0, 5000.0);
         Check(u.s.state() == State::Underground && u.Hold(5.0, 600000, &e) == nullptr && u.s.state() == State::Underground,
@@ -386,6 +397,52 @@ namespace
         MinimapCave::Service(last + 12500, ctx, &Sink);
         Check(Count("[Minimap] cave position back | gap=12.4s | moved=3.2m | state=underground") == 1, "samples again: one back line");
         Check(Count("cave state=") == 1 && Count("cave detector ready") == 1, "no state line for the gap, one ready line");
+
+        // A feed with gaps of 2.5 s: at most one lost line per 5 s, a back line only after a written lost line;
+        // the summary still counts every gap and the dropped lost lines.
+        MinimapCave::ResetSession();
+        g_lines.clear();
+        t = 150000;
+        std::uint32_t nextSample = t;
+        for (const std::uint32_t end = t + 60000; t < end; t += 100)
+        {
+            if (t == nextSample)
+            {
+                MinimapCave::OnPosition(t, F(5000.0), F(970.0), F(5000.0), 30, 1);
+                nextSample += 2500;
+            }
+            MinimapCave::Service(t, ctx, &Sink);
+        }
+        const std::size_t lost = Count("cave position lost"), back = Count("cave position back");
+        std::printf("60 s of samples 2.5 s apart: %zu lines, %zu lost, %zu back\n", g_lines.size(), lost, back);
+        Check(lost == 12 && back == 12, "samples 2.5 s apart for 60 s: 12 lost and 12 back lines (one pair per 5 s, not per gap)");
+        Check(Count("gaps=12 max_gap=2500ms") == 1 && Count("| suppressed=6 dropped=0") == 1,
+            "the summary counts all 12 gaps and the 6 dropped lost lines of its 30 s");
+
+        // A long gap that starts within 5 s of a lost line still gets its lost line once the 5 s are over.
+        MinimapCave::ResetSession();
+        g_lines.clear();
+        t = 300000;
+        MinimapCave::OnPosition(t, F(5000.0), F(970.0), F(5000.0), 30, 1);
+        for (std::uint32_t i = 0; i <= 25; ++i)
+            MinimapCave::Service(t + i * 100, ctx, &Sink);                     // lost at +2.0 s
+        MinimapCave::OnPosition(t + 2500, F(5000.0), F(970.0), F(5000.0), 30, 1);
+        MinimapCave::Service(t + 2500, ctx, &Sink);                           // back
+        for (std::uint32_t i = 26; i <= 150; ++i)
+            MinimapCave::Service(t + i * 100, ctx, &Sink);                     // no sample for 12.5 s
+        MinimapCave::OnPosition(t + 15100, F(5000.0), F(970.0), F(5000.0), 30, 1);
+        MinimapCave::Service(t + 15100, ctx, &Sink);
+        Check(Count("cave position lost | age=2000ms") == 1 && Count("cave position lost | age=4500ms") == 1 &&
+            Count("cave position back | gap=2.5s") == 1 && Count("cave position back | gap=12.6s") == 1 && Count("cave position") == 4,
+            "a gap that starts 2.5 s after a lost line: its lost line comes when the 5 s are over (age 4500 ms), then its back line");
+
+        // The state line names the sample that caused it, not the newest one.
+        MinimapCave::ResetSession();
+        g_lines.clear();
+        MinimapCave::OnPosition(t, F(5000.0), F(1000.0), F(5000.0), 30, 0);   // no player id: a fallback sample
+        MinimapCave::Service(t + 300, ctx, &Sink);                           // ctx: the newest sample verified, 16 ms old
+        Check(Count("cave state=surface (was unknown)") == 1 && Count("| pos=camera age=300ms id=fallback |") == 1,
+            "a state line from a fallback sample says id=fallback and that sample's age");
     }
 
     // ---- 6. Jumps ----
@@ -722,21 +779,22 @@ namespace
     }
 
     // ---- 14. The example lines of docs/cave-detect.md, byte for byte ----
-    Event Example(State from, State to, std::uint32_t held, float x, float y, float z, float depth, float min3, float cell,
-        std::uint32_t col, std::uint32_t row, std::uint32_t mask, std::uint32_t marker)
+    // The terrain and the depth come from the real layer, like in the game. The sample is a camera
+    // sample with the local player's id, taken at tick 1000.
+    Event Example(const HeightView& real, State from, State to, std::uint32_t held, float x, float y, float z, std::uint32_t mask,
+        std::uint32_t marker)
     {
         Event e;
         e.kind = EventKind::StateChange;
         e.from = from;
         e.to = to;
         e.heldMs = held;
+        e.tick = 1000;
+        e.channel = 30;
+        e.verified = true;
         e.x = x; e.y = y; e.z = z;
-        e.depth = depth;
-        e.terrain.valid = true;
-        e.terrain.min3 = min3;
-        e.terrain.cell = cell;
-        e.terrain.column = col;
-        e.terrain.row = row;
+        MinimapCave::SampleTerrain(real, x, z, e.terrain);
+        e.depth = e.terrain.min3 - y;
         e.boxes.mask = mask;
         e.hallMarker = marker;
         return e;
@@ -770,9 +828,16 @@ namespace
             "ready line without the layer and the gate");
         MinimapCave::SetHeightLayer(real.values, real.size, real.worldSize);
 
+        // Every box lies in the hidden corner (zone=outside), so hall lines mark the corner terrain.
+        bool boxesInCorner = true;
+        for (const CaveHalls::Box& b : CaveHalls::kBoxes)
+            boxesInCorner = boxesInCorner && std::strcmp(MinimapCave::ZoneAt(MinimapCave::FixedToMetres((b.min[0] + b.max[0]) / 2),
+                MinimapCave::FixedToMetres((b.min[2] + b.max[2]) / 2)), "outside") == 0;
+        Check(boxesInCorner, "the centre of every box is zone=outside");
+
         MinimapCave::FormatStateLine(line, sizeof(line),
-            Example(State::Surface, State::Underground, 2000, 5368.8f, 941.0f, 2409.9f, 191.3f, 1132.3f, 1137.4f, 671, 978, 0, 0), ctx, 0);
-        Same(line, "[Minimap] cave state=underground (was surface) | held=2.0s | depth=191.3m | terrain_y=1132.3 (cell 1137.4) | player=5368.8/941.0/2409.9 | cell=671/978 | zone=world | pos=camera age=16ms id=verified | hall=none | boxes=- | game_flag=0 (reveal 16ms) | markers=ok (valid 80ms, hook 80ms)",
+            Example(real, State::Surface, State::Underground, 2000, 5368.8f, 941.0f, 2409.9f, 0, 0), 1016, ctx, 0);
+        Same(line, "[Minimap] cave state=underground (was surface) | held=2.0s | depth=191.3m | terrain_y=1132.3 (cell 1133.7) | player=5368.8/941.0/2409.9 | cell=671/978 | zone=world | pos=camera age=16ms id=verified | hall=none | boxes=- | game_flag=0 (reveal 16ms) | markers=ok (valid 80ms, hook 80ms)",
             "state line underground");
 
         MinimapCave::Context inHall = ctx;
@@ -782,8 +847,8 @@ namespace
         inHall.markerValidAgeMs = 6100;
         inHall.markerHookAgeMs = 6100;
         MinimapCave::FormatStateLine(line, sizeof(line),
-            Example(State::Underground, State::Hall, 500, 700.2f, 250.4f, 9900.1f, 318.2f, 568.6f, 568.6f, 87, 42, 1u << 13, 0x12F68CCFu), inHall, 0);
-        Same(line, "[Minimap] cave state=hall (was underground) | held=0.5s | hall=Nomad Highlands Hollow Halls / Hallen der Erloschenen (Nomaden-Anh\xC3\xB6hen) 0x12F68CCF | depth=318.2m | terrain_y=568.6 (cell 568.6) | player=700.2/250.4/9900.1 | cell=87/42 | zone=outside | pos=camera age=12ms id=verified | boxes=13 | game_flag=1 (reveal 4200ms) | markers=stale (valid 6100ms, hook 6100ms)",
+            Example(real, State::Underground, State::Hall, 500, 700.2f, 250.4f, 9900.1f, 1u << 13, 0x12F68CCFu), 1012, inHall, 0);
+        Same(line, "[Minimap] cave state=hall (was underground) | held=0.5s | hall=Nomad Highlands Hollow Halls / Hallen der Erloschenen (Nomaden-Anh\xC3\xB6hen) 0x12F68CCF | depth=428.0m (corner terrain) | terrain_y=678.4 (cell 678.6) | player=700.2/250.4/9900.1 | cell=87/42 | zone=outside | pos=camera age=12ms id=verified | boxes=13 | game_flag=1 (reveal 4200ms) | markers=stale (valid 6100ms, hook 6100ms)",
             "state line hall");
 
         MinimapCave::Context back = ctx;
@@ -792,8 +857,8 @@ namespace
         back.markerValidAgeMs = 90;
         back.markerHookAgeMs = 90;
         MinimapCave::FormatStateLine(line, sizeof(line),
-            Example(State::Hall, State::Surface, 0, 3746.3f, 843.2f, 1430.5f, -0.6f, 842.7f, 842.8f, 468, 1101, 0, 0), back, 0);
-        Same(line, "[Minimap] cave state=surface (was hall) | held=0.0s | depth=-0.6m | terrain_y=842.7 (cell 842.8) | player=3746.3/843.2/1430.5 | cell=468/1101 | zone=world | pos=camera age=15ms id=verified | hall=none | boxes=- | game_flag=0 (reveal 15ms) | markers=ok (valid 90ms, hook 90ms)",
+            Example(real, State::Hall, State::Surface, 0, 3746.3f, 843.2f, 1430.5f, 0, 0), 1015, back, 0);
+        Same(line, "[Minimap] cave state=surface (was hall) | held=0.0s | depth=-0.5m | terrain_y=842.7 (cell 842.8) | player=3746.3/843.2/1430.5 | cell=468/1101 | zone=world | pos=camera age=15ms id=verified | hall=none | boxes=- | game_flag=0 (reveal 15ms) | markers=ok (valid 90ms, hook 90ms)",
             "state line surface");
 
         MinimapCave::Snapshot snap;
@@ -801,26 +866,89 @@ namespace
         snap.state = State::Underground;
         snap.stateSinceTick = 1000;
         snap.x = 5469.5f; snap.y = 929.4f; snap.z = 2462.3f;
-        snap.depth = 201.6f;
-        snap.terrain.valid = true;
-        snap.terrain.min3 = 1131.0f;
-        snap.terrain.cell = 1140.5f;
-        snap.terrain.column = 683;
-        snap.terrain.row = 972;
+        MinimapCave::SampleTerrain(real, snap.x, snap.z, snap.terrain);
+        snap.depth = snap.terrain.min3 - snap.y;
         snap.stats.samples = 290;
         snap.stats.gaps = 1;
         snap.stats.maxGapMs = 2400;
         snap.stats.haveDepth = true;
         snap.stats.depthMin = 133.6f;
         snap.stats.depthMax = 230.2f;
+        snap.stats.haveY = true;
+        snap.stats.yMin = 915.2f;
+        snap.stats.yMax = 940.8f;
         MinimapCave::Context sum = ctx;
         sum.posAgeMs = 20;
         sum.revealAgeMs = 18;
         sum.markerValidAgeMs = 60;
         sum.markerHookAgeMs = 60;
         MinimapCave::FormatSummaryLine(line, sizeof(line), snap, 96000, sum, 0, 0, 0);
-        Same(line, "[Minimap] cave summary | state=underground for 95s | depth=201.6m (min 133.6, max 230.2) | terrain_y=1131.0 (cell 1140.5) | player=5469.5/929.4/2462.3 | cell=683/972 | zone=world | pos=camera age=20ms id=verified | samples=290 gaps=1 max_gap=2400ms jumps=0 | hall=none boxes=- | game_flag=0 (reveal 18ms, flag=1 for 0.0s) | markers=ok (valid 60ms, hook 60ms) | suppressed=0 dropped=0",
+        Same(line, "[Minimap] cave summary | state=underground for 95s | depth=201.6m (min 133.6, max 230.2) | terrain_y=1131.0 (cell 1141.9) | player=5469.5/929.4/2462.3 | cell=683/972 | zone=world | y_range=915.2..940.8 | pos=camera age=20ms id=verified | samples=290 gaps=1 max_gap=2400ms jumps=0 | hall=none boxes=- | game_flag=0 (reveal 18ms, flag=1 for 0.0s) | markers=ok (valid 60ms, hook 60ms) | suppressed=0 dropped=0",
             "summary line");
+
+        // Worst cases: the longest hall name, all 14 boxes, every counter and age at its maximum.
+        {
+            const std::uint32_t big = 0xFFFFFFFFu - 1;
+            MinimapCave::Context worst = ctx;
+            worst.channelName = nullptr;
+            worst.channel = big;
+            worst.posAgeMs = big;
+            worst.revealAgeMs = big;
+            worst.markers = 3;
+            worst.markerValidAgeMs = big;
+            worst.markerHookAgeMs = big;
+            MinimapCave::Snapshot w;
+            w.have = true;
+            w.state = State::Hall;
+            w.hallMarker = 0x16A5184Du;
+            w.boxes.mask = (1u << 14) - 1;
+            w.x = -99999.9f; w.y = -99999.9f; w.z = -99999.9f;
+            w.depth = -99999.9f;
+            w.terrain.valid = true;
+            w.terrain.min3 = 4095.9f;
+            w.terrain.cell = 4095.9f;
+            w.terrain.column = 1279;
+            w.terrain.row = 1279;
+            w.stats.samples = w.stats.gaps = w.stats.maxGapMs = w.stats.jumps = big;
+            w.stats.haveDepth = w.stats.haveY = true;
+            w.stats.depthMin = w.stats.depthMax = w.stats.yMin = w.stats.yMax = -99999.9f;
+            const std::size_t summary = MinimapCave::FormatSummaryLine(line, sizeof(line), w, 0, worst, big, big, big);
+            Event e = Example(real, State::Underground, State::Hall, big, -99999.9f, -99999.9f, -99999.9f, (1u << 14) - 1, 0x16A5184Du);
+            e.depth = -99999.9f;
+            e.terrain = w.terrain;
+            e.channel = big;
+            e.tick = 1;
+            const std::size_t state = MinimapCave::FormatStateLine(line, sizeof(line), e, 0, worst, big);
+            std::printf("longest lines: summary %zu, state %zu bytes (kLineSize %zu)\n", summary, state, MinimapCave::kLineSize);
+            Check(summary < MinimapCave::kLineSize - 1 && state < MinimapCave::kLineSize - 1, "the worst-case summary and state lines fit");
+        }
+
+        // A hall summary: depth is the corner's terrain; the floors show in y_range.
+        MinimapCave::Snapshot hall;
+        hall.have = true;
+        hall.state = State::Hall;
+        hall.hallMarker = 0x12F68CCFu;
+        hall.boxes.mask = 1u << 13;
+        hall.stateSinceTick = 1000;
+        hall.x = 700.2f; hall.y = 281.0f; hall.z = 9900.1f;
+        MinimapCave::SampleTerrain(real, hall.x, hall.z, hall.terrain);
+        hall.depth = hall.terrain.min3 - hall.y;
+        hall.stats.samples = 300;
+        hall.stats.haveDepth = true;
+        hall.stats.depthMin = 282.5f;
+        hall.stats.depthMax = 428.0f;
+        hall.stats.haveY = true;
+        hall.stats.yMin = 281.0f;
+        hall.stats.yMax = 300.0f;
+        MinimapCave::Context hallCtx = ctx;
+        hallCtx.posAgeMs = 14;
+        hallCtx.revealAgeMs = 31000;
+        hallCtx.markers = 3;
+        hallCtx.markerValidAgeMs = 31000;
+        hallCtx.markerHookAgeMs = 31000;
+        MinimapCave::FormatSummaryLine(line, sizeof(line), hall, 31000, hallCtx, 30000, 0, 0);
+        Same(line, "[Minimap] cave summary | state=hall for 30s | depth=397.4m (min 282.5, max 428.0, corner terrain) | terrain_y=678.4 (cell 678.6) | player=700.2/281.0/9900.1 | cell=87/42 | zone=outside | y_range=281.0..300.0 | pos=camera age=14ms id=verified | samples=300 gaps=0 max_gap=0ms jumps=0 | hall=Nomad Highlands Hollow Halls / Hallen der Erloschenen (Nomaden-Anh\xC3\xB6hen) 0x12F68CCF boxes=13 | game_flag=1 (reveal 31000ms, flag=1 for 30.0s) | markers=stale (valid 31000ms, hook 31000ms) | suppressed=0 dropped=0",
+            "hall summary line");
 
         Event jump;
         jump.kind = EventKind::Jump;
@@ -883,6 +1011,94 @@ namespace
             Count("cave summary | state=underground for 30s") == 1 && Count("cave state=hall (was underground)") == 1 &&
             Count("zone=outside") == 1 && Count("cave state=surface (was hall)") == 1 && Count("cave jump") == 3 &&
             Count("cave game_flag 0->1") == 1 && Count("cave game_flag 1->0") == 1, "the walk produces the expected lines");
+        Check(Count("| y_range=941.0..941.0 |") == 1 && Count("depth=428.0m (corner terrain)") == 1,
+            "the summary has the player's y range; the hall line marks the corner terrain");
+
+        // Underground, then straight into a hall: the hall's first summary holds only hall samples.
+        MinimapCave::ResetSession();
+        g_lines.clear();
+        feed(3746.25, 843.243, 1430.5, 1000, 16);
+        feed(5368.8, 941.0, 2409.9, 10000, 16);
+        feed(700.2, 250.4, 9900.1, 31000, 2000);
+        Check(Count("cave summary | state=underground") == 0 && Count("cave summary | state=hall for 30s") == 1 &&
+            Count("| y_range=250.4..250.4 |") == 1 && Count("y_range=250.4..941.0") == 0 && Count("jumps=0") == 1,
+            "underground -> hall restarts the summary period (no world samples in the hall summary)");
+    }
+
+    // Cave map additions (docs/cave-map.md 2.1): acceptedSerial, the sample ring, log/map split.
+    void TestMapSamples(const HeightView& flat)
+    {
+        Detector d;
+        Event ev[2];
+        Check(d.snapshot().acceptedSerial == 0, "map: a new detector has serial 0");
+        d.Step(1000, F(3000.0), F(1000.0), F(3000.0), flat, ev);
+        Check(d.snapshot().acceptedSerial == 1 && d.snapshot().lastFresh && !d.snapshot().lastJump, "map: the first sample is accepted and fresh");
+        d.Step(1050, F(3000.5), F(1000.0), F(3000.0), flat, ev);
+        Check(d.snapshot().acceptedSerial == 1, "map: a sample inside the interval is not accepted");
+        d.Step(1100, F(3001.0), F(1000.0), F(3000.0), flat, ev);
+        Check(d.snapshot().acceptedSerial == 2 && !d.snapshot().lastFresh && !d.snapshot().lastJump, "map: the next sample is not fresh");
+        d.Step(1200, F(4000.0), F(1000.0), F(3000.0), flat, ev);
+        Check(d.snapshot().acceptedSerial == 3 && d.snapshot().lastFresh && d.snapshot().lastJump, "map: a jump is fresh and a jump");
+        d.Step(2600, F(4001.0), F(1000.0), F(3000.0), flat, ev);
+        Check(d.snapshot().acceptedSerial == 4 && d.snapshot().lastFresh && !d.snapshot().lastJump, "map: a gap is fresh, not a jump");
+        d.ResetStats();
+        Check(d.snapshot().acceptedSerial == 4, "map: ResetStats keeps the serial");
+        d.Reset();
+        Check(d.snapshot().acceptedSerial == 0 && !d.snapshot().lastFresh, "map: Reset clears the serial");
+
+        MinimapCave::SetEnabled(false);
+        MinimapCave::SetMapEnabled(false);
+        MinimapCave::SetHeightLayer(flat.values, flat.size, flat.worldSize);
+        MinimapCave::Sample samples[MinimapCave::kSampleRingSize + 8];
+        std::uint32_t dropped = 99;
+        std::uint32_t generation = MinimapCave::SessionGeneration();
+        MinimapCave::SetMapEnabled(true);
+        Check(MinimapCave::IsMapEnabled() && !MinimapCave::IsEnabled() && MinimapCave::SessionGeneration() != generation,
+            "map: turning the map on (detector idle) resets the session, the log stays off");
+        const auto feed = [](std::uint32_t start, int count, double x)
+        {
+            for (int i = 0; i < count; ++i)
+                MinimapCave::OnPosition(start + static_cast<std::uint32_t>(i) * 100u, F(x + i), F(1000.0), F(3000.0), 30, 7);
+        };
+        feed(50000, 10, 3000.0);
+        std::size_t n = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
+        Check(n == 10 && dropped == 0 && samples[0].tick == 50000 && samples[0].flags == MinimapCave::SampleFresh &&
+            samples[1].flags == 0 && samples[9].tick == 50900 && samples[9].state == State::Surface &&
+            std::fabs(samples[9].x - 3009.0f) < 0.01f && std::fabs(samples[9].depth - 0.0f) < 0.01f,
+            "map: every accepted Step of the map is one sample (tick, flags, state, position, depth)");
+        n = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
+        Check(n == 0 && dropped == 0, "map: a drain empties the ring");
+        generation = MinimapCave::SessionGeneration();
+        MinimapCave::SetEnabled(true);
+        Check(MinimapCave::IsEnabled() && MinimapCave::SessionGeneration() == generation,
+            "map: turning the log on while the map steps keeps the session");
+        MinimapCave::SetEnabled(false);
+        Check(!MinimapCave::IsEnabled() && MinimapCave::IsMapEnabled(), "map: the log goes off alone");
+        feed(51000, MinimapCave::kSampleRingSize + 6, 3020.0);
+        n = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize + 8, dropped);
+        Check(n == MinimapCave::kSampleRingSize && dropped == 6 && samples[0].tick == 51000,
+            "map: a full ring keeps the oldest 64 samples and counts 6 dropped");
+        feed(60000, 5, 3100.0);
+        n = MinimapCave::DrainSamples(samples, 2, dropped);
+        Check(n == 2 && dropped == 3, "map: a short drain buffer counts the rest as dropped");
+        MinimapCave::SetMapEnabled(false);
+        feed(61000, 5, 3200.0);
+        n = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
+        Check(n == 0 && dropped == 0, "map and log off: OnPosition records nothing");
+        MinimapCave::SetEnabled(true);
+        generation = MinimapCave::SessionGeneration();
+        MinimapCave::SetMapEnabled(true);
+        Check(MinimapCave::SessionGeneration() == generation, "map: turning the map on while the log steps keeps the session");
+        feed(70000, 3, 3300.0);
+        n = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
+        Check(n == 3, "map: log and map on: the samples arrive");
+        MinimapCave::ResetSession();
+        Check(MinimapCave::SessionGeneration() == generation + 1, "map: ResetSession bumps the generation");
+        feed(80000, 2, 3400.0);
+        MinimapCave::ResetSession();
+        n = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
+        Check(n == 0 && dropped == 0, "map: ResetSession clears the sample ring");
+        MinimapCave::SetMapEnabled(false);
     }
 }
 
@@ -924,6 +1140,7 @@ int main(int argc, char** argv)
     TestGameFlag();
     TestNoAllocation(real, flat);
     TestFormat(shroud, real);
+    TestMapSamples(flat);
     MinimapCave::SetEnabled(false);
 
     std::printf("cave_detect_test: %d checks, %d failures\n", g_checks, g_failures);

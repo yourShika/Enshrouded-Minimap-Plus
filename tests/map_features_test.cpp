@@ -145,6 +145,208 @@ namespace
         RefreshMinimapConfig(nullptr);
     }
 
+    // Cave map (docs/cave-map.md 5.1, 1.1, 3.5): the new keys from the same file read, the config
+    // line, the detector stepping for the map alone, the view key cycle and the cave zoom.
+    std::vector<std::string> caveLogLines;
+    void CheckCaveMapConfig()
+    {
+        char folder[MAX_PATH] = {}, path[MAX_PATH] = {};
+        if (GetTempPathA(MAX_PATH, folder) == 0 || GetTempFileNameA(folder, "emc", 0, path) == 0)
+            Check(false, "temporary config file");
+        const auto write = [&](const char* text) { std::ofstream(path, std::ios::binary | std::ios::trunc) << text; };
+        ModContext config{};
+        config.shroudtopia.config_file = path;
+        config.config.GetString = [](const char*, const char*, std::string fallback) { return fallback; };
+        ModContext logContext{};
+        logContext.Log = [](const char* message) { caveLogLines.emplace_back(message); };
+        ModContext* const previousContext = g_modContext;
+        g_modContext = &logContext;
+        const std::string previousPath = g_shroudtopiaConfigPath;
+        g_shroudtopiaConfigPath.clear();
+        const auto logged = [](const char* prefix, const char* text) {
+            for (const std::string& line : caveLogLines)
+                if (line.find(prefix) == 0 && line.find(text) != std::string::npos)
+                    return true;
+            return false;
+        };
+
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 40 } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveMapEnabled && g_caveMapSave && g_caveViewKey == VK_F7 && MinimapCaveMap::IsActive() && MinimapCave::IsMapEnabled() &&
+            logged("[Minimap] config", " | cave_map=on | cave_view_key=F7 | cave_world=auto | cave_map_save=on"),
+            "cave map defaults: on, F7, automatic world, saving; in the config line");
+
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"cave_map\": false, \"cave_view_key\": \"F6\", \"cave_world\": \"My Server\", "
+            "\"cave_map_save\": false } } }");
+        RefreshMinimapConfig(&config);
+        Check(!g_caveMapEnabled && !g_caveMapSave && g_caveViewKey == VK_F6 && !MinimapCaveMap::IsActive() && !MinimapCave::IsMapEnabled() &&
+            logged("[Minimap] config", " | cave_map=off | cave_view_key=F6 | cave_world=my_server | cave_map_save=off"),
+            "cave map keys from the file: off, F6, sanitised world, no saving; in the config line");
+
+        // cave_layout (docs/cave-map.md, floor plan): full by default, near, off; unknown values are full.
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41 } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveLayoutMode == static_cast<int>(MinimapCaveLayout::Mode::Full) &&
+            logged("[Minimap] config", " | cave_map_save=on | cave_layout=full"), "cave_layout defaults to full; in the config line");
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41, \"cave_layout\": \" Near \" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveLayoutMode == static_cast<int>(MinimapCaveLayout::Mode::Near) && logged("[Minimap] config", " | cave_layout=near"),
+            "cave_layout near (case and spaces ignored); a change alone logs the config line");
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41, \"cave_layout\": \"off\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveLayoutMode == static_cast<int>(MinimapCaveLayout::Mode::Off) && logged("[Minimap] config", " | cave_layout=off"),
+            "cave_layout off");
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41, \"cave_layout\": \"everything\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveLayoutMode == static_cast<int>(MinimapCaveLayout::Mode::Full) &&
+            logged("[Minimap] config", " | cave_layout=full (unknown value, full used)"), "an unknown cave_layout is full, and the line says so");
+
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"cave_view_key\": \"F1\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveViewKey == VK_F7 && logged("[Minimap] cave view key", "cave_view_key \"F1\" rejected") &&
+            logged("[Minimap] config", " | cave_view_key=F7"), "cave_view_key F1 is rejected with one line (F7)");
+        write("{ \"mods\": { \"minimap_mod\": { \"cave_view_key\": \"F9\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveViewKey == VK_F7, "cave_view_key cannot take the loot menu key");
+
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"cave_detect_log\": false } } }");
+        RefreshMinimapConfig(&config);
+        Check(!g_caveDetectLog && !MinimapCave::IsEnabled() && MinimapCave::IsMapEnabled() && MinimapCaveMap::IsActive() &&
+            logged("[Minimap] config", " | cave_detect_log=off") && logged("[Minimap] config", " | cave_map=on"),
+            "cave_detect_log=false with cave_map=true: no detector lines, the detector still steps for the map");
+
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_style\": \"classic\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(!MinimapCaveMap::IsActive() && logged("[Minimap] config", " | cave_map=on (pergament only)"),
+            "map_style=classic: the cave map is inactive and the config line says why");
+
+        // The view key: Auto -> Surface -> Cave -> Auto, ignored while the loot menu is open.
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 40 } } }");
+        RefreshMinimapConfig(&config);
+        MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Auto);
+        g_caveRendererState.store(1);
+        OnCaveViewKeyPressed();
+        const bool surface = MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Surface && !g_caveViewShown;
+        OnCaveViewKeyPressed();
+        const bool cave = MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Cave && g_caveViewShown;
+        MinimapCaveMap::OnViewKey(true, &CaveMapLogSink);
+        const bool kept = MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Cave;
+        Check(surface && cave && kept && logged("[Minimap] cave view mode=surface", "key=F7") && logged("[Minimap] cave view mode=cave", "key=F7"),
+            "the view key cycles Auto -> Surface -> Cave and is ignored while the loot menu is open");
+
+        // +/- change the cave zoom (5..9) while the cave view is shown, the surface zoom otherwise.
+        const int surfaceStep = g_minimapZoomStep.load();
+        g_caveZoomStep.store(MinimapCaveMap::kDefaultZoom);
+        for (int i = 0; i < 5; ++i)
+            ApplyMinimapZoomKeys(true, false);
+        const bool caveMax = g_caveZoomStep.load() == MinimapCaveMap::kMaxZoom && g_minimapZoomStep.load() == surfaceStep;
+        for (int i = 0; i < 8; ++i)
+            ApplyMinimapZoomKeys(false, true);
+        const bool caveMin = g_caveZoomStep.load() == MinimapCaveMap::kMinZoom && g_minimapZoomStep.load() == surfaceStep;
+        Check(caveMax && caveMin && logged("[Minimap] cave zoom step=", "9") && logged("[Minimap] cave zoom step=", "5"),
+            "+/- change the cave zoom 5..9 while the cave view is shown");
+        OnCaveViewKeyPressed();
+        Check(MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Auto && !g_caveViewShown, "the third press returns to Auto");
+        ApplyMinimapZoomKeys(false, true);
+        Check(g_caveZoomStep.load() == MinimapCaveMap::kMinZoom &&
+            g_minimapZoomStep.load() == ClampValue(surfaceStep - 1, MINIMAP_MIN_ZOOM, MINIMAP_MAX_ZOOM),
+            "+/- change the surface zoom again once the cave view is hidden");
+        g_minimapZoomStep.store(surfaceStep);
+        g_caveZoomStep.store(MinimapCaveMap::kDefaultZoom);
+        g_caveRendererState.store(0);
+
+        g_modContext = previousContext;
+        DeleteFileA(path);
+        g_shroudtopiaConfigPath = previousPath;
+        RefreshMinimapConfig(nullptr);
+    }
+
+    // Cave layout wiring (docs/cave-map.md, floor plan): ServiceCaveLayout creates the provider once,
+    // registers it as the underlay, loads embervale_caves.bin from the mod folder on the provider's own
+    // thread and logs one line; Unload's order (SetUnderlay(nullptr), Shutdown, delete) frees it.
+    void CheckCaveLayoutService()
+    {
+        char temp[MAX_PATH] = {};
+        GetTempPathA(MAX_PATH, temp);
+        const std::string root = std::string(temp) + "emc_layout_" + std::to_string(GetCurrentProcessId());
+        const std::string modDir = root + "\\minimap_mod";
+        CreateDirectoryA(root.c_str(), nullptr);
+        CreateDirectoryA(modDir.c_str(), nullptr);
+        ModContext logContext{};
+        logContext.Log = [](const char* message) { caveLogLines.emplace_back(message); };
+        logContext.shroudtopia.mod_folder = root;
+        ModContext* const previousContext = g_modContext;
+        g_modContext = &logContext;
+        const auto logged = [](const char* text) {
+            for (const std::string& line : caveLogLines)
+                if (line.find(text) != std::string::npos)
+                    return true;
+            return false;
+        };
+        const auto serviceUntilLine = [&]() {
+            for (int i = 0; i < 400 && (g_caveLayout == nullptr || g_caveLayout->GetState() != MinimapCaveLayout::Provider::State::Ready) &&
+                (g_caveLayout == nullptr || g_caveLayout->GetState() != MinimapCaveLayout::Provider::State::Failed); ++i)
+            {
+                ServiceCaveLayout();
+                Sleep(10);
+            }
+            ServiceCaveLayout();                            // takes the line
+        };
+        const auto release = [&]() {
+            MinimapCaveMap::SetUnderlay(nullptr);
+            const bool done = g_caveLayout == nullptr || g_caveLayout->Shutdown(5000);
+            delete g_caveLayout;
+            g_caveLayout = nullptr;
+            return done;
+        };
+        release();
+        g_caveLayoutMode.store(static_cast<int>(MinimapCaveLayout::Mode::Off));
+        caveLogLines.clear();
+        ServiceCaveLayout();
+        Check(g_caveLayout != nullptr && g_caveLayout->GetState() == MinimapCaveLayout::Provider::State::Idle &&
+            std::strcmp(g_caveLayout->Status(), "off") == 0 && caveLogLines.empty(), "cave_layout off: the provider exists but loads nothing");
+
+        g_caveLayoutMode.store(static_cast<int>(MinimapCaveLayout::Mode::Full));
+        serviceUntilLine();
+        Check(g_caveLayout->GetState() == MinimapCaveLayout::Provider::State::Failed &&
+            logged("[Minimap] cave layout unavailable | reason=missing (embervale_caves.bin) | mode=full | the cave view shows the trail only") &&
+            std::strcmp(g_caveLayout->Status(), "unavailable") == 0, "no embervale_caves.bin: one unavailable line, status unavailable");
+        const std::size_t lines = caveLogLines.size();
+        ServiceCaveLayout();
+        Check(caveLogLines.size() == lines, "the unavailable line is logged once");
+        Check(release(), "the provider is freed after its loader ended");
+
+        const bool copied = CopyFileA("assets\\embervale_caves.bin", (modDir + "\\embervale_caves.bin").c_str(), FALSE) != 0;
+        Check(copied, "copied assets\\embervale_caves.bin to a temporary mod folder");
+        caveLogLines.clear();
+        serviceUntilLine();
+        Check(g_caveLayout != nullptr && g_caveLayout->GetState() == MinimapCaveLayout::Provider::State::Ready &&
+            logged("[Minimap] cave layout ready | mode=full | file=embervale_caves.bin (14.8 MB, 38897 chunks, 10288769 floor cells) | "
+                "build=27093864 data=1317040 | load=") && std::strcmp(g_caveLayout->Status(), "full") == 0 && g_caveLayout->Changed(),
+            "the mod folder's embervale_caves.bin is loaded in the background: one ready line, status full, Changed once");
+        Check(!g_caveLayout->Changed(), "Changed is reported once");
+        g_caveLayoutMode.store(static_cast<int>(MinimapCaveLayout::Mode::Near));
+        ServiceCaveLayout();
+        Check(std::strcmp(g_caveLayout->Status(), "near") == 0 && g_caveLayout->Changed(), "a mode change reaches the provider and asks for a rebuild");
+        Check(release(), "Unload order: the loaded provider is freed");
+        g_caveLayoutMode.store(static_cast<int>(MinimapCaveLayout::Mode::Full));
+
+        DeleteFileA((modDir + "\\embervale_caves.bin").c_str());
+        RemoveDirectoryA(modDir.c_str());
+        RemoveDirectoryA(root.c_str());
+        g_modContext = previousContext;
+    }
+
     // Loot menu integration (docs/loot-menu.md 4.1, 4.3, 4.4): loot_menu_key and the panel
     // placement against the minimap rectangle the present path computes.
     std::string testLootMenuKey;
@@ -577,6 +779,8 @@ int main(int argc, char** argv)
         g_showHintMarkers && g_animateFog && !g_debugRevealMap, "Pergament defaults: pergament style, all shroud blue, no static POIs");
     CheckLootMenuIntegration();
     CheckConfigFile();
+    CheckCaveMapConfig();
+    CheckCaveLayoutService();
     VulkanMinimapRenderer styled{};
     styled.ready = true; styled.mapStylePergament = false;
     SwapchainRuntimeInfo sameSwapchain{};

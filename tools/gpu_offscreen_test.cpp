@@ -1,4 +1,4 @@
-// Offscreen Vulkan test for the Pergament renderer (docs/pergament-rework.md, section 8.8).
+// Offscreen Vulkan test for the Pergament renderer.
 // Creates its own instance/device on the real GPU, renders the minimap into an offscreen
 // image through exactly the call order integration uses, and writes PNGs. With --reference
 // it compares against the CPU mockup (mean abs diff <= 8, >= 90 % of pixels within 16).
@@ -10,10 +10,10 @@
 // map_layers.cpp is picked up automatically (EMSHRD02/EMHGT001 through MinimapLayers) when
 // src\rework\map_layers.h exists; otherwise the test parses those files itself.
 //
-// The pins and altar-zone cases (docs/pins-altars.md 2.5) go to --pins-outdir (default
+// The pins and altar-zone cases go to --pins-outdir (default
 // <outdir>\pins_altars); --no-extra skips them with the other extra cases.
 //
-// --menu renders the loot menu cases (docs/loot-menu.md 4.6) at 1920x1080, 2560x1440 and
+// --menu renders the loot menu cases at 1920x1080, 2560x1440 and
 // 3840x2160 into --menu-outdir (default <outdir>\menu): crops around the panel, full frames
 // for menu_only and menu_with_minimap. --menu-only skips every minimap case before them.
 //
@@ -22,6 +22,23 @@
 // shaders with --hdr-white nits (default 250). They also render each case in rgba8 (PNGs in
 // <outdir>\sdr), compare the two, and check colour patches and backdrops. --bench <n> renders
 // menu_with_minimap at 1440p n times and prints the GPU time of the render pass.
+//
+// The cave view cases (docs/cave-map.md 6.2) go to --cave-outdir (default <outdir>\cave), after
+// every other case; --no-extra skips them. --cave-fail makes the renderer's cave resources fail
+// (test switch) and checks that every cave frame then draws the surface: before any cave object
+// (--cave-fail), at the cave pipeline with every other cave object created (--cave-fail-late), or
+// as a failing staging buffer helper whose detail must go into the unavailable line
+// (--cave-fail-helper).
+// Build line for them: add src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp.
+// The floor-plan cases (cave_layout_*) draw a synthetic underlay with floors and walls and the real
+// plan of --caves (default <assets>\embervale_caves.bin): the Nomad Highlands Hollow Halls, the
+// scavenger camp cave (full and near) and the night temple, at cave zooms 5, 6 and 9, and the Nomad
+// ramp (cave_layout_nomad_ramp_*), where the passage climbs out of the floor band: it fades out
+// (B = 40) instead of being inked like a wall. Every floor-plan case counts its isolated outlier
+// pixels (CheckSpeckles); where a plan texel covers at least 3 px there must be none.
+// The forced-view cases (cave_forced_cave_*, surface\cave_forced_surface_*) draw the cave view key's
+// badge opposite the N badge (FrameParams::forcedView): they must equal cave_basic_* and its surface
+// twin everywhere except around that badge (CheckBadge); every Auto case draws no badge.
 //
 // --gpu <name> picks the GPU by a part of its name; without a match the test stops. Without
 // --gpu the first discrete GPU is used. Only this process's Vulkan objects are touched; the
@@ -43,6 +60,8 @@
 
 #include "common/png_write.h"
 #include "common/vk_offscreen.h"
+#include "rework/cave_layout.h"
+#include "rework/cave_map.h"
 #include "rework/gpu_menu.h"
 #include "rework/gpu_minimap.h"
 #include "rework/loot_menu.h"
@@ -65,7 +84,22 @@ namespace
     float g_hdrWhite = static_cast<float>(MinimapColor::kHdrWhiteDefault);
     std::vector<ImageError> g_hdrErrors;        // one per compared case
 
-    void TestLog(const char* message) { std::printf("  log: %s\n", message); }
+    int g_caveUnavailableLines = 0;              // "[Minimap] Pergament cave view unavailable" lines
+    int g_caveRendererLines = 0;                 // "[Minimap] Pergament renderer: ..." lines about the cave (must stay 0)
+    std::string g_lastCaveUnavailable;
+    void TestLog(const char* message)
+    {
+        std::printf("  log: %s\n", message);
+        if (std::strstr(message, "[Minimap] Pergament cave view unavailable") != nullptr)
+        {
+            ++g_caveUnavailableLines;
+            g_lastCaveUnavailable = message;
+        }
+        if (std::strstr(message, "[Minimap] Pergament renderer: ") != nullptr && std::strstr(message, "cave") != nullptr)
+            ++g_caveRendererLines;
+    }
+    const char* g_caveFailReason = "reason=test (cave fail)";   // the unavailable line of the chosen --cave-fail* stage
+    std::string g_cavesPath;                                    // --caves: embervale_caves.bin for the floor-plan cases
 
     bool ReadFileBytes(const std::string& path, std::vector<std::uint8_t>& out)
     {
@@ -380,10 +414,17 @@ namespace
         bool srgbTarget = false;                // R8G8B8A8_SRGB swapchain format (43), only with --target rgba8
         float background[3] = { 74.0f / 255.0f, 74.0f / 255.0f, 76.0f / 255.0f };   // sRGB
         std::vector<MinimapGpu::MarkerInput> extraMarkers; // appended to the dump markers
-        std::vector<MinimapGpu::AltarZoneInput> zones;     // altar build areas (docs/pins-altars.md 2.2)
+        std::vector<MinimapGpu::AltarZoneInput> zones;     // altar build areas
         std::uint32_t maxRimTicks = 3;
         std::string reference;                  // .rgba to compare with (optional)
         bool expectPass = false;                // apply the 8.8.7 thresholds
+        // Cave view (docs/cave-map.md 6.2): the raster given to SetCaveRaster and the frame's cave part.
+        const std::uint8_t* caveRaster = nullptr;
+        bool useCave = false;
+        MinimapGpu::CaveFrame cave;             // sprites: caveSprites
+        std::vector<MinimapGpu::CaveSprite> caveSprites;
+        bool caveSequence = false;              // three frames on one renderer: surface, cave, surface
+        std::uint8_t forcedView = 0;            // FrameParams::forcedView (the cave view key's badge)
     };
 
     struct RenderStats
@@ -391,6 +432,8 @@ namespace
         std::uint32_t width = 0, height = 0;
         float centerX = 0, centerY = 0, unitsPerPixel = 0;
         std::uint32_t sprites = 0, altars = 0;
+        bool hasCave = false, caveDrawn = false;
+        std::uint64_t sequenceHash[3] = {};     // caveSequence: raw-pixel hash after each frame
     };
 
     // HDR10 case against the same case in SDR. The limits are the ones of the analysis prototype.
@@ -536,6 +579,11 @@ namespace
         frame.altarZones = c.zones.empty() ? nullptr : c.zones.data();
         frame.altarZoneCount = static_cast<std::uint32_t>(c.zones.size());
         frame.maxRimTicks = c.maxRimTicks;
+        MinimapGpu::CaveFrame caveFrame = c.cave;
+        caveFrame.sprites = c.caveSprites.empty() ? nullptr : c.caveSprites.data();
+        caveFrame.spriteCount = static_cast<std::uint32_t>(c.caveSprites.size());
+        frame.cave = c.useCave && !c.caveSequence ? &caveFrame : nullptr;
+        frame.forcedView = c.forcedView;
         if (stats != nullptr)
         {
             stats->width = width;
@@ -550,8 +598,11 @@ namespace
         bool ok = true;
         double recordMs = 0.0;
         double gpuMs[2] = {};
-        for (int pass = 0; pass < 2 && ok; ++pass)
+        const int passes = c.caveSequence ? 3 : 2;
+        for (int pass = 0; pass < passes && ok; ++pass)
         {
+            if (c.caveSequence)
+                frame.cave = pass == 1 ? &caveFrame : nullptr;
             ok = BeginCommands(vk);
             if (!ok)
                 break;
@@ -572,6 +623,8 @@ namespace
                     renderer.SetFogMask(halfFog.data(), 1280, 2, 1088, 1152);
                 renderer.SetFogMask(fog, 1280, 3, 1024, 1056);
             }
+            if (c.caveRaster != nullptr)
+                renderer.SetCaveRaster(c.caveRaster, MinimapGpu::kCaveRasterSize, 1);
             if (!renderer.RecordUploads(vk.commandBuffer, 0))
             {
                 std::printf("  RecordUploads failed\n");
@@ -600,7 +653,9 @@ namespace
                 break;
             const auto s0 = std::chrono::steady_clock::now();
             ok = SubmitAndWait(vk);
-            gpuMs[pass] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+            gpuMs[(std::min)(pass, 1)] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+            if (ok && c.caveSequence && stats != nullptr)
+                stats->sequenceHash[pass] = Decode(output, target.mapped, static_cast<std::size_t>(width) * height, g_hdrWhite).hash;
         }
         std::printf("  record (uploads+draw) %.2f ms, sprites %u, submit->fence %.2f ms (first frame, uploads) / %.2f ms (steady, incl. clear+readback)\n",
             recordMs, renderer.LastSpriteCount(), gpuMs[0], gpuMs[1]);
@@ -610,7 +665,11 @@ namespace
         {
             stats->sprites = renderer.LastSpriteCount();
             stats->altars = renderer.LastAltarCount();
+            stats->hasCave = renderer.HasCave();
+            stats->caveDrawn = renderer.LastCaveDrawn();
         }
+        if (c.useCave)
+            std::printf("  cave: resources %s, drawn %s\n", renderer.HasCave() ? "yes" : "no", renderer.LastCaveDrawn() ? "yes" : "no");
 
         DecodedImage image;
         const std::vector<std::uint8_t>& rgb = image.rgb8;
@@ -784,7 +843,7 @@ namespace
         DestroyTarget(vk, target);
     }
 
-    // ------------------------------------------------------------------ pins and altar zones (docs/pins-altars.md 2.5)
+    // ------------------------------------------------------------------ pins and altar zones
 
     const std::uint8_t* PixelAt(const std::vector<std::uint8_t>& px, const RenderStats& st, int x, int y)
     {
@@ -1099,7 +1158,7 @@ namespace
         }
     }
 
-    // ------------------------------------------------------------------ loot menu (docs/loot-menu.md 4.6)
+    // ------------------------------------------------------------------ loot menu
 
     struct MenuCase
     {
@@ -1438,7 +1497,7 @@ namespace
         return ok && !vk.deviceLost;
     }
 
-    // ------------------------------------------------------------------ HDR10 (docs/minimap-build-27054636.md 8)
+    // ------------------------------------------------------------------ HDR10
 
     // Boxes (sprite mode 8) with known colours: the 10-bit codes in the middle of each.
     bool RenderPatches(Vk& vk, const float (*colors)[4], std::uint32_t count, const float background[3], float white, std::vector<std::uint32_t>& out)
@@ -1672,6 +1731,735 @@ namespace
             }
     }
 
+    // ------------------------------------------------------------------ cave view (docs/cave-map.md 6.2)
+
+    namespace CaveScene
+    {
+        constexpr float kFloorY = 760.0f, kLowerY = 750.0f;     // current floor and the one 10 m below
+
+        void Line(MinimapCaveMap::TrailStore& s, float x0, float z0, float x1, float z1, float y)
+        {
+            const float len = std::sqrt((x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0));
+            const int steps = (std::max)(1, static_cast<int>(len * 3.0f));
+            for (int i = 0; i <= steps; ++i)
+            {
+                const float t = static_cast<float>(i) / steps;
+                s.MarkCell(static_cast<std::int32_t>(std::floor(x0 + (x1 - x0) * t)), static_cast<std::int32_t>(std::floor(z0 + (z1 - z0) * t)),
+                    MinimapCaveMap::BandOf(y));
+            }
+        }
+
+        // A loop with a side branch, a second floor 10 m lower, one ladder, one mouth exit, one
+        // portal; the player (3746, 1429) stands on the loop.
+        void Basic(MinimapCaveMap::TrailStore& s)
+        {
+            const float cx = 3776.0f, cz = 1429.0f, r = 30.0f;
+            for (int i = 0; i < 72; ++i)
+            {
+                const float a0 = 6.28318531f * i / 72.0f, a1 = 6.28318531f * (i + 1) / 72.0f;
+                Line(s, cx + r * std::cos(a0), cz + r * std::sin(a0), cx + r * std::cos(a1), cz + r * std::sin(a1), kFloorY);
+            }
+            Line(s, 3806.0f, 1429.0f, 3840.0f, 1470.0f, kFloorY);              // side branch
+            Line(s, 3840.0f, 1470.0f, 3870.0f, 1475.0f, kFloorY);
+            Line(s, 3730.0f, 1405.0f, 3800.0f, 1395.0f, kLowerY);              // the floor below
+            Line(s, 3800.0f, 1395.0f, 3835.0f, 1420.0f, kLowerY);
+            s.AddStair(3803.0f, 1396.0f, kLowerY, kFloorY);                     // ladder between the floors
+            s.AddExit(3870.0f, kFloorY, 1475.0f, MinimapCaveMap::ExitMouth);    // the mouth at the branch end
+            s.AddExit(3725.0f, kFloorY, 1445.0f, MinimapCaveMap::ExitPortal);
+        }
+
+        // A Hollow Hall around (700.2, 250.4, 9900.1): a room loop, a corridor 10 m below, a stair, the portal.
+        void Hall(MinimapCaveMap::TrailStore& s)
+        {
+            Line(s, 680.0f, 9880.0f, 730.0f, 9880.0f, 250.0f);
+            Line(s, 730.0f, 9880.0f, 730.0f, 9925.0f, 250.0f);
+            Line(s, 730.0f, 9925.0f, 680.0f, 9925.0f, 250.0f);
+            Line(s, 680.0f, 9925.0f, 680.0f, 9880.0f, 250.0f);
+            Line(s, 680.0f, 9900.0f, 730.0f, 9900.0f, 250.0f);
+            Line(s, 730.0f, 9880.0f, 760.0f, 9850.0f, 240.0f);
+            s.AddStair(730.0f, 9880.0f, 240.0f, 250.0f);
+            s.AddExit(705.0f, 250.4f, 9905.0f, MinimapCaveMap::ExitPortal);
+        }
+
+        struct BlobUnderlay : MinimapCaveMap::CaveUnderlay
+        {
+            const char* Name() const override { return "test blob"; }
+            bool Fill(const MinimapCaveMap::RasterWindow& w, std::uint8_t* plane) override
+            {
+                for (std::uint32_t row = 0; row < w.size; ++row)
+                    for (std::uint32_t col = 0; col < w.size; ++col)
+                    {
+                        const float dx = (col - 150.0f) / 70.0f, dz = (row - 110.0f) / 40.0f;
+                        plane[row * w.size + col] = dx * dx + dz * dz <= 1.0f ? 255 : 0;
+                    }
+                return true;
+            }
+        };
+
+        // Floors (255) in a room and a corridor; rock walls (96) around the north half of the room only,
+        // so the image shows walled and open floor edges.
+        struct RoomsUnderlay : MinimapCaveMap::CaveUnderlay
+        {
+            const char* Name() const override { return "test rooms"; }
+            static bool Floor(int col, int row)
+            {
+                const float dx = (col - 150.0f) / 60.0f, dz = (row - 110.0f) / 34.0f;
+                const bool room = dx * dx + dz * dz <= 1.0f;
+                const bool corridor = col >= 60 && col <= 100 && std::abs(row - (110 + (100 - col))) <= 3;   // diagonal, 7 m wide
+                const bool hall = col >= 96 && col <= 100 && row >= 100 && row <= 120;
+                return room || corridor || hall;
+            }
+            bool Fill(const MinimapCaveMap::RasterWindow& w, std::uint8_t* plane) override
+            {
+                const int n = static_cast<int>(w.size);
+                for (int row = 0; row < n; ++row)
+                    for (int col = 0; col < n; ++col)
+                        plane[row * n + col] = Floor(col, row) ? 255 : 0;
+                for (int row = 1; row + 1 < n && row <= 110; ++row)
+                    for (int col = 1; col + 1 < n; ++col)
+                    {
+                        if (plane[row * n + col] != 0 || col < 88)
+                            continue;
+                        bool next = false;
+                        for (int dr = -1; dr <= 1; ++dr)
+                            for (int dc = -1; dc <= 1; ++dc)
+                                next = next || plane[(row + dr) * n + col + dc] == 255;
+                        if (next)
+                            plane[row * n + col] = 96;
+                    }
+                return true;
+            }
+        };
+
+        // The real plan's floor height at (x, z) nearest to yHint (m), or yHint when the cell has none.
+        float FloorAt(const MinimapCaveLayout::Reader& r, std::int32_t x, std::int32_t z, float yHint)
+        {
+            std::uint16_t e[8];
+            const std::uint32_t n = r.CellEntries(x, z, e, 8);
+            float best = yHint, bestD = 1e9f;
+            for (std::uint32_t i = 0; i < n && i < 8; ++i)
+            {
+                const float y = MinimapCaveLayout::EntryHeight(e[i]) * 0.5f;
+                if (std::fabs(y - yHint) < bestD)
+                {
+                    bestD = std::fabs(y - yHint);
+                    best = y;
+                }
+            }
+            return best;
+        }
+
+        // A walked trail on the real plan: the breadth-first path (4 neighbours, floor cells of the band
+        // y +- 3.5 m in the 256 m window) from (x0, z0) to the farthest cell at most maxSteps away, marked
+        // like the recorder does (1 m cells, the band of each cell's own floor height).
+        std::size_t TrailFromLayout(const MinimapCaveLayout::Reader& r, MinimapCaveMap::TrailStore& s, std::int32_t x0, std::int32_t z0, float y,
+            int maxSteps)
+        {
+            const int n = static_cast<int>(MinimapCaveMap::kRasterSize);
+            const std::int32_t westX = x0 - n / 2, northZ = z0 + n / 2;
+            std::vector<std::uint8_t> plane(static_cast<std::size_t>(n) * n);
+            r.Fill(westX, northZ, static_cast<std::uint32_t>(n), y, 3.5f, plane.data(), 255, 0);
+            std::vector<int> from(plane.size(), -2), depth(plane.size(), 0);
+            const int start = (northZ - 1 - z0) * n + (x0 - westX);
+            if (plane[static_cast<std::size_t>(start)] == 0)
+                return 0;
+            std::vector<int> queue{ start };
+            from[static_cast<std::size_t>(start)] = -1;
+            int farthest = start;
+            for (std::size_t q = 0; q < queue.size(); ++q)
+            {
+                const int i = queue[q];
+                if (depth[static_cast<std::size_t>(i)] > depth[static_cast<std::size_t>(farthest)])
+                    farthest = i;
+                if (depth[static_cast<std::size_t>(i)] >= maxSteps)
+                    continue;
+                const int row = i / n, col = i % n;
+                const int next[4][2] = { { row, col - 1 }, { row - 1, col }, { row, col + 1 }, { row + 1, col } };
+                for (const auto& nb : next)
+                {
+                    if (nb[0] < 2 || nb[1] < 2 || nb[0] >= n - 2 || nb[1] >= n - 2)
+                        continue;
+                    const int j = nb[0] * n + nb[1];
+                    if (plane[static_cast<std::size_t>(j)] == 0 || from[static_cast<std::size_t>(j)] != -2)
+                        continue;
+                    from[static_cast<std::size_t>(j)] = i;
+                    depth[static_cast<std::size_t>(j)] = depth[static_cast<std::size_t>(i)] + 1;
+                    queue.push_back(j);
+                }
+            }
+            std::size_t cells = 0;
+            for (int i = farthest; i >= 0; i = from[static_cast<std::size_t>(i)])
+            {
+                const std::int32_t x = westX + i % n, z = northZ - 1 - i / n;
+                s.MarkCell(x, z, MinimapCaveMap::BandOf(FloorAt(r, x, z, y)));
+                ++cells;
+            }
+            return cells;
+        }
+
+        struct Built
+        {
+            std::vector<std::uint8_t> rgba;
+            MinimapGpu::CaveFrame frame;
+            std::vector<MinimapGpu::CaveSprite> sprites;
+        };
+
+        Built Build(const MinimapCaveMap::TrailStore& store, float px, float pz, float floorY, MinimapCaveMap::CaveUnderlay* underlay = nullptr)
+        {
+            Built b;
+            MinimapCaveMap::RasterWindow w;
+            w.size = MinimapCaveMap::kRasterSize;
+            w.westX = static_cast<std::int32_t>(std::lround(px)) - static_cast<std::int32_t>(w.size / 2);
+            w.northZ = static_cast<std::int32_t>(std::lround(pz)) + static_cast<std::int32_t>(w.size / 2);
+            w.floorY = floorY;
+            b.rgba.assign(static_cast<std::size_t>(w.size) * w.size * 4u, 0);
+            std::vector<std::uint8_t> scratch(static_cast<std::size_t>(w.size) * w.size * 2u);
+            const int underlayResult = MinimapCaveMap::Rasterize(store, w, underlay, b.rgba.data(), scratch.data());
+            MinimapCaveMap::Sprite sprites[MinimapCaveMap::kMaxSprites];
+            const std::uint32_t n = MinimapCaveMap::BuildSprites(store, w, px, pz, sprites, MinimapCaveMap::kMaxSprites);
+            for (std::uint32_t i = 0; i < n; ++i)
+            {
+                MinimapGpu::CaveSprite cs;
+                cs.x = sprites[i].x; cs.z = sprites[i].z; cs.kind = sprites[i].kind;
+                b.sprites.push_back(cs);
+            }
+            b.frame.westX = static_cast<float>(w.westX);
+            b.frame.northZ = static_cast<float>(w.northZ);
+            b.frame.texelMetres = 1.0f;
+            b.frame.size = w.size;
+            b.frame.underlay = underlayResult == 1;
+            return b;
+        }
+
+        float Luma(const std::vector<std::uint8_t>& px, const RenderStats& st, float x, float y)
+        {
+            const std::uint8_t* p = PixelAt(px, st, static_cast<int>(std::floor(x)), static_cast<int>(std::floor(y)));
+            return p == nullptr ? -1.0f : 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+        }
+
+        // A screen point (offset from the centre) back to the world, the inverse of WorldToScreenOffset.
+        void ScreenToWorld(const Case& c, const RenderStats& st, float sx, float sy, float& x, float& z)
+        {
+            const float ch = std::cos(c.heading), sh = std::sin(c.heading);
+            const float nx = ch * sx - sh * sy, ny = sh * sx + ch * sy;
+            x = c.playerX + nx * st.unitsPerPixel;
+            z = c.playerZ - ny * st.unitsPerPixel;
+        }
+
+        bool Clear(const MinimapCaveMap::TrailStore& store, const std::vector<MinimapGpu::CaveSprite>& sprites, float x, float z)
+        {
+            for (int band = 100; band <= 400; ++band)
+                for (int dz = -5; dz <= 5; ++dz)
+                    for (int dx = -5; dx <= 5; ++dx)
+                        if (store.TestCell(static_cast<std::int32_t>(std::floor(x)) + dx, static_cast<std::int32_t>(std::floor(z)) + dz, band))
+                            return false;
+            for (const MinimapGpu::CaveSprite& s : sprites)
+                if (std::fabs(s.x - x) < 10.0f && std::fabs(s.z - z) < 10.0f)
+                    return false;
+            return true;
+        }
+    }
+
+    // One cave case and its surface twin (the same frame without the cave part). Returns false
+    // when it could not render.
+    bool RenderCaveCase(Vk& vk, const Inputs& in, const Case& c, bool trialMemory, const std::string& dir, bool caveFail,
+        const MinimapCaveMap::TrailStore* store, std::vector<std::uint8_t>& pixels, RenderStats& st, std::vector<std::uint8_t>* surfaceOut = nullptr)
+    {
+        const int linesBefore = g_caveUnavailableLines;
+        if (!RenderCase(vk, in, c, trialMemory, dir, &pixels, &st))
+        {
+            Check(false, ("rendered " + c.name).c_str());
+            return false;
+        }
+        const int renderers = g_output.hdr10 ? 2 : 1;          // HDR renders the SDR twin as well
+        Case twin = c;
+        twin.useCave = false;
+        twin.caveRaster = nullptr;
+        twin.caveSequence = false;
+        std::vector<std::uint8_t> surface;
+        RenderStats twinStats;
+        const bool twinOk = RenderCase(vk, in, twin, trialMemory, dir + "\\surface", &surface, &twinStats);
+        Check(twinOk, ("rendered the surface twin of " + c.name).c_str());
+        if (!twinOk)
+            return false;
+        if (surfaceOut != nullptr)
+            *surfaceOut = surface;
+        const float u = c.radiusPx / MinimapCoords::kDesignRadiusPx;
+        if (caveFail)
+        {
+            Check(!st.hasCave && !st.caveDrawn, ("--cave-fail: no cave resources, nothing drawn in " + c.name).c_str());
+            Check(g_caveUnavailableLines - linesBefore == 2 * renderers,
+                ("--cave-fail: one unavailable line per renderer in " + c.name).c_str());
+            Check(g_lastCaveUnavailable.find(g_caveFailReason) != std::string::npos && g_caveRendererLines == 0,
+                ("--cave-fail: the line names the stage (" + std::string(g_caveFailReason) + "), no renderer line in " + c.name).c_str());
+            if (c.caveSequence)
+                Check(st.sequenceHash[0] == st.sequenceHash[1] && st.sequenceHash[1] == st.sequenceHash[2],
+                    "--cave-fail: the cave frame of the sequence draws the surface");
+            else
+                Check(pixels == surface, ("--cave-fail: the cave frame draws exactly the surface in " + c.name).c_str());
+            return true;
+        }
+        Check(g_caveUnavailableLines == linesBefore, ("no cave unavailable line in " + c.name).c_str());
+        if (c.caveSequence)
+        {
+            std::printf("  sequence hashes %016llx %016llx %016llx\n", static_cast<unsigned long long>(st.sequenceHash[0]),
+                static_cast<unsigned long long>(st.sequenceHash[1]), static_cast<unsigned long long>(st.sequenceHash[2]));
+            Check(st.hasCave && st.sequenceHash[0] != 0 && st.sequenceHash[0] == st.sequenceHash[2] && st.sequenceHash[1] != st.sequenceHash[0],
+                "surface -> cave -> surface on one renderer: the last surface frame equals the first, the cave frame differs");
+            return true;
+        }
+        Check(st.hasCave && st.caveDrawn, ("LastCaveDrawn in " + c.name).c_str());
+
+        // sprites: the surface frame's plus 1 per stair chevron and 3 per exit inside R - 3u
+        std::uint32_t expected = 0;
+        for (const MinimapGpu::CaveSprite& s : c.caveSprites)
+        {
+            float x = 0.0f, y = 0.0f;
+            Project(c, st, s.x, s.z, x, y);
+            const float d = std::sqrt((x - st.centerX) * (x - st.centerX) + (y - st.centerY) * (y - st.centerY));
+            if (d <= c.radiusPx - 3.0f * u)
+                expected += s.kind <= 1 ? 1u : 3u;
+        }
+        std::printf("  sprites %u = surface %u + cave %u\n", st.sprites, twinStats.sprites, expected);
+        Check(st.sprites == twinStats.sprites + expected, ("sprites counted (surface + cave) in " + c.name).c_str());
+
+        // outside the disc, rim, drop shadow and badge: the same pixels as the surface frame
+        std::size_t outside = 0, changed = 0;
+        const float limit = c.radiusPx + 13.0f * u;
+        for (std::uint32_t y = 0; y < st.height; ++y)
+            for (std::uint32_t x = 0; x < st.width; ++x)
+            {
+                const float dx = x + 0.5f - st.centerX, dy = y + 0.5f - st.centerY;
+                if (dx * dx + dy * dy <= limit * limit)
+                    continue;
+                ++outside;
+                const std::size_t i = (static_cast<std::size_t>(y) * st.width + x) * 3u;
+                changed += (pixels[i] != surface[i] || pixels[i + 1] != surface[i + 1] || pixels[i + 2] != surface[i + 2]) ? 1 : 0;
+            }
+        Check(outside > 0 && changed == 0, ("outside the disc untouched in " + c.name).c_str());
+        Check(pixels != surface, ("the cave view differs from the surface in " + c.name).c_str());
+
+        // brightness (SDR outputs; HDR10 is covered by CompareWithSdr)
+        if (store != nullptr && !g_output.hdr10)
+        {
+            const float R = c.radiusPx;
+            const float offsets[][2] = { { -0.45f, 0.35f }, { 0.45f, 0.40f }, { -0.50f, -0.20f }, { 0.30f, 0.55f }, { -0.20f, 0.60f }, { 0.55f, -0.05f } };
+            int checked = 0;
+            for (const auto& o : offsets)
+            {
+                float x = 0.0f, z = 0.0f;
+                CaveScene::ScreenToWorld(c, st, o[0] * R, o[1] * R, x, z);
+                if (!CaveScene::Clear(*store, c.caveSprites, x, z))
+                    continue;
+                const float l = CaveScene::Luma(pixels, st, st.centerX + o[0] * R, st.centerY + o[1] * R);
+                std::printf("  rock at %.0f/%.0f: luma %.1f\n", x, z, l);
+                Check(l >= 0.0f && l < 48.0f, ("disc pixels away from the trail are darker than 48 in " + c.name).c_str());
+                if (++checked == 2)
+                    break;
+            }
+            Check(checked > 0, ("found a rock pixel to check in " + c.name).c_str());
+        }
+        return true;
+    }
+
+    void CheckLuma(const Case& c, const RenderStats& st, const std::vector<std::uint8_t>& pixels, float x, float z, float low, float high, const char* what)
+    {
+        if (g_output.hdr10)
+            return;
+        float px = 0.0f, py = 0.0f;
+        Project(c, st, x, z, px, py);
+        const float l = CaveScene::Luma(pixels, st, px, py);
+        std::printf("  %s at %.1f/%.1f (px %.0f/%.0f): luma %.1f\n", what, x, z, px, py, l);
+        Check(l > low && l < high, (std::string(what) + " in " + c.name).c_str());
+    }
+
+    // Isolated outlier pixels of a floor-plan case: a pixel whose luma (Rec. 709) lies more than 12
+    // outside the range of its 8 neighbours. A GatherBlue footprint that does not match the
+    // bilinear weights gives every pixel whose centre falls near a texel centre the class of a
+    // neighbouring texel: dots along the plan edges (ink on the parchment floor, light dots on walls
+    // and rock) that flicker as the heading changes. Counted inside 0.85 R, away from the player
+    // arrow (16 u) and the cave sprites (12 u). Checked (none allowed) where a 1 m texel covers at
+    // least 3 px; below that a one-texel island of the real plan (a lone floor or wall texel) and
+    // the trail's ink edge are themselves single pixels, so the count is only printed.
+    void CheckSpeckles(const Case& c, const RenderStats& st, const std::vector<std::uint8_t>& pixels)
+    {
+        const float u = c.radiusPx / MinimapCoords::kDesignRadiusPx;
+        const float outer = 0.85f * c.radiusPx, arrow = 16.0f * u, sprite = 12.0f * u;
+        const std::size_t w = st.width;
+        std::vector<float> luma(w * st.height);
+        for (std::size_t i = 0; i < luma.size(); ++i)
+            luma[i] = 0.2126f * pixels[i * 3] + 0.7152f * pixels[i * 3 + 1] + 0.0722f * pixels[i * 3 + 2];
+        std::vector<float> spriteXy;
+        for (const MinimapGpu::CaveSprite& s : c.caveSprites)
+        {
+            float x = 0.0f, y = 0.0f;
+            Project(c, st, s.x, s.z, x, y);
+            spriteXy.push_back(x);
+            spriteXy.push_back(y);
+        }
+        std::size_t dark = 0, light = 0;
+        int firstX = -1, firstY = -1;
+        for (std::uint32_t y = 1; y + 1 < st.height; ++y)
+            for (std::uint32_t x = 1; x + 1 < st.width; ++x)
+            {
+                const float dx = x + 0.5f - st.centerX, dy = y + 0.5f - st.centerY;
+                const float r2 = dx * dx + dy * dy;
+                if (r2 >= outer * outer || r2 < arrow * arrow)
+                    continue;
+                bool nearSprite = false;
+                for (std::size_t i = 0; i < spriteXy.size(); i += 2)
+                {
+                    const float sx = x + 0.5f - spriteXy[i], sy = y + 0.5f - spriteXy[i + 1];
+                    nearSprite = nearSprite || sx * sx + sy * sy < sprite * sprite;
+                }
+                if (nearSprite)
+                    continue;
+                float lo = 1e9f, hi = -1e9f;
+                for (int oy = -1; oy <= 1; ++oy)
+                    for (int ox = -1; ox <= 1; ++ox)
+                        if (ox != 0 || oy != 0)
+                        {
+                            const float l = luma[(y + oy) * w + (x + ox)];
+                            lo = (std::min)(lo, l);
+                            hi = (std::max)(hi, l);
+                        }
+                const float l = luma[y * w + x];
+                const bool isDark = l < lo - 12.0f, isLight = l > hi + 12.0f;
+                dark += isDark ? 1 : 0;
+                light += isLight ? 1 : 0;
+                if ((isDark || isLight) && firstX < 0)
+                {
+                    firstX = static_cast<int>(x);
+                    firstY = static_cast<int>(y);
+                }
+            }
+        const float pxPerTexel = 1.0f / st.unitsPerPixel;    // the cave raster has 1 m texels
+        const bool checked = pxPerTexel >= 3.0f;
+        std::printf("  speckles in %s: %zu isolated pixels (%zu dark, %zu light, first at px %d/%d), %.2f px per texel, %s\n", c.name.c_str(),
+            dark + light, dark, light, firstX, firstY, pxPerTexel, checked ? "checked" : "printed only");
+        if (checked)
+            Check(dark + light == 0, ("no isolated outlier pixels on the floor plan in " + c.name).c_str());
+    }
+
+    // A forced-view case against its Auto twin (the same frame with forcedView 0): every changed
+    // pixel lies within the badge (opposite the N badge, centre R + 1.5u, radius 6.2u, its shadow
+    // and the antialiasing), and the badge is there. SDR outputs also check its look: cave = a dark
+    // body with a light chevron, surface = a parchment body with a dark chevron.
+    void CheckBadge(const Case& c, const RenderStats& st, const std::vector<std::uint8_t>& pixels, const std::vector<std::uint8_t>& autoPixels,
+        bool caveBadge)
+    {
+        const float u = c.radiusPx / MinimapCoords::kDesignRadiusPx;
+        float nx = 0.0f, ny = 0.0f;
+        MinimapCoords::NorthDirectionOnScreen(c.heading, nx, ny);
+        const float bx = st.centerX - nx * (c.radiusPx + 1.5f * u), by = st.centerY - ny * (c.radiusPx + 1.5f * u);
+        const float limit = 6.2f * u + 0.8f * u + 0.8f * u + 2.0f;
+        std::size_t inside = 0, outside = 0;
+        float worst = 0.0f;
+        const bool sameSize = pixels.size() == autoPixels.size() && pixels.size() == static_cast<std::size_t>(st.width) * st.height * 3u;
+        for (std::uint32_t y = 0; sameSize && y < st.height; ++y)
+            for (std::uint32_t x = 0; x < st.width; ++x)
+            {
+                const std::size_t i = (static_cast<std::size_t>(y) * st.width + x) * 3u;
+                if (pixels[i] == autoPixels[i] && pixels[i + 1] == autoPixels[i + 1] && pixels[i + 2] == autoPixels[i + 2])
+                    continue;
+                const float d = std::sqrt((x + 0.5f - bx) * (x + 0.5f - bx) + (y + 0.5f - by) * (y + 0.5f - by));
+                worst = (std::max)(worst, d);
+                if (d <= limit)
+                    ++inside;
+                else
+                    ++outside;
+            }
+        const float disc = 3.14159265f * (6.2f * u) * (6.2f * u);
+        std::printf("  badge in %s: centre px %.1f/%.1f, %zu px changed within %.1f px, %zu outside (farthest %.1f px)\n", c.name.c_str(), bx, by,
+            inside, limit, outside, worst);
+        Check(sameSize && outside == 0, ("only the badge differs from the Auto frame in " + c.name).c_str());
+        Check(static_cast<float>(inside) > 0.6f * disc, ("the badge is drawn in " + c.name).c_str());
+        if (g_output.hdr10)
+            return;
+        // body: between the chevron and the rim, on the side the chevron does not point to
+        const float bodyY = caveBadge ? by - 3.6f * u : by + 3.6f * u;
+        const float body = CaveScene::Luma(pixels, st, bx, bodyY);
+        float glyphMin = 1e9f, glyphMax = -1e9f;
+        for (float oy = -2.0f * u; oy <= 2.0f * u; oy += 0.5f)
+            for (float ox = -1.0f * u; ox <= 1.0f * u; ox += 0.5f)
+            {
+                const float l = CaveScene::Luma(pixels, st, bx + ox, by + oy);
+                glyphMin = (std::min)(glyphMin, l);
+                glyphMax = (std::max)(glyphMax, l);
+            }
+        std::printf("  badge look in %s: body luma %.1f, glyph luma %.1f..%.1f\n", c.name.c_str(), body, glyphMin, glyphMax);
+        if (caveBadge)
+            Check(body >= 0.0f && body < 60.0f && glyphMax > 150.0f, ("forced cave badge: dark body, light chevron in " + c.name).c_str());
+        else
+            Check(body > 150.0f && glyphMin >= 0.0f && glyphMin < 90.0f, ("forced surface badge: parchment body, dark chevron in " + c.name).c_str());
+    }
+
+    void RunCaveCases(Vk& vk, const Inputs& in, bool trialMemory, const std::string& dir, bool caveFail)
+    {
+        std::printf("cave view cases -> %s%s\n", dir.c_str(), caveFail ? " (--cave-fail)" : "");
+        CreateDirectoryA(dir.c_str(), nullptr);
+        CreateDirectoryA((dir + "\\surface").c_str(), nullptr);
+        if (g_output.hdr10)
+        {
+            CreateDirectoryA((dir + "\\sdr").c_str(), nullptr);
+            CreateDirectoryA((dir + "\\surface\\sdr").c_str(), nullptr);
+        }
+        using MinimapGpu::MarkerKind;
+        MinimapCaveMap::TrailStore basic, hall;
+        CaveScene::Basic(basic);
+        CaveScene::Hall(hall);
+        CaveScene::BlobUnderlay blob;
+        const CaveScene::Built upper = CaveScene::Build(basic, 3746.0f, 1429.0f, CaveScene::kFloorY);
+        const CaveScene::Built lower = CaveScene::Build(basic, 3765.0f, 1400.0f, CaveScene::kLowerY);
+        const CaveScene::Built inHall = CaveScene::Build(hall, 700.2f, 9900.1f, 250.4f);
+        const CaveScene::Built withUnderlay = CaveScene::Build(basic, 3746.0f, 1429.0f, CaveScene::kFloorY, &blob);
+        const std::vector<std::uint8_t> empty(static_cast<std::size_t>(MinimapGpu::kCaveRasterSize) * MinimapGpu::kCaveRasterSize * 4u, 0);
+        std::printf("  synthetic trail: %zu chunks, %zu stairs, %zu exits; sprites upper %zu, lower %zu, hall %zu\n", basic.chunks().size(),
+            basic.stairs().size(), basic.exits().size(), upper.sprites.size(), lower.sprites.size(), inHall.sprites.size());
+        Check(upper.sprites.size() == 3 && lower.sprites.size() == 3 && inHall.sprites.size() == 2 && withUnderlay.frame.underlay,
+            "cave scene: ladder (down from the upper floor, up from the lower), mouth and portal; the underlay filled B");
+
+        const auto make = [&](const char* name, const CaveScene::Built& b, int zoom, float radius)
+        {
+            Case c;
+            c.name = name;
+            c.zoomStep = zoom;
+            c.radiusPx = radius;
+            c.pad = radius > 200.0f ? 40 : 0;
+            c.noMarkers = true;                             // the dllmain filter drops the world-map markers
+            c.useCave = true;
+            c.caveRaster = b.rgba.data();
+            c.cave = b.frame;
+            c.caveSprites = b.sprites;
+            return c;
+        };
+        std::vector<std::uint8_t> px;
+        RenderStats st;
+        std::vector<std::uint8_t> autoCave[2], autoSurface[2];  // cave_basic_1x / 3x and their surface twins (the badge cases)
+
+        Case c = make("cave_basic_1x.png", upper, 6, 125.0f);
+        if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st, &autoSurface[0]) && !caveFail)
+        {
+            CheckLuma(c, st, px, 3776.5f, 1459.5f, 150.0f, 256.0f, "a current-floor path is lighter than 150");
+            CheckLuma(c, st, px, 3740.5f, 1403.5f, 48.0f, 150.0f, "the lower-floor path lies between 48 and 150");
+        }
+        autoCave[0] = px;
+        c = make("cave_basic_3x.png", upper, 6, 375.0f);
+        if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st, &autoSurface[1]) && !caveFail)
+        {
+            CheckLuma(c, st, px, 3776.5f, 1459.5f, 150.0f, 256.0f, "a current-floor path is lighter than 150");
+            CheckLuma(c, st, px, 3740.5f, 1403.5f, 48.0f, 150.0f, "the lower-floor path lies between 48 and 150");
+        }
+        autoCave[1] = px;
+        c = make("cave_lower_floor_1x.png", lower, 6, 125.0f);
+        c.playerX = 3765.0f; c.playerZ = 1400.0f;
+        if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st) && !caveFail)
+        {
+            CheckLuma(c, st, px, 3740.5f, 1403.5f, 150.0f, 256.0f, "the lower floor is now the current one (lighter than 150)");
+            CheckLuma(c, st, px, 3776.5f, 1459.5f, 48.0f, 150.0f, "the upper loop is now another floor (48..150)");
+        }
+        c = make("cave_hall_1x.png", inHall, 6, 125.0f);
+        c.playerX = 700.2f; c.playerZ = 9900.1f;
+        if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &hall, px, st) && !caveFail)
+            CheckLuma(c, st, px, 730.5f, 9905.5f, 150.0f, 256.0f, "a hall path is lighter than 150");
+        c = make("cave_markers_1x.png", upper, 6, 125.0f);
+        c.extraMarkers.push_back(MakeMarker(c.playerX + 18.0f, c.playerZ - 12.0f, MarkerKind::Death, 0));
+        c.extraMarkers.push_back(MakeMarker(c.playerX + 300.0f, c.playerZ + 200.0f, MarkerKind::CustomPin,
+            MinimapGpu::MarkerRimClamp | MinimapGpu::MarkerNoCap));
+        c.extraMarkers.push_back(MakeMarker(c.playerX - 22.0f, c.playerZ + 26.0f, MarkerKind::Waypoint, MinimapGpu::MarkerPulse | MinimapGpu::MarkerRimClamp));
+        c.timeSeconds = 0.9f;
+        RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st);
+        {
+            CaveScene::Built none;
+            none.frame = upper.frame;
+            c = make("cave_empty_1x.png", none, 6, 125.0f);
+            c.caveRaster = empty.data();
+            const MinimapCaveMap::TrailStore nothing;
+            RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &nothing, px, st);
+        }
+        c = make("cave_underlay_1x.png", withUnderlay, 6, 125.0f);
+        RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, nullptr, px, st);
+        c = make("cave_zoom5_1x.png", upper, 5, 125.0f);
+        RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st);
+        c = make("cave_zoom9_1x.png", upper, 9, 125.0f);
+        RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st);
+        c = make("cave_tail_1x.png", upper, 6, 125.0f);
+        c.cave.tail = true; c.cave.tailX = 3736.0f; c.cave.tailZ = 1452.0f;
+        if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, nullptr, px, st) && !caveFail)
+            CheckLuma(c, st, px, 3741.0f, 1440.5f, 150.0f, 256.0f, "the live tail is a path (lighter than 150)");
+        if (g_output.format == VK_FORMAT_R8G8B8A8_UNORM)
+        {
+            c = make("cave_basic_srgb_1x.png", upper, 6, 125.0f);
+            c.srgbTarget = true;
+            if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st) && !caveFail)
+                CheckLuma(c, st, px, 3776.5f, 1459.5f, 150.0f, 256.0f, "a current-floor path is lighter than 150 (sRGB target)");
+        }
+        c = make("cave_sequence_1x.png", upper, 6, 125.0f);
+        c.caveSequence = true;
+        RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, nullptr, px, st);
+
+        // ---- forced view (the cave view key, docs/cave-map.md 1.1): the badge opposite the N badge.
+        //      Forced cave: the cave_basic frame plus the badge (its surface twin carries the badge too);
+        //      forced surface: cave_basic's surface twin plus the badge.
+        for (int k = 0; k < 2; ++k)
+        {
+            const float radius = k == 0 ? 125.0f : 375.0f;
+            c = make(k == 0 ? "cave_forced_cave_1x.png" : "cave_forced_cave_3x.png", upper, 6, radius);
+            c.forcedView = 2;
+            std::vector<std::uint8_t> twinPx;
+            if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, &basic, px, st, &twinPx) && !caveFail)
+            {
+                CheckBadge(c, st, px, autoCave[k], true);
+                CheckBadge(c, st, twinPx, autoSurface[k], true);
+            }
+            Case s = make(k == 0 ? "cave_forced_surface_1x.png" : "cave_forced_surface_3x.png", upper, 6, radius);
+            s.useCave = false;
+            s.caveRaster = nullptr;
+            s.forcedView = 1;
+            RenderStats sst;
+            std::vector<std::uint8_t> spx;
+            const bool ok = RenderCase(vk, in, s, trialMemory, dir + "\\surface", &spx, &sst);
+            Check(ok, ("rendered " + s.name).c_str());
+            if (ok && !caveFail)
+                CheckBadge(s, sst, spx, autoSurface[k], false);
+        }
+
+        // ---- floor plan (cave_layout): the underlay drawn as walkable floor with rock walls
+        CaveScene::RoomsUnderlay rooms;
+        const CaveScene::Built withRooms = CaveScene::Build(basic, 3746.0f, 1429.0f, CaveScene::kFloorY, &rooms);
+        Check(withRooms.frame.underlay, "cave scene: the rooms underlay filled B");
+        const auto texelWorld = [](const CaveScene::Built& b, int col, int row, float& x, float& z) {
+            x = b.frame.westX + col + 0.5f;
+            z = b.frame.northZ - 1.0f - row + 0.5f;
+        };
+        for (const float radius : { 125.0f, 375.0f })
+        {
+            c = make(radius > 200.0f ? "cave_layout_synth_3x.png" : "cave_layout_synth_1x.png", withRooms, 6, radius);
+            if (RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, nullptr, px, st) && !caveFail)
+            {
+                float fx = 0.0f, fz = 0.0f, wx = 0.0f, wz = 0.0f, rx = 0.0f, rz = 0.0f;
+                texelWorld(withRooms, 180, 95, fx, fz);     // room floor, 9 m outside the loop
+                texelWorld(withRooms, 150, 75, wx, wz);     // the wall at the room's north edge
+                texelWorld(withRooms, 200, 140, rx, rz);    // rock south-east of the room
+                CheckLuma(c, st, px, fx, fz, 60.0f, 150.0f, "a plan floor is parchment between 60 and 150 (lighter than rock, darker than a path)");
+                CheckLuma(c, st, px, wx, wz, -1.0f, 30.0f, "a plan wall is a dark edge (darker than 30)");
+                CheckLuma(c, st, px, rx, rz, -1.0f, 48.0f, "rock without plan stays darker than 48");
+                CheckLuma(c, st, px, 3776.5f, 1459.5f, 150.0f, 256.0f, "a current-floor path on the plan is lighter than 150");
+                CheckSpeckles(c, st, px);
+            }
+        }
+
+        MinimapCaveLayout::LoadResult loaded;
+        MinimapCaveLayout::LoadFile({ g_cavesPath }, loaded);
+        MinimapCaveLayout::Provider plan;
+        std::string planError;
+        const bool havePlan = loaded.kind == MinimapCaveLayout::LoadResult::Kind::Ok && plan.AdoptForTest(std::move(loaded.bytes), planError);
+        std::printf("  floor plan %s: %s\n", g_cavesPath.c_str(), havePlan ? "loaded" : (loaded.reason + " " + planError).c_str());
+        Check(havePlan, "the floor plan (--caves) loads and validates");
+        if (havePlan)
+        {
+            struct Spot { const char* name; float x, y, z; int zoom; float radius; MinimapCaveLayout::Mode mode; int steps; };
+            const Spot spots[] = {
+                { "cave_layout_nomad_1x.png", 1700.5f, 412.5f, 9934.5f, 6, 125.0f, MinimapCaveLayout::Mode::Full, 60 },
+                { "cave_layout_nomad_zoom5_1x.png", 1700.5f, 412.5f, 9934.5f, 5, 125.0f, MinimapCaveLayout::Mode::Full, 60 },
+                { "cave_layout_nomad_zoom9_1x.png", 1700.5f, 412.5f, 9934.5f, 9, 125.0f, MinimapCaveLayout::Mode::Full, 60 },
+                { "cave_layout_nomad_cross_3x.png", 1500.5f, 380.5f, 9934.5f, 6, 375.0f, MinimapCaveLayout::Mode::Full, 80 },
+                { "cave_layout_scavenger_1x.png", 5900.5f, 760.5f, 1495.5f, 6, 125.0f, MinimapCaveLayout::Mode::Full, 70 },
+                { "cave_layout_scavenger_near_1x.png", 5900.5f, 760.5f, 1495.5f, 6, 125.0f, MinimapCaveLayout::Mode::Near, 70 },
+                { "cave_layout_temple_1x.png", 5449.5f, 920.5f, 2421.5f, 6, 125.0f, MinimapCaveLayout::Mode::Full, 70 },
+            };
+            for (const Spot& spot : spots)
+            {
+                plan.SetMode(spot.mode);
+                MinimapCaveMap::TrailStore walked;
+                const std::size_t cells = CaveScene::TrailFromLayout(plan.GetReader(), walked, static_cast<std::int32_t>(std::floor(spot.x)),
+                    static_cast<std::int32_t>(std::floor(spot.z)), spot.y, spot.steps);
+                const CaveScene::Built b = CaveScene::Build(walked, spot.x, spot.z, spot.y, &plan);
+                std::printf("  %s: trail %zu cells, underlay %s\n", spot.name, cells, b.frame.underlay ? "on" : "off");
+                Check(cells > 20 && b.frame.underlay, (std::string("a walked trail and the plan in ") + spot.name).c_str());
+                c = make(spot.name, b, spot.zoom, spot.radius);
+                c.playerX = spot.x;
+                c.playerZ = spot.z;
+                if (!RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, nullptr, px, st) || caveFail)
+                    continue;
+                // the raster holds floors of the plan
+                std::size_t planTexels = 0;
+                for (std::size_t i = 0; i < b.rgba.size() / 4; ++i)
+                    planTexels += b.rgba[i * 4 + 2] == 255 ? 1 : 0;
+                std::printf("  plan texels in the raster: %zu\n", planTexels);
+                Check(planTexels > 300, (std::string("the plan has floor texels in ") + spot.name).c_str());
+                CheckSpeckles(c, st, px);
+            }
+            // the Nomad ramp: west of x 1548 the passage at z 9934 lies in the band 377..384 m of a
+            // player at 380.5 m, the cell 1548 (384.5 m) is the next step of the ramp above the band:
+            // a continuation texel (B 40, drawn as a fade), not a wall (B 96, the dark ink line). The
+            // hall's real wall at 1539/9945 stays a wall.
+            {
+                plan.SetMode(MinimapCaveLayout::Mode::Full);
+                MinimapCaveMap::TrailStore walked;
+                const std::size_t cells = CaveScene::TrailFromLayout(plan.GetReader(), walked, 1520, 9934, 380.5f, 12);
+                const CaveScene::Built b = CaveScene::Build(walked, 1540.5f, 9934.5f, 380.5f, &plan);
+                const auto planB = [&](std::int32_t x, std::int32_t z) {
+                    const std::int32_t col = x - static_cast<std::int32_t>(b.frame.westX), row = static_cast<std::int32_t>(b.frame.northZ) - 1 - z;
+                    return b.rgba[(static_cast<std::size_t>(row) * MinimapCaveMap::kRasterSize + static_cast<std::size_t>(col)) * 4 + 2];
+                };
+                std::size_t cont = 0;
+                for (std::size_t i = 0; i < b.rgba.size() / 4; ++i)
+                    cont += b.rgba[i * 4 + 2] == MinimapCaveLayout::kContinueValue ? 1 : 0;
+                std::printf("  cave_layout_nomad_ramp: trail %zu cells, B 1547/9934 %d, 1548/9934 %d, 1549/9934 %d, 1539/9945 %d, %zu continuation texels\n",
+                    cells, planB(1547, 9934), planB(1548, 9934), planB(1549, 9934), planB(1539, 9945), cont);
+                Check(b.frame.underlay && planB(1547, 9934) == 255 && planB(1548, 9934) == MinimapCaveLayout::kContinueValue && planB(1549, 9934) == 0,
+                    "the Nomad ramp: the last in-band step is floor, the next one up a continuation, then rock");
+                Check(planB(1539, 9945) == MinimapCaveLayout::kWallValue, "the Nomad ramp: the hall wall at 1539/9945 is still a wall");
+                for (const float radius : { 125.0f, 375.0f })
+                {
+                    c = make(radius > 200.0f ? "cave_layout_nomad_ramp_3x.png" : "cave_layout_nomad_ramp_1x.png", b, 9, radius);
+                    c.playerX = 1540.5f;
+                    c.playerZ = 9934.5f;
+                    if (!RenderCaveCase(vk, in, c, trialMemory, dir, caveFail, nullptr, px, st) || caveFail)
+                        continue;
+                    CheckLuma(c, st, px, 1544.5f, 9934.5f, 60.0f, 150.0f, "the ramp's in-band floor is plan parchment (60..150)");
+                    CheckLuma(c, st, px, 1548.5f, 9934.5f, 30.0f, 75.0f, "the ramp above the band fades out (30..75, not inked like a wall)");
+                    CheckLuma(c, st, px, 1548.5f, 9930.5f, 30.0f, 75.0f, "the ramp above the band fades out at 1548/9930 too");
+                    CheckLuma(c, st, px, 1539.5f, 9945.5f, -1.0f, 30.0f, "the hall wall at 1539/9945 is a dark ink line (darker than 30)");
+                    CheckSpeckles(c, st, px);
+                }
+            }
+            // near: a floor of the plan farther than 24 m from the walked cells is not drawn
+            MinimapCaveMap::TrailStore walked;
+            CaveScene::TrailFromLayout(plan.GetReader(), walked, 5900, 1495, 760.5f, 70);
+            plan.SetMode(MinimapCaveLayout::Mode::Full);
+            const CaveScene::Built full = CaveScene::Build(walked, 5900.5f, 1495.5f, 760.5f, &plan);
+            plan.SetMode(MinimapCaveLayout::Mode::Near);
+            const CaveScene::Built nearOnly = CaveScene::Build(walked, 5900.5f, 1495.5f, 760.5f, &plan);
+            std::size_t fullTexels = 0, nearTexels = 0, nearFar = 0;
+            const int n = static_cast<int>(MinimapCaveMap::kRasterSize);
+            std::vector<int> trail;
+            for (int j = 0; j < n * n; ++j)
+                if (nearOnly.rgba[static_cast<std::size_t>(j) * 4] == 255)
+                    trail.push_back(j);
+            for (int i = 0; i < n * n; ++i)
+            {
+                fullTexels += full.rgba[static_cast<std::size_t>(i) * 4 + 2] != 0 ? 1 : 0;
+                if (nearOnly.rgba[static_cast<std::size_t>(i) * 4 + 2] == 0)
+                    continue;
+                ++nearTexels;
+                int best = 1 << 30;
+                for (const int j : trail)
+                {
+                    const int dx = j % n - i % n, dz = j / n - i / n;
+                    best = (std::min)(best, dx * dx + dz * dz);
+                }
+                nearFar += best > 25 * 25 ? 1 : 0;
+            }
+            std::printf("  near: %zu of %zu plan texels kept, %zu farther than 25 m from the trail\n", nearTexels, fullTexels, nearFar);
+            Check(nearTexels > 0 && nearTexels < fullTexels && nearFar == 0, "cave_layout near keeps only the plan within 24 m of the walked trail");
+            plan.Shutdown(1000);
+        }
+        Check(g_caveRendererLines == 0, "no \"Pergament renderer:\" line about the cave resources");
+        std::printf("cave view cases done (%d unavailable line%s)\n", g_caveUnavailableLines, g_caveUnavailableLines == 1 ? "" : "s");
+    }
+
     std::string ArgValue(int argc, char** argv, const char* name, const std::string& fallback)
     {
         for (int i = 1; i + 1 < argc; ++i)
@@ -1718,6 +2506,18 @@ int main(int argc, char** argv)
     const bool menuOnly = HasFlag(argc, argv, "--menu-only");
     const bool menu = menuOnly || HasFlag(argc, argv, "--menu");
     const std::string menuDir = ArgValue(argc, argv, "--menu-outdir", outDir + "\\menu");
+    const std::string caveDir = ArgValue(argc, argv, "--cave-outdir", outDir + "\\cave");
+    g_cavesPath = ArgValue(argc, argv, "--caves", assets + "\\embervale_caves.bin");
+    const bool caveFailLate = HasFlag(argc, argv, "--cave-fail-late");
+    const bool caveFailHelper = HasFlag(argc, argv, "--cave-fail-helper");
+    const bool caveFail = HasFlag(argc, argv, "--cave-fail") || caveFailLate || caveFailHelper;
+    if (caveFail)
+    {
+        MinimapGpu::Renderer::SetCaveFailForTest(caveFailLate ? MinimapGpu::Renderer::kCaveFailLate :
+            caveFailHelper ? MinimapGpu::Renderer::kCaveFailHelper : MinimapGpu::Renderer::kCaveFailEarly);
+        g_caveFailReason = caveFailLate ? "reason=test (late cave fail)" :
+            caveFailHelper ? "reason=staging buffer (test (helper detail for cave upload))" : "reason=test (cave fail)";
+    }
     CreateDirectoryA(outDir.c_str(), nullptr);
     for (const std::string& dir : { outDir, pinsDir })
         if (g_output.hdr10 && (CreateDirectoryA(dir.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS))
@@ -1949,6 +2749,9 @@ int main(int argc, char** argv)
             g_hdrErrors.size(), sum.mean, sum.p99, sum.worst, sum.over8, sum.over24);
         Check(!g_hdrErrors.empty() && sum.mean <= 1.5 && sum.over8 <= 1.0, "HDR vs SDR: mean of means <= 1.5, average share over 8 <= 1 %");
     }
+    // After every other case, so their order and output stay as they were.
+    if (extra && !menuOnly && !vk.deviceLost)
+        RunCaveCases(vk, in, trialMemory, caveDir, caveFail);
 
     DestroyVulkan(vk);
     std::printf("%s (%d failure%s)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures, g_failures == 1 ? "" : "s");

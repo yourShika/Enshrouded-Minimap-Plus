@@ -8,6 +8,8 @@
 #include "rework/live_altars.h"
 #include "rework/map_layers.h"
 #include "rework/cave_detect.h"
+#include "rework/cave_map.h"
+#include "rework/cave_layout.h"
 #include "rework/gpu_minimap.h"
 #include "rework/gpu_menu.h"
 #include "rework/minimap_shaders_spv.h"
@@ -1140,6 +1142,11 @@ namespace
         std::uint64_t fogVersion = 0;               // 0 = nothing uploaded; the fog module starts at 1
         std::vector<MinimapGpu::MarkerInput> markerScratch;
         std::vector<MinimapGpu::AltarZoneInput> altarScratch;
+        // Cave view (docs/cave-map.md 3.5): fixed size, no allocation per frame.
+        std::uint64_t caveVersion = 0;              // raster copied into this renderer (0 = none)
+        float caveWestX = 0.0f, caveNorthZ = 0.0f;  // window of that raster
+        MinimapCaveMap::PresentFrame cavePresent;   // the last present copy (reused on contention)
+        std::array<MinimapGpu::CaveSprite, MinimapGpu::kMaxCaveSprites> caveSprites{};
         // Loot menu (docs/loot-menu.md 4.4): created on the first frame that draws the menu,
         // so a session that never opens it allocates nothing. Independent of map_style and of
         // the Pergament renderer; a failure leaves the minimap untouched.
@@ -1391,6 +1398,21 @@ namespace
     std::atomic<bool> g_debugRevealMap{ false };
     // cave_detect_log: log-only cave and Hollow Halls detector (docs/cave-detect.md).
     std::atomic<bool> g_caveDetectLog{ true };
+    // Cave map (docs/cave-map.md): the cave view, its key and zoom. g_caveViewShown is the view
+    // actually drawn (cave map active, view shown, renderer with cave resources); zoom keys read it.
+    std::atomic<bool> g_caveMapEnabled{ true };
+    std::atomic<bool> g_caveMapSave{ true };
+    std::atomic<UINT> g_caveViewKey{ VK_F7 };
+    std::atomic<std::uint32_t> g_caveViewKeyRawHash{ 0 };
+    std::atomic<std::uint32_t> g_caveWorldHash{ 0 };
+    std::atomic<int> g_caveZoomStep{ MinimapCaveMap::kDefaultZoom };
+    std::atomic<bool> g_caveViewShown{ false };
+    std::atomic<int> g_caveRendererState{ 0 };      // 0 pending, 1 cave resources, 2 unavailable
+    // cave_layout (docs/cave-map.md, floor plan): full / near / off. The provider is created by the
+    // Update thread on the first cave map service and freed only by Unload (after its loader ended).
+    std::atomic<int> g_caveLayoutMode{ static_cast<int>(MinimapCaveLayout::Mode::Full) };
+    MinimapCaveLayout::Provider* g_caveLayout = nullptr;
+    MinimapCaveMap::WorldKeyWait g_caveKeyWait;      // Update thread: online without a world key since, the 60 s full read
     // Marked point and altar zones (docs/pins-altars.md, section 3.1).
     std::atomic<bool> g_showPinHighlight{ true };
     std::atomic<bool> g_pinRimClamp{ true };
@@ -2005,6 +2027,21 @@ namespace
         const bool caveLog = ParseConfigBoolean(configuredCaveLog, true);
         const bool previousCaveLog = g_caveDetectLog.exchange(caveLog);
         MinimapCave::SetEnabled(caveLog);
+        std::string configuredCaveMap = "true", configuredCaveViewKey = "F7", configuredCaveWorld = "", configuredCaveSave = "true";
+        std::string configuredCaveLayout = "full";
+        readOption("cave_map", configuredCaveMap);
+        readOption("cave_view_key", configuredCaveViewKey);
+        readOption("cave_world", configuredCaveWorld);
+        readOption("cave_map_save", configuredCaveSave);
+        readOption("cave_layout", configuredCaveLayout);
+        bool caveLayoutValid = true;
+        const MinimapCaveLayout::Mode caveLayout = MinimapCaveLayout::ParseMode(configuredCaveLayout, &caveLayoutValid);
+        const int previousCaveLayout = g_caveLayoutMode.exchange(static_cast<int>(caveLayout));
+        const bool caveMap = ParseConfigBoolean(configuredCaveMap, true);
+        const bool caveSave = ParseConfigBoolean(configuredCaveSave, true);
+        const std::string caveWorld = MinimapCaveMap::SanitizeWorldKey(configuredCaveWorld);
+        const bool previousCaveMap = g_caveMapEnabled.exchange(caveMap);
+        const bool previousCaveSave = g_caveMapSave.exchange(caveSave);
         std::string configuredLootMenuKey = "F9";
         readOption("loot_menu_key", configuredLootMenuKey);
         std::string configuredPinHighlight = "true", configuredPinRimClamp = "true", configuredPinRimTicks = "3";
@@ -2069,6 +2106,29 @@ namespace
         const UINT lootMenuKey = static_cast<UINT>(LootMenu::ResolveMenuKey(configuredLootMenuKey.c_str(),
             static_cast<std::uint32_t>(toggleKey), &lootMenuKeyFellBack));
         const UINT previousLootMenuKey = g_lootMenuKey.exchange(lootMenuKey);
+        // cave_view_key (docs/cave-map.md 1.1): F1, F12, Numpad *, the toggle key, the effective
+        // loot menu key and unknown names fall back to F7, or F6 when F7 is taken.
+        bool caveViewKeyFellBack = false;
+        const UINT caveViewKey = static_cast<UINT>(MinimapCaveMap::ResolveViewKey(LootMenu::ParseKeyName(configuredCaveViewKey.c_str()),
+            static_cast<std::uint32_t>(toggleKey), static_cast<std::uint32_t>(lootMenuKey), &caveViewKeyFellBack));
+        const UINT previousCaveViewKey = g_caveViewKey.exchange(caveViewKey);
+        {
+            std::uint32_t hash = 2166136261u;
+            for (const char ch : configuredCaveViewKey)
+                hash = (hash ^ static_cast<std::uint8_t>(ch)) * 16777619u;
+            hash = (hash ^ caveViewKey) * 16777619u;
+            const std::uint32_t previousHash = g_caveViewKeyRawHash.exchange(hash);
+            if (caveViewKeyFellBack && previousHash != hash)
+            {
+                char line[MinimapCaveMap::kLineSize];
+                MinimapCaveMap::FormatKeyLine(line, sizeof(line), configuredCaveViewKey.c_str(), caveViewKey);
+                Log(line);
+            }
+        }
+        std::uint32_t caveWorldHash = 2166136261u;
+        for (const char ch : caveWorld)
+            caveWorldHash = (caveWorldHash ^ static_cast<std::uint8_t>(ch)) * 16777619u;
+        const std::uint32_t previousCaveWorldHash = g_caveWorldHash.exchange(caveWorldHash);
         {
             std::uint32_t hash = 2166136261u;
             for (const char ch : configuredLootMenuKey)
@@ -2101,6 +2161,18 @@ namespace
         MinimapWaypoint::SetEnabled(showWaypoints);
         MinimapAltars::SetEnabled(altarZones && pergamentStyle);
         MinimapAltars::SetFallbackEdge(static_cast<float>(altarFallback));
+        {
+            // Cave map (docs/cave-map.md 5.1): Pergament only; switches the detector's sample ring.
+            MinimapCaveMap::Config cave;
+            cave.enabled = caveMap;
+            cave.pergament = pergamentStyle;
+            cave.save = caveSave;
+            cave.log = caveLog;
+            cave.debug = debugLogging;
+            cave.world = caveWorld;
+            cave.viewKey = caveViewKey;
+            MinimapCaveMap::SetConfig(cave);
+        }
         if (!forceLog &&
             previous == static_cast<int>(placement) &&
             previousToggleKey == toggleKey &&
@@ -2118,7 +2190,9 @@ namespace
             previousPinHighlight == pinHighlight && previousPinRimClamp == pinRimClamp &&
             previousPinRimTicks == pinRimTicks && previousAltarZones == altarZones &&
             previousAltarFallback == altarFallback && previousLiveHooks == liveHooks &&
-            previousLootMenuKey == lootMenuKey && previousCaveLog == caveLog)
+            previousLootMenuKey == lootMenuKey && previousCaveLog == caveLog &&
+            previousCaveMap == caveMap && previousCaveViewKey == caveViewKey && previousCaveSave == caveSave &&
+            previousCaveWorldHash == caveWorldHash && previousCaveLayout == static_cast<int>(caveLayout))
         {
             return;
         }
@@ -2164,7 +2238,13 @@ namespace
             << " | live_hooks=" << (liveHooks ? "on" : "off")
             << (g_liveHooksDecided && liveHooks != g_liveHooksLoaded ? " (restart needed)" : "")
             << " | debug_reveal_map=" << (revealMap ? "on (WARNING: debug only, unexplored areas are shown)" : "off")
-            << " | cave_detect_log=" << (caveLog ? "on" : "off");
+            << " | cave_detect_log=" << (caveLog ? "on" : "off")
+            << " | cave_map=" << (caveMap ? "on" : "off") << (caveMap && !pergamentStyle ? " (pergament only)" : "")
+            << " | cave_view_key=" << MinimapCaveMap::KeyName(caveViewKey)
+            << " | cave_world=" << (caveWorld.empty() ? "auto" : caveWorld)
+            << " | cave_map_save=" << (caveSave ? "on" : "off")
+            << " | cave_layout=" << MinimapCaveLayout::ModeName(caveLayout)
+            << (caveLayoutValid ? "" : " (unknown value, full used)");
         Log(oss.str());
     }
 
@@ -2895,6 +2975,32 @@ namespace
         return latest;
     }
 
+    void CaveMapLogSink(const char* line)
+    {
+        if (line != nullptr)
+            Log(line);
+    }
+
+    // Cave map world key (docs/cave-map.md 2.5), Update thread, from PollGameSessionLog while the
+    // session is online: the game log's local save slot or Client_Online; after 60 s without
+    // either, one full read of the log (cap 16 MB), else "default" (MinimapCaveMap::ResolveWorldKey,
+    // tested in cave_map_test). cave_world wins (the module).
+    bool ReadFullGameLog(void*, std::string& text)
+    {
+        return ReadFileTail(g_gameLogPath, 16u * 1024u * 1024u, text);
+    }
+
+    void ServiceCaveWorldKey(const std::string& tail, DWORD now)
+    {
+        if (!MinimapCaveMap::IsActive() || MinimapCaveMap::HasWorldKey())
+            return;
+        std::string key;
+        const MinimapCaveMap::KeySource source = MinimapCaveMap::ResolveWorldKey(tail.data(), tail.size(), static_cast<std::uint32_t>(now),
+            g_caveKeyWait, &ReadFullGameLog, nullptr, key);
+        if (source != MinimapCaveMap::KeySource::None)
+            MinimapCaveMap::NoteWorldKey(key, source);
+    }
+
     void ClearLiveMarkers()
     {
         ++g_worldSessionGeneration;
@@ -2904,6 +3010,11 @@ namespace
         MinimapMarkers::ResetSession();
         MinimapWaypoint::ResetSession();
         MinimapAltars::ResetSession();
+        // Cave map first: it saves a dirty trail (waits <= 2 s for its worker), then clears the
+        // view, the trail and the world key; the detector reset drops its sample ring.
+        MinimapCaveMap::ResetSession(2000, &CaveMapLogSink);
+        g_caveViewShown.store(false);
+        g_caveKeyWait.Reset();
         MinimapCave::ResetSession();
         {
             std::lock_guard<std::mutex> lock(g_liveMarkerMutex);
@@ -2972,6 +3083,7 @@ namespace
                 g_minimapVisible.store(true);
                 Log("[Minimap] game session detected from Enshrouded log");
             }
+            ServiceCaveWorldKey(tail, now);
             return;
         }
 
@@ -3123,7 +3235,8 @@ namespace
                 return;
             g_playerPosition = position;
         }
-        // Cave log: a relaxed load while off, else at most one Step per 100 ms (never blocks).
+        // Cave log and cave map: a relaxed load while both are off, else at most one Step per
+        // 100 ms (never blocks).
         if (position.valid)
             MinimapCave::OnPosition(position.lastUpdateTick, position.x, position.y, position.z, position.channel,
                 position.playerId);
@@ -5458,6 +5571,7 @@ namespace
         renderer.pergament = std::move(pergament);
         renderer.fogScratch.clear();
         renderer.fogVersion = 0;
+        renderer.caveVersion = 0;                   // a new renderer gets the cave raster again
         return true;
     }
 
@@ -6776,16 +6890,10 @@ namespace
         return reason;
     }
 
-    // Static shroud zones and terrain height for the Pergament renderer (rework/map_layers.h).
-    // Missing or invalid files only disable shroud clouds or contour lines.
-    void EnsureMapLayersLoaded()
+    // The folders of the map layer files, in order: the mod folder (and its assets), the installed
+    // mods\minimap_mod (and its assets), the working directory.
+    std::vector<std::string> MapLayerDirectories()
     {
-        std::lock_guard<std::mutex> lock(g_mapLayersMutex);
-        if (g_mapLayersAttempted)
-            return;
-
-        g_mapLayersAttempted = true;
-
         std::vector<std::string> directories;
         if (g_modContext != nullptr && !g_modContext->shroudtopia.mod_folder.empty())
         {
@@ -6803,6 +6911,20 @@ namespace
         }
 
         directories.push_back("");
+        return directories;
+    }
+
+    // Static shroud zones and terrain height for the Pergament renderer (rework/map_layers.h).
+    // Missing or invalid files only disable shroud clouds or contour lines.
+    void EnsureMapLayersLoaded()
+    {
+        std::lock_guard<std::mutex> lock(g_mapLayersMutex);
+        if (g_mapLayersAttempted)
+            return;
+
+        g_mapLayersAttempted = true;
+
+        const std::vector<std::string> directories = MapLayerDirectories();
 
         const std::string shroud = TryLoadMapLayer(directories, "embervale_shroud_1280.bin", &MinimapLayers::LoadShroudLayer, g_shroudLayer);
         const std::string height = TryLoadMapLayer(directories, "embervale_height_1280.u16", &MinimapLayers::LoadHeightLayer, g_heightLayer);
@@ -6819,9 +6941,13 @@ namespace
     // Cave detection, step 1 (docs/cave-detect.md): log lines only, nothing is drawn. Update
     // thread. No game read: the position comes from PublishPlayerPosition, the rest from the
     // fog and marker modules' own state.
+    void ServiceCaveMap(DWORD now);
+
     void ServiceCaveDetect(DWORD now)
     {
-        if (!MinimapCave::IsEnabled())
+        // The detector steps for the log (cave_detect_log) and for the cave map (docs/cave-map.md).
+        const bool caveMap = MinimapCaveMap::IsActive();
+        if (!MinimapCave::IsEnabled() && !caveMap)
             return;
         CapturedPlayerPosition position{};
         const bool havePosition = PeekPlayerPosition(position);
@@ -6865,7 +6991,62 @@ namespace
         ctx.markerValidAgeMs = markers.lastValidTick != 0 ? TickAgeMs(now, markers.lastValidTick) : MinimapCave::kNever;
         ctx.markers = !markers.enabled ? 0 : markers.disabled ? 1 : ctx.markerValidAgeMs <= 2000 ? 2 : 3;
         ctx.heightStatus = heightStatus.empty() ? nullptr : heightStatus.c_str();
-        MinimapCave::Service(now, ctx, &CaveLogSink);
+        if (MinimapCave::IsEnabled())
+            MinimapCave::Service(now, ctx, &CaveLogSink);
+        if (caveMap)
+            ServiceCaveMap(now);
+    }
+
+    // Cave layout (docs/cave-map.md, floor plan), Update thread: creates the underlay provider once,
+    // passes the cave_layout mode, starts the one background load of embervale_caves.bin (never on
+    // this thread or the present thread) and logs its one result line. Failures leave the trail view.
+    void ServiceCaveLayout()
+    {
+        const auto mode = static_cast<MinimapCaveLayout::Mode>(g_caveLayoutMode.load());
+        try
+        {
+            if (g_caveLayout == nullptr)
+            {
+                g_caveLayout = new MinimapCaveLayout::Provider();
+                MinimapCaveMap::SetUnderlay(g_caveLayout);
+            }
+            g_caveLayout->SetMode(mode);
+            if (mode != MinimapCaveLayout::Mode::Off && g_caveLayout->GetState() == MinimapCaveLayout::Provider::State::Idle)
+            {
+                std::vector<std::string> candidates;
+                for (const std::string& directory : MapLayerDirectories())
+                    candidates.push_back(JoinPath(directory, MinimapCaveLayout::kFileName));
+                g_caveLayout->StartLoad(candidates);
+            }
+            char line[MinimapCaveMap::kLineSize];
+            if (g_caveLayout->TakeLine(line, sizeof(line)))
+                Log(line);
+        }
+        catch (...)
+        {
+            // bad_alloc before the load started: the provider stays idle (Fill draws nothing).
+        }
+    }
+
+    // Cave map (docs/cave-map.md 4), Update thread: samples, view, trail, raster, saves. Any
+    // exception turns the cave map off for the process; the surface map stays.
+    void ServiceCaveMap(DWORD now)
+    {
+        ServiceCaveLayout();
+        MinimapCaveMap::UpdateContext ctx;
+        ctx.zoomStep = ClampValue(g_caveZoomStep.load(), MinimapCaveMap::kMinZoom, MinimapCaveMap::kMaxZoom);
+        const int renderer = g_caveRendererState.load();
+        ctx.renderer = renderer == 1 ? "cave" : renderer == 2 ? "unavailable" : "pending";
+        const char* failure = nullptr;
+        try { MinimapCaveMap::Update(static_cast<std::uint32_t>(now), ctx, &CaveMapLogSink); }
+        catch (const std::bad_alloc&) { failure = "exception in update (bad_alloc)"; }
+        catch (...) { failure = "exception in update"; }
+        if (failure != nullptr)
+        {
+            try { MinimapCaveMap::SetBroken(failure, &CaveMapLogSink); }
+            catch (...) {}
+        }
+        g_caveViewShown.store(MinimapCaveMap::IsViewShown() && g_caveRendererState.load() == 1);
     }
 
     bool TryResolveFrameRgbaDimensions(std::streamoff byteSize, int& outTextureSize)
@@ -8910,7 +9091,13 @@ namespace
         const int marginY = MaxValue(52, static_cast<int>(renderer.height) / 42);
         const int cx = static_cast<int>(renderer.width) - marginX - radius;
         const int cy = ComputeMinimapCenterY(renderer.height, radius + rimExtent, marginY);
-        const int zoomStep = ClampValue(g_minimapZoomStep.load(), MINIMAP_MIN_ZOOM, MINIMAP_MAX_ZOOM);
+        // Cave view (docs/cave-map.md 3.5): on contention the renderer's last copy stays.
+        MinimapCaveMap::PresentFrame& cavePresent = renderer.cavePresent;
+        MinimapCaveMap::CopyPresentFrame(cavePresent);
+        const bool caveShown = cavePresent.viewShown && renderer.pergament->HasCave();
+        g_caveViewShown.store(caveShown);
+        const int zoomStep = caveShown ? ClampValue(g_caveZoomStep.load(), MinimapCaveMap::kMinZoom, MinimapCaveMap::kMaxZoom) :
+            ClampValue(g_minimapZoomStep.load(), MINIMAP_MIN_ZOOM, MINIMAP_MAX_ZOOM);
 
         const float playerX = FixedToWorld(playerPosition.x);
         const float playerZ = FixedToWorld(playerPosition.z);
@@ -8982,6 +9169,38 @@ namespace
                 }
         }
 
+        // The game's world-map markers belong to the surface; the cave view keeps deaths, custom
+        // pins, the marked point, other players and pings.
+        MinimapGpu::CaveFrame caveFrame{};
+        if (caveShown)
+        {
+            markers.erase(std::remove_if(markers.begin(), markers.end(), [](const MinimapGpu::MarkerInput& m) {
+                return m.kind != MinimapGpu::MarkerKind::Death && m.kind != MinimapGpu::MarkerKind::CustomPin &&
+                    m.kind != MinimapGpu::MarkerKind::Waypoint && m.kind != MinimapGpu::MarkerKind::RemotePlayer &&
+                    m.kind != MinimapGpu::MarkerKind::Ping;
+            }), markers.end());
+            // The renderer's raster is this session's once its version is not older than the
+            // session's first one; before that (forced Cave, a new session) an empty dark disc.
+            const bool current = cavePresent.raster && renderer.caveVersion != 0 && renderer.caveVersion >= cavePresent.firstVersion;
+            caveFrame.size = MinimapGpu::kCaveRasterSize;
+            caveFrame.texelMetres = 1.0f;
+            caveFrame.westX = current ? renderer.caveWestX : playerX + 100000.0f;
+            caveFrame.northZ = current ? renderer.caveNorthZ : playerZ;
+            caveFrame.tail = cavePresent.tail;
+            caveFrame.tailX = cavePresent.tailX;
+            caveFrame.tailZ = cavePresent.tailZ;
+            caveFrame.underlay = current && cavePresent.underlay;
+            const std::uint32_t count = current ? MinValue<std::uint32_t>(cavePresent.spriteCount, MinimapGpu::kMaxCaveSprites) : 0u;
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                renderer.caveSprites[i].x = cavePresent.sprites[i].x;
+                renderer.caveSprites[i].z = cavePresent.sprites[i].z;
+                renderer.caveSprites[i].kind = cavePresent.sprites[i].kind;
+            }
+            caveFrame.sprites = count != 0 ? renderer.caveSprites.data() : nullptr;
+            caveFrame.spriteCount = count;
+        }
+
         MinimapGpu::FrameParams frame{};
         frame.centerX = static_cast<float>(cx);
         frame.centerY = static_cast<float>(cy);
@@ -9000,7 +9219,20 @@ namespace
         frame.altarZones = altarZones.empty() ? nullptr : altarZones.data();
         frame.altarZoneCount = static_cast<std::uint32_t>(altarZones.size());
         frame.maxRimTicks = g_pinRimClamp.load() ? static_cast<std::uint32_t>(ClampValue(g_pinRimTicks.load(), 0, 8)) : 0u;
+        frame.cave = caveShown ? &caveFrame : nullptr;
+        // A forced cave view key mode shows a badge opposite the N badge (Auto: none).
+        frame.forcedView = static_cast<std::uint8_t>(cavePresent.mode);
         return renderer.pergament->RecordDraw(commandBuffer, frameSlot, frame);
+    }
+
+    // Present thread, under the cave module's shared publish lock: one copy front buffer -> renderer.
+    void CopyCaveRasterToRenderer(void* ctx, const std::uint8_t* rgba, std::uint32_t size, std::uint64_t version,
+        std::int32_t westX, std::int32_t northZ)
+    {
+        VulkanMinimapRenderer& renderer = *static_cast<VulkanMinimapRenderer*>(ctx);
+        renderer.pergament->SetCaveRaster(rgba, size, version);
+        renderer.caveWestX = static_cast<float>(westX);
+        renderer.caveNorthZ = static_cast<float>(northZ);
     }
 
     // Outside the render pass: flame level, fog mask and pending texture uploads.
@@ -9019,6 +9251,13 @@ namespace
             renderer.pergament->SetFogMask(renderer.fogScratch.data(), MinimapFog::kMaskSize, renderer.fogVersion, rows.first, rows.end);
         else
             fogTiming.Cancel();
+
+        // Cave raster (docs/cave-map.md 3.5): at most once per published version (<= 2 Hz).
+        const bool hasCave = renderer.pergament->HasCave();
+        g_caveRendererState.store(hasCave ? 1 : 2);
+        if (hasCave && MinimapCaveMap::IsActive() &&
+            MinimapCaveMap::CopyRasterIfNewer(renderer.caveVersion, &CopyCaveRasterToRenderer, &renderer))
+            MinimapCaveMap::NoteUpload();
 
         if (renderer.pergament->RecordUploads(commandBuffer, frameSlot))
             return true;
@@ -9557,31 +9796,60 @@ namespace
         }
     }
 
-    void UpdateMinimapZoomHotkeys()
+    // One poll's +/- presses. While the cave view is shown they change its own zoom step (5..9,
+    // docs/cave-map.md 3.5).
+    void ApplyMinimapZoomKeys(bool plus, bool minus)
     {
-        int step = g_minimapZoomStep.load();
+        const bool cave = g_caveViewShown.load();
+        int step = cave ? g_caveZoomStep.load() : g_minimapZoomStep.load();
+        const int minZoom = cave ? MinimapCaveMap::kMinZoom : MINIMAP_MIN_ZOOM;
+        const int maxZoom = cave ? MinimapCaveMap::kMaxZoom : MINIMAP_MAX_ZOOM;
         bool changed = false;
-        if ((GetAsyncKeyState(VK_ADD) & 0x0001) != 0 ||
-            (GetAsyncKeyState(VK_OEM_PLUS) & 0x0001) != 0)
+        if (plus)
         {
-            step = ClampValue(step + 1, MINIMAP_MIN_ZOOM, MINIMAP_MAX_ZOOM);
+            step = ClampValue(step + 1, minZoom, maxZoom);
             changed = true;
         }
 
-        if ((GetAsyncKeyState(VK_SUBTRACT) & 0x0001) != 0 ||
-            (GetAsyncKeyState(VK_OEM_MINUS) & 0x0001) != 0)
+        if (minus)
         {
-            step = ClampValue(step - 1, MINIMAP_MIN_ZOOM, MINIMAP_MAX_ZOOM);
+            step = ClampValue(step - 1, minZoom, maxZoom);
             changed = true;
         }
 
         if (changed)
         {
-            g_minimapZoomStep.store(step);
+            (cave ? g_caveZoomStep : g_minimapZoomStep).store(step);
             std::ostringstream oss;
-            oss << "[Minimap] zoom step=" << step;
+            oss << (cave ? "[Minimap] cave zoom step=" : "[Minimap] zoom step=") << step;
             Log(oss.str());
         }
+    }
+
+    void UpdateMinimapZoomHotkeys()
+    {
+        const bool plus = (GetAsyncKeyState(VK_ADD) & 0x0001) != 0 ||
+            (GetAsyncKeyState(VK_OEM_PLUS) & 0x0001) != 0;
+        const bool minus = (GetAsyncKeyState(VK_SUBTRACT) & 0x0001) != 0 ||
+            (GetAsyncKeyState(VK_OEM_MINUS) & 0x0001) != 0;
+        ApplyMinimapZoomKeys(plus, minus);
+    }
+
+    // cave_view_key (docs/cave-map.md 1.1): Auto -> Surface -> Cave -> Auto. The module ignores
+    // it while the loot menu is open and says once why when the cave map is off or classic.
+    void OnCaveViewKeyPressed()
+    {
+        MinimapCaveMap::OnViewKey(LootMenu::IsOpen(), &CaveMapLogSink);
+        g_caveViewShown.store(MinimapCaveMap::IsViewShown() && g_caveRendererState.load() == 1);
+    }
+
+    void UpdateCaveViewHotkey()
+    {
+        const UINT key = g_caveViewKey.load();
+        if (key != 0 && (GetAsyncKeyState(static_cast<int>(key)) & 0x0001) != 0)
+            OnCaveViewKeyPressed();
+        else
+            g_caveViewShown.store(MinimapCaveMap::IsViewShown() && g_caveRendererState.load() == 1);
     }
 
     void UpdateMinimapVisibilityHotkey()
@@ -9616,6 +9884,7 @@ namespace
     void UpdateMinimapHotkeys()
     {
         UpdateMinimapVisibilityHotkey();
+        UpdateCaveViewHotkey();
         UpdateMinimapZoomHotkeys();
     }
 
@@ -10298,6 +10567,23 @@ namespace
             MinimapMarkers::SetCaptureEnabled(false);
             MinimapWaypoint::SetEnabled(false);
             MinimapAltars::SetEnabled(false);
+            // Cave map: save a dirty trail, then stop its I/O worker (not from DllMain) and free its memory.
+            MinimapCaveMap::ResetSession(2000, &CaveMapLogSink);
+            if (!MinimapCaveMap::Shutdown(5000))
+                Log("[Minimap] cave map I/O worker still busy at unload (a trail save is still being written)");
+            // Cave layout: the Update thread has stopped (StopFogWorker); the file is freed after its loader ended.
+            MinimapCaveMap::SetUnderlay(nullptr);
+            if (g_caveLayout != nullptr)
+            {
+                if (g_caveLayout->Shutdown(5000))
+                {
+                    delete g_caveLayout;
+                    g_caveLayout = nullptr;
+                }
+                else
+                    Log("[Minimap] cave layout loader still busy at unload (its memory is kept)");
+            }
+            MinimapCave::SetMapEnabled(false);
             MinimapCave::SetEnabled(false);
             MinimapCave::ResetSession();
             if (g_clearMapMarkersHook != nullptr)
@@ -10447,6 +10733,10 @@ namespace
             MinimapMarkers::SetCaptureEnabled(false);
             MinimapWaypoint::SetEnabled(false);
             MinimapAltars::SetEnabled(false);
+            // Cave map: save a dirty trail and clear the session (the next config poll after
+            // Activate switches the detector's sample ring on again).
+            MinimapCaveMap::ResetSession(2000, &CaveMapLogSink);
+            MinimapCave::SetMapEnabled(false);
             MinimapCave::SetEnabled(false);
             MinimapCave::ResetSession();
             if (g_clearMapMarkersHook != nullptr)

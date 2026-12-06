@@ -34,7 +34,7 @@ namespace MinimapCave
     };
 
     constexpr std::uint32_t kNever = 0xFFFFFFFFu;           // an age for "never happened"
-    constexpr std::size_t kLineSize = 640;                  // every line fits (longest ~520 bytes)
+    constexpr std::size_t kLineSize = 768;                  // every line fits (worst case 647 bytes, test 14)
 
     // World metres <-> the game's signed 32.32 fixed point. WorldToFixed is false for NaN, inf and
     // values outside +-2^31 m (the detector itself only ever sees int64 positions).
@@ -67,6 +67,10 @@ namespace MinimapCave
         Terrain terrain;
         BoxHit boxes;
         std::uint32_t hallMarker = 0, fromHallMarker = 0;
+        // The sample's own source (OnPosition fills it; Step leaves it): its channel and whether it
+        // carried the local player's entity id. The state line prints these, not the newest sample's.
+        std::uint32_t channel = 0;
+        bool verified = false;
     };
 
     struct Stats                                            // since the last ResetStats (each summary)
@@ -74,6 +78,8 @@ namespace MinimapCave
         std::uint32_t samples = 0, gaps = 0, maxGapMs = 0, jumps = 0;
         bool haveDepth = false;
         float depthMin = 0.0f, depthMax = 0.0f;
+        bool haveY = false;                                 // the player's height, every accepted sample
+        float yMin = 0.0f, yMax = 0.0f;
     };
 
     struct Snapshot                                         // last accepted sample and the state
@@ -88,7 +94,23 @@ namespace MinimapCave
         Stats stats;
         std::uint32_t gapCount = 0, lastGapMs = 0;          // gaps > maxGapMs since Reset, the last one
         float lastGapMoved = 0.0f;                          // distance over that gap
+        // Cave map (docs/cave-map.md 2.1): every accepted Step bumps the serial (only Reset clears
+        // it); the accepted sample was fresh (first, after a gap > maxGapMs, or a jump) / a jump.
+        std::uint32_t acceptedSerial = 0;
+        bool lastFresh = false, lastJump = false;
     };
+
+    // One accepted detector sample for the cave map (docs/cave-map.md 2.1). POD, no strings.
+    enum SampleFlags : std::uint8_t { SampleFresh = 1, SampleJump = 2 };
+    struct Sample
+    {
+        std::uint32_t tick = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f, depth = 0.0f;   // depth NaN without terrain
+        State state = State::Unknown;
+        std::uint8_t flags = 0;                             // SampleFlags
+        std::uint32_t hallMarker = 0;
+    };
+    constexpr std::size_t kSampleRingSize = 64;
 
     // Pure: no allocation, no Windows call, no logging. Ticks are GetTickCount values and every
     // compare is wrap-safe (int32(now - then)).
@@ -147,8 +169,12 @@ namespace MinimapCave
     const char* ZoneAt(float worldX, float worldZ);
 
     // ---- line formatting (pure apart from ZoneAt's layer; Service uses these) ----
-    std::size_t FormatStateLine(char* out, std::size_t size, const Event& event, const Context& ctx,
-        std::uint32_t suppressed);
+    // pos= of a state line is the event's own sample (channel, id, its age at nowMs); game_flag and
+    // markers are the values at nowMs (the line is written up to 500 ms after the sample).
+    // In the hidden corner (zone=outside, every Hollow Hall) depth is marked "corner terrain": the
+    // height layer there is the corner's terrain, not the hall's floor.
+    std::size_t FormatStateLine(char* out, std::size_t size, const Event& event, std::uint32_t nowMs,
+        const Context& ctx, std::uint32_t suppressed);
     std::size_t FormatJumpLine(char* out, std::size_t size, const Event& event);
     std::size_t FormatSummaryLine(char* out, std::size_t size, const Snapshot& snap, std::uint32_t nowMs,
         const Context& ctx, std::uint32_t flag1Ms, std::uint32_t suppressed, std::uint32_t dropped);
@@ -160,8 +186,12 @@ namespace MinimapCave
     std::size_t FormatReadyLine(char* out, std::size_t size, const Context& ctx);
 
     // ---- in-process runtime ----
-    void SetEnabled(bool enabled);                          // cave_detect_log; off: OnPosition and Service return at once
+    void SetEnabled(bool enabled);                          // cave_detect_log; off: Service returns at once
     bool IsEnabled();
+    // cave_map (docs/cave-map.md 2.1): the detector steps while the log or the map is on. Turning
+    // either on resets the session only when the detector was not stepping before.
+    void SetMapEnabled(bool enabled);
+    bool IsMapEnabled();
     // Once, before the first OnPosition that should use it; the arrays must stay valid for the
     // process (dllmain's layers are loaded once and never freed). Release stores.
     void SetHeightLayer(const std::uint16_t* values, std::uint32_t size, float worldSize);
@@ -169,14 +199,21 @@ namespace MinimapCave
     void SetShroudLevels(const std::uint8_t* level, std::uint32_t size);
     // Game thread (PublishPlayerPosition, every frame): no allocation, no logging, never blocks.
     // One relaxed load and a tick compare, and at 10 Hz one Step under TryAcquire (skipped on
-    // contention). Events go to a 16-entry ring; an overflow is counted as dropped.
+    // contention). Events go to a 16-entry ring (log on); an overflow is counted as dropped.
+    // With the map on, every accepted Step also pushes one Sample into a 64-entry ring.
     void OnPosition(std::uint32_t tick, std::int64_t x, std::int64_t y, std::int64_t z,
         std::uint32_t channel, std::uint32_t playerId);
     // Any host thread (world change, Deactivate, Unload): detector, ring and the lines' state.
     void ResetSession();
     // Update thread only: ready, state, jump, lost/back, game_flag and summary lines with their
-    // rate limits. Formats into a char[kLineSize] and calls sink once per line.
+    // rate limits (a lost line at most once per 5 s, a longer gap gets it late; back only after a
+    // written lost line). Formats into a char[kLineSize] and calls sink once per line.
     void Service(std::uint32_t nowMs, const Context& ctx, void (*sink)(const char* line));
     // For tests: the detector snapshot as Service sees it.
     Snapshot CopySnapshot();
+    // Update thread (cave map): copies and clears the sample ring (oldest first); `dropped` gets
+    // the samples lost to a full ring since the last drain.
+    std::size_t DrainSamples(Sample* out, std::size_t max, std::uint32_t& dropped);
+    // Bumped by every ResetSession: the cave map resets its view when it changes.
+    std::uint32_t SessionGeneration();
 }

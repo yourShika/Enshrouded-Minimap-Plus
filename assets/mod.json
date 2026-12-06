@@ -41,7 +41,12 @@
       "altar_zone_fallback": 0,
       "live_hooks": true,
       "debug_reveal_map": false,
-      "cave_detect_log": true
+      "cave_detect_log": true,
+      "cave_map": true,
+      "cave_view_key": "F7",
+      "cave_world": "",
+      "cave_map_save": true,
+      "cave_layout": "full"
     }
   }
 }

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 
 namespace MinimapCave
@@ -26,6 +27,7 @@ namespace MinimapCave
         constexpr std::uint32_t kStateLineWindowMs = 10000;
         constexpr std::uint32_t kJumpLineMs = 5000;
         constexpr std::uint32_t kFlagLineMs = 5000;
+        constexpr std::uint32_t kLostLineMs = 5000;
         constexpr std::uint32_t kFlagFreshPosMs = 500;
         constexpr std::uint32_t kFlagSilentMs = 1000;
         constexpr std::uint32_t kFlagRunningMs = 500;
@@ -81,12 +83,19 @@ namespace MinimapCave
             std::size_t m_length = 0;
         };
 
-        void AddDepth(Line& line, float depth)
+        void AddDepth(Line& line, float depth, bool corner)
         {
             if (std::isfinite(depth))
-                line.Add("%.1fm", depth);
+                line.Add(corner ? "%.1fm (corner terrain)" : "%.1fm", depth);
             else
                 line.Add("n/a");
+        }
+
+        // The hidden corner of the shroud layer (zone=outside), where the Hollow Halls are: the height
+        // layer there is the corner's terrain, unrelated to the hall's floors.
+        bool InCorner(float x, float z)
+        {
+            return std::strcmp(ZoneAt(x, z), "outside") == 0;
         }
 
         void AddTerrain(Line& line, const Terrain& terrain)
@@ -105,6 +114,19 @@ namespace MinimapCave
             else
                 line.Add(" | cell=-");
             line.Add(" | zone=%s", ZoneAt(x, z));
+        }
+
+        // The event's own sample: its channel (named like the newest sample when they match), its age at
+        // nowMs and its id.
+        void AddEventPos(Line& line, const Event& event, std::uint32_t nowMs, const Context& ctx)
+        {
+            if (ctx.channelName != nullptr && event.channel == ctx.channel)
+                line.Add(" | pos=%s", ctx.channelName);
+            else if (event.channel == 30)
+                line.Add(" | pos=camera");
+            else
+                line.Add(" | pos=ch%u", event.channel);
+            line.Add(" age=%ums id=%s", AgeMs(nowMs, event.tick), event.verified ? "verified" : "fallback");
         }
 
         void AddPos(Line& line, const Context& ctx)
@@ -194,6 +216,8 @@ namespace MinimapCave
 
         // ---- runtime state ----
         std::atomic<bool> s_enabled{ false };
+        std::atomic<bool> s_mapEnabled{ false };
+        std::atomic<std::uint32_t> s_logEpoch{ 0 };     // bumped when the log goes on while the map steps
         std::atomic<const std::uint16_t*> s_heightValues{ nullptr };
         std::atomic<std::uint32_t> s_heightSize{ 0 };
         std::atomic<float> s_heightWorld{ 0.0f };
@@ -209,24 +233,30 @@ namespace MinimapCave
         Event s_ring[kRingSize] = {};
         std::size_t s_ringStart = 0, s_ringCount = 0;
         std::uint32_t s_dropped = 0;
+        Sample s_samples[kSampleRingSize] = {};
+        std::size_t s_sampleStart = 0, s_sampleCount = 0;
+        std::uint32_t s_samplesDropped = 0;
 
         // Update thread only (Service).
         struct ServiceState
         {
-            std::uint32_t generation = 0;
+            std::uint32_t generation = 0, logEpoch = 0;
             bool readyLogged = false;
             std::uint32_t lineTicks[kStateLinesPerWindow] = {};
             std::uint32_t lineCount = 0, lineNext = 0;
             bool jumpLogged = false, flagLogged = false;
             std::uint32_t lastJumpLine = 0, lastFlagLine = 0;
             std::uint32_t pendingSuppressed = 0, periodSuppressed = 0, dropped = 0;
-            bool lost = false;
+            bool lost = false, lostWritten = false;             // lost: in a gap; lostWritten: its lost line was written
+            bool lostLogged = false;                            // any lost line written (lastLostLine valid)
+            std::uint32_t lastLostLine = 0;
             std::uint32_t lostTick = 0, lostGapCount = 0;
             float lostX = 0.0f, lostY = 0.0f, lostZ = 0.0f;
             GameFlag lastFlag = GameFlag::NotAvailable, definiteFlag = GameFlag::NotAvailable;
             bool haveServiceTick = false;
             std::uint32_t lastServiceTick = 0, flag1Ms = 0;
             bool summaryActive = false;
+            State summaryState = State::Unknown;                // underground or hall: the period's state
             std::uint32_t summaryTick = 0;
         };
         ServiceState s_service;
@@ -261,7 +291,7 @@ namespace MinimapCave
         }
 
         // pendingSuppressed: state lines, reported by the next state line; periodSuppressed: every
-        // kind (state, jump, game_flag), reported by the next summary.
+        // kind (state, jump, game_flag, lost with its back line), reported by the next summary.
         void Suppress(bool stateLine)
         {
             if (stateLine)
@@ -588,6 +618,16 @@ namespace MinimapCave
             out[jumpIndex].hallMarker = m_hallMarker;
         }
 
+        if (!stats.haveY)
+        {
+            stats.haveY = true;
+            stats.yMin = stats.yMax = y;
+        }
+        else
+        {
+            stats.yMin = y < stats.yMin ? y : stats.yMin;
+            stats.yMax = y > stats.yMax ? y : stats.yMax;
+        }
         ++stats.samples;
         m_have = true;
         m_lastTick = tick;
@@ -600,6 +640,9 @@ namespace MinimapCave
         m_snapshot.depth = depth;
         m_snapshot.terrain = terrain;
         m_snapshot.boxes = hit;
+        ++m_snapshot.acceptedSerial;
+        m_snapshot.lastFresh = fresh;
+        m_snapshot.lastJump = jumpIndex >= 0;
         return count;
     }
 
@@ -637,7 +680,8 @@ namespace MinimapCave
         return level[static_cast<std::size_t>(row) * size + column] == MinimapLayers::kLevelOutside ? "outside" : "world";
     }
 
-    std::size_t FormatStateLine(char* out, std::size_t size, const Event& event, const Context& ctx, std::uint32_t suppressed)
+    std::size_t FormatStateLine(char* out, std::size_t size, const Event& event, std::uint32_t nowMs, const Context& ctx,
+        std::uint32_t suppressed)
     {
         Line line(out, size);
         line.Add("[Minimap] cave state=%s (was %s) | held=%.1fs", StateName(event.to), StateName(event.from), event.heldMs / 1000.0);
@@ -647,10 +691,10 @@ namespace MinimapCave
             AddHall(line, event.hallMarker);
         }
         line.Add(" | depth=");
-        AddDepth(line, event.depth);
+        AddDepth(line, event.depth, event.to == State::Hall || InCorner(event.x, event.z));
         AddTerrain(line, event.terrain);
         AddPlace(line, event.x, event.y, event.z, event.terrain);
-        AddPos(line, ctx);
+        AddEventPos(line, event, nowMs, ctx);
         if (event.to != State::Hall)
             line.Add(" | hall=none");
         line.Add(" | boxes=");
@@ -676,11 +720,19 @@ namespace MinimapCave
     {
         Line line(out, size);
         line.Add("[Minimap] cave summary | state=%s for %us | depth=", StateName(snap.state), AgeMs(nowMs, snap.stateSinceTick) / 1000);
-        AddDepth(line, snap.depth);
-        if (snap.stats.haveDepth)
-            line.Add(" (min %.1f, max %.1f)", snap.stats.depthMin, snap.stats.depthMax);
+        const bool corner = snap.state == State::Hall || InCorner(snap.x, snap.z);
+        if (snap.stats.haveDepth && std::isfinite(snap.depth))
+            line.Add("%.1fm (min %.1f, max %.1f%s)", snap.depth, snap.stats.depthMin, snap.stats.depthMax, corner ? ", corner terrain" : "");
+        else
+        {
+            AddDepth(line, snap.depth, corner);
+            if (snap.stats.haveDepth)
+                line.Add(" (min %.1f, max %.1f)", snap.stats.depthMin, snap.stats.depthMax);
+        }
         AddTerrain(line, snap.terrain);
         AddPlace(line, snap.x, snap.y, snap.z, snap.terrain);
+        if (snap.stats.haveY)
+            line.Add(" | y_range=%.1f..%.1f", snap.stats.yMin, snap.stats.yMax);
         AddPos(line, ctx);
         line.Add(" | samples=%u gaps=%u max_gap=%ums jumps=%u | hall=", snap.stats.samples, snap.stats.gaps,
             snap.stats.maxGapMs, snap.stats.jumps);
@@ -757,13 +809,38 @@ namespace MinimapCave
     void SetEnabled(bool enabled)
     {
         if (enabled && !s_enabled.load())
-            ResetSession();                                 // nothing stale from before it was off
+        {
+            if (!s_mapEnabled.load())
+                ResetSession();                             // nothing stale from before it was off
+            else
+            {
+                // The map keeps its detector; Service starts afresh without events from before.
+                AcquireSRWLockExclusive(&s_lock);
+                s_ringStart = 0;
+                s_ringCount = 0;
+                s_dropped = 0;
+                s_logEpoch.fetch_add(1);
+                ReleaseSRWLockExclusive(&s_lock);
+            }
+        }
         s_enabled.store(enabled);
     }
 
     bool IsEnabled()
     {
         return s_enabled.load();
+    }
+
+    void SetMapEnabled(bool enabled)
+    {
+        if (enabled && !s_mapEnabled.load() && !s_enabled.load())
+            ResetSession();                                 // the detector was not stepping
+        s_mapEnabled.store(enabled);
+    }
+
+    bool IsMapEnabled()
+    {
+        return s_mapEnabled.load();
     }
 
     void SetHeightLayer(const std::uint16_t* values, std::uint32_t size, float worldSize)
@@ -785,9 +862,12 @@ namespace MinimapCave
         s_shroudLevel.store(level, std::memory_order_release);
     }
 
-    void OnPosition(std::uint32_t tick, std::int64_t x, std::int64_t y, std::int64_t z, std::uint32_t, std::uint32_t)
+    void OnPosition(std::uint32_t tick, std::int64_t x, std::int64_t y, std::int64_t z, std::uint32_t channel,
+        std::uint32_t playerId)
     {
-        if (!s_enabled.load(std::memory_order_relaxed))
+        const bool log = s_enabled.load(std::memory_order_relaxed);
+        const bool map = s_mapEnabled.load(std::memory_order_relaxed);
+        if (!log && !map)
             return;
         if (s_stepped.load(std::memory_order_relaxed) &&
             static_cast<std::int32_t>(tick - s_lastStepTick.load(std::memory_order_relaxed)) <
@@ -796,9 +876,29 @@ namespace MinimapCave
         if (!TryAcquireSRWLockExclusive(&s_lock))
             return;                                         // Service or a reset holds it: next sample
         Event events[2];
+        const std::uint32_t serial = s_detector.snapshot().acceptedSerial;
         const int count = s_detector.Step(tick, x, y, z, CurrentHeight(), events);
-        for (int i = 0; i < count; ++i)
+        const Snapshot& snap = s_detector.snapshot();
+        if (map && snap.acceptedSerial != serial)
         {
+            if (s_sampleCount == kSampleRingSize)
+                ++s_samplesDropped;
+            else
+            {
+                Sample& sample = s_samples[(s_sampleStart + s_sampleCount) % kSampleRingSize];
+                sample.tick = snap.tick;
+                sample.x = snap.x; sample.y = snap.y; sample.z = snap.z;
+                sample.depth = snap.depth;
+                sample.state = snap.state;
+                sample.flags = static_cast<std::uint8_t>((snap.lastFresh ? SampleFresh : 0) | (snap.lastJump ? SampleJump : 0));
+                sample.hallMarker = snap.hallMarker;
+                ++s_sampleCount;
+            }
+        }
+        for (int i = 0; i < count && log; ++i)
+        {
+            events[i].channel = channel;
+            events[i].verified = playerId != 0;             // as ServiceCaveDetect's posVerified
             if (s_ringCount == kRingSize)
             {
                 ++s_dropped;
@@ -819,6 +919,9 @@ namespace MinimapCave
         s_ringStart = 0;
         s_ringCount = 0;
         s_dropped = 0;
+        s_sampleStart = 0;
+        s_sampleCount = 0;
+        s_samplesDropped = 0;
         s_stepped.store(false);
         s_generation.fetch_add(1);
         ReleaseSRWLockExclusive(&s_lock);
@@ -832,16 +935,37 @@ namespace MinimapCave
         return snap;
     }
 
+    std::size_t DrainSamples(Sample* out, std::size_t max, std::uint32_t& dropped)
+    {
+        AcquireSRWLockExclusive(&s_lock);
+        std::size_t count = 0;
+        for (; out != nullptr && count < s_sampleCount && count < max; ++count)
+            out[count] = s_samples[(s_sampleStart + count) % kSampleRingSize];
+        dropped = s_samplesDropped + static_cast<std::uint32_t>(s_sampleCount - count);   // a short buffer loses the rest
+        s_sampleStart = 0;
+        s_sampleCount = 0;
+        s_samplesDropped = 0;
+        ReleaseSRWLockExclusive(&s_lock);
+        return count;
+    }
+
+    std::uint32_t SessionGeneration()
+    {
+        return s_generation.load();
+    }
+
     void Service(std::uint32_t nowMs, const Context& ctx, void (*sink)(const char* line))
     {
         if (!s_enabled.load() || sink == nullptr)
             return;
         ServiceState& st = s_service;
         const std::uint32_t generation = s_generation.load();
-        if (st.generation != generation)
+        const std::uint32_t logEpoch = s_logEpoch.load();
+        if (st.generation != generation || st.logEpoch != logEpoch)
         {
             st = ServiceState{};
             st.generation = generation;
+            st.logEpoch = logEpoch;
         }
 
         Snapshot snap;
@@ -880,9 +1004,15 @@ namespace MinimapCave
             const bool gapSeen = snap.gapCount != st.lostGapCount;
             const std::uint32_t gap = gapSeen ? snap.lastGapMs : AgeMs(snap.tick, st.lostTick);
             const float moved = gapSeen ? snap.lastGapMoved : Distance(snap.x, snap.y, snap.z, st.lostX, st.lostY, st.lostZ);
-            FormatBackLine(text, sizeof(text), gap, moved, snap.state);
-            sink(text);
+            if (st.lostWritten)
+            {
+                FormatBackLine(text, sizeof(text), gap, moved, snap.state);
+                sink(text);
+            }
+            else
+                Suppress(false);                            // the lost line was rate-limited: no back line either
             st.lost = false;
+            st.lostWritten = false;
         }
 
         for (std::size_t i = 0; i < eventCount; ++i)
@@ -906,20 +1036,34 @@ namespace MinimapCave
                 Suppress(true);
                 continue;
             }
-            FormatStateLine(text, sizeof(text), event, ctx, st.pendingSuppressed);
+            FormatStateLine(text, sizeof(text), event, nowMs, ctx, st.pendingSuppressed);
             sink(text);
             st.pendingSuppressed = 0;
             NoteStateLine(event.tick);
         }
 
-        if (!st.lost && AgeMs(nowMs, snap.tick) >= params.lostAfterMs)
+        if (!(st.lost && st.lostWritten) && AgeMs(nowMs, snap.tick) >= params.lostAfterMs)
         {
-            FormatLostLine(text, sizeof(text), snap, AgeMs(nowMs, snap.tick), ctx);
-            sink(text);
-            st.lost = true;
-            st.lostTick = snap.tick;
-            st.lostGapCount = snap.gapCount;
-            st.lostX = snap.x; st.lostY = snap.y; st.lostZ = snap.z;
+            if (!st.lost)
+            {
+                st.lost = true;
+                st.lostWritten = false;
+                st.lostTick = snap.tick;
+                st.lostGapCount = snap.gapCount;
+                st.lostX = snap.x; st.lostY = snap.y; st.lostZ = snap.z;
+            }
+            // At most one lost line per 5 s: a feed with gaps of a little over 2 s would otherwise log a
+            // lost/back pair per gap. A gap that outlasts the window still gets its line (with its age
+            // then); one that ends first is dropped with its back line (counted at the back). The
+            // summary's gaps and max_gap still count every gap.
+            if (!st.lostLogged || AgeMs(nowMs, st.lastLostLine) >= kLostLineMs)
+            {
+                FormatLostLine(text, sizeof(text), snap, AgeMs(nowMs, snap.tick), ctx);
+                sink(text);
+                st.lostWritten = true;
+                st.lostLogged = true;
+                st.lastLostLine = nowMs;
+            }
         }
 
         if (flag == GameFlag::Off || flag == GameFlag::On)
@@ -941,9 +1085,12 @@ namespace MinimapCave
 
         if (snap.state == State::Underground || snap.state == State::Hall)
         {
-            if (!st.summaryActive)
+            // A switch between underground and hall starts a new period, so one summary never mixes
+            // world depths and y with hall ones (a hall's depth is corner terrain).
+            if (!st.summaryActive || snap.state != st.summaryState)
             {
                 st.summaryActive = true;
+                st.summaryState = snap.state;
                 st.summaryTick = nowMs;
                 st.flag1Ms = 0;
                 st.periodSuppressed = 0;

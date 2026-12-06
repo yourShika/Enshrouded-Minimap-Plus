@@ -1,6 +1,7 @@
 // Runs the production swapchain records, renderer build and submit on a real GPU with offscreen
 // "swapchain" images: HDR10 switched on and off on a reused handle, unsupported outputs, a
-// changed white level, the classic style (textured and raster frame) and the menu renderer.
+// changed white level, the classic style (textured and raster frame), the menu renderer and the
+// cave view (docs/cave-map.md; images in <outdir>\cave).
 //
 //   present_gpu_test.exe <assets folder> <output folder for PNGs> [--gpu <name>]
 //
@@ -244,6 +245,109 @@ namespace
             std::printf("  classic recording on the CPU, %s: median %.3f ms\n", mode->name, ms[ms.size() / 2]);
         }
     }
+
+    // Cave view (docs/cave-map.md 3.5) through the production present path: samples injected into
+    // the cave map, the Update step of the mod (ServiceCaveMap), the view key's module call, and
+    // the renderer's own raster upload. Images go to <outdir>\cave.
+    MinimapCave::Sample CaveSample(std::uint32_t tick, float x, float y, float z, MinimapCave::State state, std::uint8_t flags = 0)
+    {
+        MinimapCave::Sample s;
+        s.tick = tick; s.x = x; s.y = y; s.z = z; s.state = state; s.flags = flags; s.depth = 40.0f;
+        return s;
+    }
+
+    // UpdateCaveViewHotkey's handler once GetAsyncKeyState reported the key (no key is sent to
+    // the desktop here).
+    void PressCaveViewKey()
+    {
+        OnCaveViewKeyPressed();
+    }
+
+    bool CaveDrawn()
+    {
+        return g_renderer.pergament != nullptr && g_renderer.pergament->LastCaveDrawn();
+    }
+
+    void RunCave()
+    {
+        std::printf("cave view\n");
+        CreateDirectoryA((outDir + "\\cave").c_str(), nullptr);
+        const std::string trails = outDir + "\\cave\\trails";
+        MinimapCaveMap::SetStorageDirectoryForTest(std::wstring(trails.begin(), trails.end()));
+        g_mapStylePergament = true;
+        g_hdrWhiteNits = 250;
+        MinimapCaveMap::Config config;
+        config.enabled = true;
+        config.pergament = true;
+        config.save = false;
+        MinimapCaveMap::SetConfig(config);
+        MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Auto);
+
+        DecodedImage surface, cave, image;
+        Recreate(kRgba8, 0);
+        Check(Frame(kRgba8, surface) && !OnlyBackdrop(surface) && !CaveDrawn(), "cave: the surface frame draws (hash A)");
+        Save("cave\\present_surface_sdr.png", surface);
+        Check(g_renderer.pergament != nullptr && g_renderer.pergament->HasCave() && g_caveRendererState.load() == 1 &&
+            CountLog("Pergament cave view ready") > 0 && CountLog("cave view unavailable") == 0, "cave: the renderer has the cave resources");
+
+        // 3 s underground: the auto view stays on the surface, the key forces the cave view.
+        std::uint32_t t = GetTickCount();
+        std::vector<MinimapCave::Sample> walk;
+        walk.push_back(CaveSample(t, 3746.0f, 843.0f, 1430.0f, MinimapCave::State::Surface, MinimapCave::SampleFresh));
+        for (int i = 0; i < 30; ++i)
+            walk.push_back(CaveSample(t += 100, 3740.0f + 1.0f * i, 800.0f, 1430.0f, MinimapCave::State::Underground));
+        MinimapCaveMap::InjectForTest(walk.data(), walk.size());
+        ServiceCaveMap(t);
+        Check(!MinimapCaveMap::IsViewShown() && MinimapCaveMap::PublishedRasterVersion() != 0, "cave: 3 s underground builds a raster, the auto view stays");
+        Check(Frame(kRgba8, image) && image.hash == surface.hash && !CaveDrawn(), "cave: auto view on the surface draws hash A");
+
+        const std::size_t builds = CountLog("renderer ready");
+        PressCaveViewKey();
+        PressCaveViewKey();
+        Check(MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Cave && g_caveViewShown.load() &&
+            CountLog("[Minimap] cave view mode=cave | key=F7") == 1, "cave: two key presses force the cave view");
+        Check(Frame(kRgba8, cave) && CaveDrawn() && cave.hash != surface.hash, "cave: the forced cave view differs from the surface");
+        Check(CountLog("renderer ready") == builds, "cave: switching the view builds no renderer");
+        Save("cave\\present_cave_sdr.png", cave);
+
+        // HDR10 on a new swapchain: the rebuilt renderer gets the raster again.
+        Recreate(kHdr, kHdr10);
+        Check(Frame(kHdr, image) && CaveDrawn() && CountLog("renderer ready") > builds, "cave: the rebuilt HDR10 renderer draws the cave view");
+        Save("cave\\present_cave_hdr.png", image);
+        const GpuTest::ImageError e = Compare(cave, image);
+        GpuTest::PrintError("cave HDR vs SDR", e);
+        std::printf("  max %.1f nits\n", image.maxNits);
+        Check(e.pixels > 1000 && e.p99 <= 9.0 && image.maxNits <= 255.0, "cave: HDR10 looks like SDR and stays at the white level");
+        Recreate(kRgba8, 0);
+        Check(Frame(kRgba8, image) && CaveDrawn() && image.hash == cave.hash, "cave: a renderer rebuild re-uploads the raster (same cave image)");
+
+        // Back to Auto (Cave -> Auto) while on the surface: the surface image A again.
+        PressCaveViewKey();
+        std::vector<MinimapCave::Sample> up;
+        for (int i = 0; i < 5; ++i)
+            up.push_back(CaveSample(t += 100, 3746.0f, 843.0f, 1429.0f, MinimapCave::State::Surface));
+        MinimapCaveMap::InjectForTest(up.data(), up.size());
+        ServiceCaveMap(t);
+        Check(MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Auto && !g_caveViewShown.load(), "cave: the third press returns to auto");
+        Check(Frame(kRgba8, image) && !CaveDrawn() && image.hash == surface.hash, "cave: back on the surface the image is hash A");
+
+        // map_style=classic: no cave drawing even when forced.
+        g_mapStylePergament = false;
+        config.pergament = false;
+        MinimapCaveMap::SetConfig(config);
+        DecodedImage classic;
+        Recreate(kRgba8, 0);
+        Check(Frame(kRgba8, classic) && !OnlyBackdrop(classic), "cave: the classic widget draws");
+        MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Cave);
+        Check(Frame(kRgba8, image) && image.hash == classic.hash && !g_renderer.pergamentReady && !MinimapCaveMap::IsViewShown() &&
+            !g_caveViewShown.load(), "cave: map_style=classic draws no cave view");
+        Save("cave\\present_classic_sdr.png", image);
+
+        MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Auto);
+        MinimapCaveMap::ResetSession(2000, &CaveMapLogSink);
+        MinimapCaveMap::Shutdown(5000);
+        RemoveDirectoryA(trails.c_str());
+    }
 }
 
 int main(int argc, char** argv)
@@ -328,6 +432,7 @@ int main(int argc, char** argv)
     g_mapStylePergament = false;
 #endif
     TimeClassicRecording();
+    RunCave();
 
     DestroyVulkanMinimapRendererLocked();
     for (GpuTest::Target& target : targets)
