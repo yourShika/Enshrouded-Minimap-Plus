@@ -1,11 +1,13 @@
 {
   "id": "minimap_mod",
-  "version": "0.4.46",
-  "name": "Embervale Minimap",
-  "description": "Internal minimap data bridge for Enshrouded. No external overlay window.",
-  "author": "OpenAI + xoker",
+  "version": "1.0.0",
+  "name": "Enshrouded Minimap Plus",
+  "description": "In-game minimap for Enshrouded with live markers, Pergament map style and cave map. Native Shroudtopia mod, no external overlay window.",
+  "author": "elxokker, Nick Herks, yourShika",
   "authors": [
-    "OpenAI + xoker"
+    "elxokker",
+    "Nick Herks",
+    "yourShika"
   ],
   "capabilities": [],
   "shroudtopia": {
