@@ -47,15 +47,15 @@ robustness work were contributed by Nick Herks (GitHub: Aerox912) under the same
 ## Shroudtopia mod interface headers
 
 `include/shroudtopia.h` (the mod interface: `Mod`, `ModContext`, `ModMetaData`) and
-`include/memory_utils.h` (memory and detour helpers) are the headers a Shroudtopia mod builds
-against. They came with the original project (commit `49b7fc1`, "Initial clean minimap project")
-and are kept unchanged; they are distributed here under the original project's MIT notice above,
-as they were there. Neither file carries its own copyright or license header, and the interface
-they describe belongs to the Shroudtopia mod loader, whose own license and authors could not be
-confirmed from the files available to this project. If you are an author of these files and want
-a different attribution or notice, please open an issue and it will be added.
+`include/memory_utils.h` (memory and detour helpers) come from the Shroudtopia mod loader project,
+https://github.com/s0t7x/shroudtopia, released under the MIT License, Copyright (c) 2024 Miguel
+Oppermann. That is the same copyright line and the same MIT License text as reproduced above for
+the original project, so the notice above applies to these two files as well. They came into this
+repository with the original project (commit `49b7fc1`, "Initial clean minimap project") and are
+kept unchanged.
 
-The Shroudtopia loader itself is not included and must be installed separately.
+The Shroudtopia loader itself is not included and must be installed separately from
+https://github.com/s0t7x/shroudtopia/releases (Minimap Plus 1.0.0 is tested with Shroudtopia 0.1.1).
 
 ## Game data from Enshrouded (Keen Games)
 

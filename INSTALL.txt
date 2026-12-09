@@ -9,7 +9,8 @@ Requirements
 ------------
 - Windows 10/11 64-bit, Steam version of Enshrouded (tested on build 27234833).
 - The Shroudtopia mod loader in the game folder (winmm.dll and shroudtopia.dll
-  next to enshrouded.exe).
+  next to enshrouded.exe), tested with Shroudtopia 0.1.1. Download:
+  https://github.com/s0t7x/shroudtopia/releases
 - Microsoft Visual C++ 2015-2022 Redistributable (x64), current version
   (most PCs with Steam games already have it).
 

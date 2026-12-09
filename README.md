@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Enshrouded build](https://img.shields.io/badge/Enshrouded-build%2027234833-c49a5a.svg)](#requirements)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d6.svg)](#requirements)
-[![Loader](https://img.shields.io/badge/loader-Shroudtopia-6b8e23.svg)](#requirements)
+[![Loader](https://img.shields.io/badge/loader-Shroudtopia%200.1.1-6b8e23.svg)](https://github.com/s0t7x/shroudtopia/releases)
 [![Release](https://img.shields.io/badge/release-v1.0.0-informational.svg)](RELEASE_NOTES.md)
 
 ![Minimap Plus in the game](docs/images/ingame.png)
@@ -89,8 +89,10 @@ and shaders as in the game, with test positions); the first picture is a screens
 - Tested in the game on Steam build **27234833** (and before that on 27093864). The hooks are
   checked against the game's code when the game starts; features that do not match a build switch
   themselves off instead of crashing (see [Compatibility](#compatibility-and-game-updates)).
-- The **Shroudtopia mod loader** installed in the game folder (it loads `mods\<name>\<name>.dll`;
-  a Shroudtopia setup has `winmm.dll` and `shroudtopia.dll` next to `enshrouded.exe`).
+- The **Shroudtopia mod loader** installed in the game folder, from
+  [github.com/s0t7x/shroudtopia/releases](https://github.com/s0t7x/shroudtopia/releases); tested
+  with Shroudtopia 0.1.1. It loads `mods\<name>\<name>.dll`; a Shroudtopia setup has `winmm.dll`
+  and `shroudtopia.dll` next to `enshrouded.exe`.
 - The **Microsoft Visual C++ 2015-2022 Redistributable (x64)**, current version (`minimap_mod.dll` uses
   `MSVCP140.dll` and `VCRUNTIME140.dll`). Most Windows PCs with Steam games already have it; if
   not, install it from Microsoft (search for "Latest supported Visual C++ Redistributable").
@@ -100,7 +102,8 @@ and shaders as in the game, with test positions); the first picture is a screens
 
 ## Installation
 
-1. Install Shroudtopia if you do not have it yet, and start the game once with it.
+1. Install [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) if you do not have it yet
+   (tested with Shroudtopia 0.1.1), and start the game once with it.
 2. Close Enshrouded.
 3. Download `Enshrouded-Minimap-Plus-v1.0.0.zip` from the
    [Releases page](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases).
@@ -389,7 +392,8 @@ Updates shows the build ID), the mod version, what you did and the `[Minimap]` l
 - **[yourShika](https://github.com/yourShika)** - Pergament renderer, Vulkan layer bridge, ports to
   the 2026 game builds, HDR10, the loot menu and the cave map.
 - **Keen Games** - Enshrouded and the game data the map is drawn from.
-- The authors of the **Shroudtopia** mod loader.
+- The **[Shroudtopia](https://github.com/s0t7x/shroudtopia)** mod loader (MIT License); its
+  interface headers are in `include/`.
 - Parts of the code and the documentation were written with the help of Claude (Anthropic).
 
 ## License and game data
@@ -423,7 +427,8 @@ markierter Punkt, die Baubereiche deiner Flammenaltäre und eine Höhlenkarte mi
 
 **Installation**
 
-1. Shroudtopia installieren (falls noch nicht vorhanden) und das Spiel einmal damit starten.
+1. [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) installieren (falls noch nicht
+   vorhanden; getestet mit Shroudtopia 0.1.1) und das Spiel einmal damit starten.
    Außerdem wird die Microsoft Visual C++ 2015-2022 Redistributable (x64) benötigt (auf den meisten
    Spiele-PCs schon vorhanden).
 2. Spiel schließen und `Enshrouded-Minimap-Plus-v1.0.0.zip` von der

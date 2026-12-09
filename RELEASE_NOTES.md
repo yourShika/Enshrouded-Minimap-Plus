@@ -4,9 +4,10 @@ First release of Minimap Plus, an in-game minimap for Enshrouded that builds on
 [Enshrouded Minimap by elxokker](https://github.com/elxokker/Enshrouded-minimap) (v0.4.46) and the
 live-marker work of Nick Herks.
 
-**Tested in game on Steam build 27234833** (earlier also on 27093864). Needs the Shroudtopia mod
-loader, Windows 10/11 x64 and the Microsoft Visual C++ 2015-2022 Redistributable (x64) (most PCs with
-Steam games already have it).
+**Tested in game on Steam build 27234833** (earlier also on 27093864) with Shroudtopia 0.1.1.
+Needs the [Shroudtopia mod loader](https://github.com/s0t7x/shroudtopia/releases), Windows 10/11
+x64 and the Microsoft Visual C++ 2015-2022 Redistributable (x64) (most PCs with Steam games already
+have it).
 
 ## What is in it
 
@@ -29,7 +30,8 @@ Steam games already have it).
 
 ## Installation
 
-1. Install the Shroudtopia mod loader and start the game once with it.
+1. Install the [Shroudtopia mod loader](https://github.com/s0t7x/shroudtopia/releases) (tested with
+   Shroudtopia 0.1.1) and start the game once with it.
 2. Close Enshrouded.
 3. Download `Enshrouded-Minimap-Plus-v1.0.0.zip` below.
 4. Extract it **into the Enshrouded game folder** (Steam: right-click Enshrouded > Manage >
