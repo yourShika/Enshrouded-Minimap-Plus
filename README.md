@@ -1,88 +1,165 @@
-# Enshrouded Minimap
+# Enshrouded Minimap Plus
 
-Integrated in-game minimap mod for Enshrouded using Shroudtopia.
+**An in-game minimap for Enshrouded with a parchment map, live fog of war, world-map markers and a cave map that draws the floor plan of the cave you are in.**
 
-This is not an external Windows overlay. The mod hooks into the game client and
-draws the minimap directly inside the Enshrouded frame.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Enshrouded build](https://img.shields.io/badge/Enshrouded-build%2027234833-c49a5a.svg)](#requirements)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d6.svg)](#requirements)
+[![Loader](https://img.shields.io/badge/loader-Shroudtopia-6b8e23.svg)](#requirements)
+[![Release](https://img.shields.io/badge/release-v1.0.0-informational.svg)](RELEASE_NOTES.md)
 
-## What It Does
+![Minimap Plus in the game](docs/images/ingame.png)
 
-- Shows a circular minimap on the right side of the screen.
-- Defaults to the bottom-right corner and supports top-right, middle-right,
-  and bottom-right placement.
-- Uses a premium compass-style frame asset.
-- Renders the real Embervale map at minimap scale.
-- Shows the player's position and facing direction.
-- Uses real map marker icons extracted from the game's map UI.
-- Shows nearby points of interest that are visible or detected by the map.
-- Uses fog-of-war and POI data as a fallback when the game does not expose all
-  live markers.
-- Renders inside the game's Vulkan frame without a separate overlay window.
+Minimap Plus draws a round minimap straight into the game's own frame (no extra window and no
+overlay program). It is a native Shroudtopia mod and grew out of
+[Enshrouded Minimap by elxokker](https://github.com/elxokker/Enshrouded-minimap). This edition
+adds the "Pergament" map style, live markers, HDR10 support, an in-game settings menu for the
+loot mod and a full cave map.
+
+> Not affiliated with or endorsed by Keen Games. Use at your own risk; see the
+> [disclaimer](#disclaimer).
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Controls](#controls)
+- [Configuration](#configuration)
+- [How it works](#how-it-works)
+- [Compatibility and game updates](#compatibility-and-game-updates)
+- [Building from source](#building-from-source)
+- [FAQ and troubleshooting](#faq-and-troubleshooting)
+- [Credits](#credits)
+- [License and game data](#license-and-game-data)
+- [Disclaimer](#disclaimer)
+- [Deutsch](#deutsch)
+
+## Features
+
+![Surface and cave view](docs/images/surface_vs_cave.png)
+
+**On the surface (Pergament style, default)**
+
+- Parchment map for the land you have explored, drifting dark smoke for the land you have not,
+  read live from the game's own fog of war.
+- Blue shroud clouds; zones above your `flame_level` can be drawn purple (deadly).
+- Terrain contour lines, a north badge, a view cone and your player arrow.
+- Only the markers the game's own world map lists: locations, altars, NPCs, your custom pins and
+  tombstones (death markers). Hint markers are drawn faintly.
+- Your marked point (the waypoint you set on the world map) pulses gently and sticks to the rim
+  when it is far away; distant custom pins become small ticks on the rim.
+- A dashed outline shows the build area of each of your flame altars (40 to 160 m, by level).
+- Correct colours and brightness when the game runs in HDR10.
+- The original "classic" look is still available (`map_style: "classic"`).
+
+**Underground (cave map)**
+
+- Underground (after about 8 s) and in the Hollow Halls (at once) the minimap switches to a cave
+  view: dark rock, the floor plan of your current floor as dim parchment with ink walls, and the
+  paths you have walked.
+- The current floor is strong, other floors are faint; gold chevrons mark stairs, ladders and
+  shafts; a ring marks where you came in.
+- The trail is saved per world, so the map grows each time you explore.
+- `F7` forces the surface or the cave view; a small badge on the rim shows that a view is forced.
+
+![Cave floor plans](docs/images/cave_floor_plans.png)
+
+| `cave_layout: "full"` vs `"near"` | `F7` forced views |
+|---|---|
+| ![cave_layout modes](docs/images/cave_layout_modes.png) | ![Forced view badge](docs/images/forced_view_badge.png) |
+
+**Loot menu (`F9`)**
+
+Minimap Plus draws the settings menu of the separate loot mod
+[Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet): four live switches
+for collecting ground items, mined drops, enemy loot and chest contents. Without the loot mod the
+menu only says that it is not loaded. The menu labels are in German.
+
+![F9 loot menu](docs/images/loot_menu.png)
+
+The minimap pictures above are offscreen renders from the project's GPU test (the same renderer
+and shaders as in the game, with test positions); the first picture is a screenshot from the game.
+
+## Requirements
+
+- Windows 10 or 11, 64-bit, and the Steam version of **Enshrouded**.
+- Tested in the game on Steam build **27234833** (and before that on 27093864). The hooks are
+  checked against the game's code when the game starts; features that do not match a build switch
+  themselves off instead of crashing (see [Compatibility](#compatibility-and-game-updates)).
+- The **Shroudtopia mod loader** installed in the game folder (it loads `mods\<name>\<name>.dll`;
+  a Shroudtopia setup has `winmm.dll` and `shroudtopia.dll` next to `enshrouded.exe`).
+- A GPU and driver with Vulkan (the game itself needs it).
+- Optional: [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet) for the
+  `F9` loot menu.
+
+## Installation
+
+1. Install Shroudtopia if you do not have it yet, and start the game once with it.
+2. Close Enshrouded.
+3. Download `Enshrouded-Minimap-Plus-v1.0.0.zip` from the
+   [Releases page](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases).
+4. Extract the zip **into the Enshrouded game folder** (`<Enshrouded folder>`, for example
+   `C:\Program Files (x86)\Steam\steamapps\common\Enshrouded`; in Steam: right-click Enshrouded >
+   Manage > Browse local files). The zip already contains the `mods\minimap_mod` folder.
+   `LICENSE`, `THIRD-PARTY-NOTICES.md` and `INSTALL.txt` from the zip may stay there or be deleted.
+5. If you had an older version of the minimap, replace the whole `mods\minimap_mod` folder
+   (delete the old one first, or let the zip overwrite every file). Your cave trails in
+   `mods\minimap_mod\cave_trails` can stay.
+6. Start Enshrouded with Shroudtopia. The minimap appears at the bottom right once you are in a
+   world.
+
+The finished layout:
+
+```text
+<Enshrouded folder>
+├── enshrouded.exe
+├── shroudtopia.json            (Shroudtopia's config, see Configuration)
+├── shroudtopia.log             (log file, see Troubleshooting)
+└── mods
+    └── minimap_mod
+        ├── minimap_mod.dll     the mod
+        ├── mod.json            mod info and default settings
+        ├── minimap_layer.dll   Vulkan layer (required)
+        ├── minimap_layer.json  its manifest (required)
+        ├── embervale_realmap_512.rgba / _1024.rgba / _1280.rgba   map textures
+        ├── embervale_minimap_icons.bin    marker icons
+        ├── embervale_player_arrow.rgba    player arrow
+        ├── embervale_minimap_frame.rgba, .vert.spv, .frag.spv   classic frame
+        ├── embervale_pois.bin             static POI table (classic fallback only)
+        ├── embervale_shroud_1280.bin      shroud zones
+        ├── embervale_height_1280.u16      terrain height (contours, cave detection)
+        ├── embervale_caves.bin            cave floor plans
+        ├── embervale_mapdata.json         data provenance (not read by the mod)
+        ├── src\mod.lua                    no-op file for EML setups
+        └── cave_trails\                   created by the mod: your cave trails per world
+```
+
+To uninstall, delete `mods\minimap_mod`. The mod never touches your save games.
 
 ## Controls
 
-- `+` zooms in.
-- `-` zooms out.
-- `F10` toggles the minimap on/off without leaving the game.
+| Key | Action |
+|---|---|
+| `F10` | Show or hide the minimap (`toggle_key`; Numpad `*` also works) |
+| `+` / `-` | Zoom in / out (main and numpad keys). In the cave view the zoom has its own steps. |
+| `F7` | Cave view: **Auto** -> always **Surface** -> always **Cave** -> Auto (`cave_view_key`) |
+| `F9` | Open or close the loot menu (`loot_menu_key`; the switches need Enshrouded Loot Magnet) |
+| In the `F9` menu | Up/Down select, `Space` or `Enter` switches, `1`-`4` switch a row directly, `F9` or `Esc` closes |
 
-The numpad `+`, `-`, and `*` keys also work.
+**Forced view badge.** While `F7` forces a view, a small badge sits on the rim opposite the
+`N`: a light badge with a chevron up means "Surface forced", a dark badge with a chevron down
+means "Cave forced". A forced view goes back to Auto by itself after fast travel, a portal, a
+respawn or when you leave the world.
 
-## Download
+## Configuration
 
-Download the latest zip from the release page:
-
-[Enshrouded Minimap v0.4.46](https://github.com/elxokker/Enshrouded-minimap/releases/tag/v0.4.46)
-
-Release asset:
-
-`enshrouded-minimap-v0.4.46.zip`
-
-## Installing the Zip
-
-1. Close Enshrouded.
-2. Download `enshrouded-minimap-v0.4.46.zip`.
-3. Extract the zip.
-4. Copy the full `minimap_mod` folder to:
-
-```text
-C:\Program Files (x86)\Steam\steamapps\common\Enshrouded\mods\minimap_mod
-```
-
-The final folder should look like this:
-
-```text
-Enshrouded
-+-- mods
-    +-- minimap_mod
-        +-- minimap_mod.dll
-        +-- mod.json
-        +-- embervale_minimap_frame.rgba
-        +-- embervale_minimap_icons.bin
-        +-- embervale_player_arrow.rgba
-        +-- embervale_realmap_1280.rgba
-        +-- ...
-```
-
-5. Start Enshrouded with Shroudtopia.
-
-If you already had an older version installed, replace the whole `minimap_mod`
-folder with the new one.
-
-## Position Config
-
-The minimap position is controlled from Shroudtopia's config file:
-
-```text
-C:\Program Files (x86)\Steam\steamapps\common\Enshrouded\shroudtopia.json
-```
-
-Set `mods.minimap_mod.position` to one of these values:
-
-- `top-right`
-- `middle-right`
-- `bottom-right`
-
-Example:
+All settings live in Shroudtopia's config file `<Enshrouded folder>\shroudtopia.json` under
+`mods.minimap_mod`. The mod reads the file again every second, so most changes apply while you
+play. Keys you leave out use the defaults below (`mods\minimap_mod\mod.json` lists them under
+`shroudtopia.default`). The mod itself never writes `shroudtopia.json`.
 
 ```json
 {
@@ -91,83 +168,287 @@ Example:
       "active": true,
       "position": "bottom-right",
       "toggle_key": "F10",
-      "render_camera_fallback": true,
-      "debug_logging": false,
-      "map_sample_step": 2,
-      "max_icons": 64
+      "map_style": "pergament",
+      "minimap_size": 100,
+      "flame_level": 0,
+      "cave_map": true,
+      "cave_view_key": "F7",
+      "cave_layout": "full",
+      "loot_menu_key": "F9"
     }
   }
 }
 ```
 
-The mod also reads `mods.minimap_mod.toggle_key` every second while active.
-Recommended value: `F10`. Supported readable values include `F1`-`F24`,
-`insert`, `delete`, `home`, `end`, `pageup`, `pagedown`, `backspace`, and
-`numpad-*`.
+**General**
 
-`render_camera_fallback` is enabled by default. It lets the minimap recover its
-player position from render data when a game update stops the normal UI position
-feed from firing before the minimap draws.
+| Key | Default | What it does |
+|---|---|---|
+| `active` | `true` | Shroudtopia's on/off switch for the mod. |
+| `position` | `"bottom-right"` | `"top-right"`, `"middle-right"` or `"bottom-right"`. |
+| `toggle_key` | `"F10"` | Key that shows or hides the minimap (`F1`-`F24`, `insert`, `delete`, `home`, `end`, `pageup`, `pagedown`, `backspace`, `numpad-*` ...). |
+| `map_style` | `"pergament"` | `"pergament"` (GPU parchment renderer) or `"classic"` (the original look). |
+| `minimap_size` | `100` | Disc size in percent, 70-160 (100 = 125 px radius at 1080p). Pergament only. |
+| `flame_level` | `0` | 0 = all shroud blue. 1-10 = shroud zones above this level are drawn purple. |
+| `hdr_white_nits` | `250` | Brightness of white in HDR10, 80-400 (250 = the game's own UI). No effect in SDR. |
+| `animate_fog` | `true` | Slow drift of smoke and clouds. |
+| `heading_smoothing_ms` | `55` | Smoothing of the map rotation. |
+| `max_icons` | `64` | Maximum number of location icons (8-128); the nearest are drawn. |
+| `render_camera_fallback` | `true` | Recover the player position from render data if the normal feed stops after a game update. |
+| `debug_logging` | `false` | Extra status lines in `shroudtopia.log` every 15 s. |
 
-The mod reads these values directly and refreshes them every second while active.
-If the minimap is not loaded yet, start or restart the game after changing it.
+**Markers**
 
-## EML Compatibility Notes
+| Key | Default | What it does |
+|---|---|---|
+| `show_world_markers` | `true` | Locations, altars, NPCs and custom pins from the world map. |
+| `show_hint_markers` | `true` | Hint markers, drawn faintly. |
+| `show_death_markers` | `true` | Tombstones. |
+| `show_waypoints` | `true` | Your marked point. |
+| `show_pin_highlight` | `true` | The marked point pulses; `false` = plain gold diamond. |
+| `pin_rim_clamp` | `true` | Keep the marked point at the rim when it is outside the disc. |
+| `pin_rim_ticks` | `3` | Number of distant custom pins shown as ticks on the rim (0-8). |
+| `show_altar_zones` | `true` | Dashed build area around your flame altars (Pergament only). |
+| `altar_zone_fallback` | `0` | Edge in m (40/80/120/160) for an altar whose level cannot be read; 0 = no outline. |
+| `show_other_players` | `true` | Other players (see the note below). |
+| `show_pings` | `true` | Pings (see the note below). |
+| `icon_style` | `"original"` | Classic style: `"original"` icons or `"world-map"` (gold frames). |
+| `map_light` | `55` | Classic style: terrain lighting. |
+| `map_sample_step` | `2` | Classic style: map sampling step. |
+| `allow_static_poi_fallback` | `false` | Classic style only: show the static POI table when the world-map list cannot be read (this reveals places you have not found). |
 
-This minimap is a native Shroudtopia mod. It is not an EML-native Lua mod and
-EML does not load `minimap_mod.dll` by itself.
+Note: other players and pings worked on the older client 1076226. Their memory layout is not
+known for the current builds, so on 27054636 and later they are not drawn.
 
-The release includes a no-op `src/mod.lua` and EML-neutral manifest fields so
-EML setups that scan every folder under `mods/` do not treat `minimap_mod` as an
-incomplete Lua package.
+**Cave map**
 
-For mixed EML + Shroudtopia setups:
+| Key | Default | What it does |
+|---|---|---|
+| `cave_map` | `true` | The cave view and its trail recording (Pergament only). |
+| `cave_view_key` | `"F7"` | Key for Auto / Surface / Cave. |
+| `cave_layout` | `"full"` | Floor plan under the trail: `"full"` (whole plan of your floor), `"near"` (only about 24 m around the paths you walked, grows as you explore) or `"off"`. |
+| `cave_map_save` | `true` | Save the trail per world in `mods\minimap_mod\cave_trails\<world>.bin`. `false` = memory only. |
+| `cave_world` | `""` | Name of the trail file. Empty = automatic (`local-<slot>` for a local world, `online` on a server). Letters, digits, `_`, `-`, up to 32. |
+| `cave_detect_log` | `true` | Log lines of the cave detector and the cave map. |
 
-- Keep Shroudtopia installed with `winmm.dll` and `shroudtopia.dll`.
-- Keep this mod at `mods/minimap_mod`.
-- If EML with `dbghelp.dll` crashes on client startup, try EML's `dinput8.dll`
-  proxy instead of `dbghelp.dll`, as recommended by EML's own troubleshooting.
-- Do not expect an EML-only setup to load the minimap DLL. Shroudtopia is still
-  required.
+**Loot menu and advanced**
 
-## Building From Source
+| Key | Default | What it does |
+|---|---|---|
+| `loot_menu_key` | `"F9"` | Key that opens the loot menu. |
+| `live_hooks` | `true` | Read at game start. `false` disables the fog and world-map hooks (smoke only, no markers); for troubleshooting stutter. |
+| `debug_reveal_map` | `false` | Debug only: shows the whole map as explored. |
+| `legacy_render_hooks` | `false` | No effect on current builds. |
 
-Requirements:
+## How it works
 
-- Windows.
-- Visual Studio with MSBuild and the C++ toolset.
-- Shroudtopia installed in the game folder to load the mod.
+- **Loading.** Shroudtopia loads `minimap_mod.dll` before the game creates its Vulkan instance.
+  The mod adds its own folder to `VK_ADD_IMPLICIT_LAYER_PATH` for the game process only, so the
+  Vulkan loader picks up `minimap_layer.json`. Nothing is registered system-wide. Setting the
+  environment variable `DISABLE_EMBERVALE_MINIMAP_LAYER=1` turns the layer off.
+- **Drawing.** The layer hands the game's device, queue, swapchain and present calls to the mod,
+  which records the minimap into the game's swapchain image right before it is presented (SDR
+  and HDR10 swapchains; unknown formats are left alone).
+- **Reading the game.** At start the mod finds the game systems it needs by name and checks their
+  code bytes. It then reads the player position and camera heading, the fog-of-war reveal and the
+  world map's own marker list. Every read is guarded and validated; a check that fails turns only
+  that feature off and writes one log line.
+- **Cave map.** A detector compares your height with the terrain (`embervale_height_1280.u16`)
+  and the Hollow Halls boxes to decide surface, underground or hall. The trail is recorded from
+  your position. The floor plan comes from `embervale_caves.bin`, which `tools/cavegen` computes
+  offline from the game's voxel world. Details: [docs/cave-map.md](docs/cave-map.md) and
+  [docs/cave-detect.md](docs/cave-detect.md).
+- **Files the mod writes.** Only log lines in `shroudtopia.log` and the trail files in
+  `mods\minimap_mod\cave_trails`. It does not write saves, game files or `shroudtopia.json`.
 
-Build:
+![Cave data of the whole world](docs/images/cave_data_overview.png)
+
+*The cave floors of the whole world in `embervale_caves.bin` (orange), generated from the game files.*
+
+## Compatibility and game updates
+
+- **Game updates.** Hook targets and memory layouts are verified at every start. After an update
+  that changes them, the affected features switch off (for example: smoke only and no markers)
+  and the log names the reason; the game keeps running. Check the
+  [Releases](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases) for an updated build.
+- **Map data.** The map textures, shroud and height layers come from the game data of the
+  December 2026 builds (27054636 and later); the cave floor plans from build 27093864 (data
+  1317040). The mod cannot see which build the game runs, so after an update that changes the
+  world the plan may differ from the game until the data is regenerated (see below).
+- **Multiplayer.** The minimap is client-side and only shows what your own client knows. As a
+  client in someone else's world some features are unverified and fail closed (smoke, no markers).
+- **Other mods.** Works next to other Shroudtopia mods. With EML installed as well, keep
+  Shroudtopia for this mod (EML does not load `minimap_mod.dll`); if EML with `dbghelp.dll` crashes
+  on start, try EML's `dinput8.dll` proxy instead.
+
+### Regenerating the game data after an update
+
+The generators read the game files read-only and never write into the game folder.
+
+| Data | Tool |
+|---|---|
+| Shroud and height layers | `node tools/mapdata/extract_mapdata.js --game "<Enshrouded folder>" --out assets --cache <scratch>/mapdata-cache` |
+| Map textures `embervale_realmap_*.rgba` | `node tools/mapdata/render_realmap.js --assets assets` (after the step above) |
+| Check the map data | `node tools/mapdata/verify_mapdata.js --assets assets --out build/mapdata_preview` |
+| Cave floor plans `embervale_caves.bin` | `tools/cavegen` (steps in [tools/cavegen/README.md](tools/cavegen/README.md)); then update `kExpectedBuild` / `kExpectedData` in `src/rework/cave_layout.h` |
+| Hollow Halls boxes | `node tools/cavedata/gen_halls.js` -> `src/rework/cave_halls_table.h` |
+
+Node.js 22.15 or newer is needed for the zstd decompression.
+
+## Building from source
+
+Requirements: Windows, **Visual Studio 2022** (Community or Build Tools) with the *Desktop
+development with C++* workload (MSVC **v143**, Windows 10/11 SDK). No other dependencies; the
+SPIR-V shaders are compiled into `src/rework/minimap_shaders_spv.h` (regenerate them with
+`tools/build_shaders.ps1 -DxCompiler <dxcompiler.dll with SPIR-V>` only if you change a shader).
 
 ```powershell
-.\build-release.ps1
+git clone https://github.com/yourShika/Enshrouded-Minimap-Plus.git
+cd Enshrouded-Minimap-Plus
+.\build-release.ps1            # builds minimap_mod.dll and minimap_layer.dll (Release|x64)
+.\build-release.ps1 -Package   # ... and writes dist\Enshrouded-Minimap-Plus-v<version>.zip
+.\install.ps1 -GameDir "<Enshrouded folder>" -SkipBuild   # optional: copy into the game, with a backup
 ```
 
-Install to the default Steam path:
+Outputs: `build\x64\Release\mods\minimap_mod.dll` and `build\layer\minimap_layer.dll`. The game
+data in `assets\` is part of the repository (see [License and game data](#license-and-game-data)),
+so a fresh clone builds, tests and packages without the game installed.
 
-```powershell
-.\install.ps1
-```
+Tests: [tests/README.md](tests/README.md) lists every test and how to build it. Most run without
+the game. Three tests also check copies of `enshrouded.exe`: pass the path of your own copy, or
+`--no-exe` to skip that part. The GPU tests render offscreen and pick a GPU with `--gpu <name>`.
 
-Install to a custom Enshrouded path:
+Repository layout:
 
-```powershell
-.\install.ps1 -GameDir "D:\SteamLibrary\steamapps\common\Enshrouded"
-```
+| Path | What |
+|---|---|
+| `src/dllmain.cpp` | mod entry, hooks, config, present path |
+| `src/rework/` | renderer, fog, markers, waypoints, altars, cave detector, cave map, floor plan, loot menu |
+| `src/vk_layer/` | the implicit Vulkan layer |
+| `shaders/` | HLSL sources of the shaders |
+| `include/` | Shroudtopia headers and the shared memory layout of the loot menu |
+| `assets/` | runtime data copied next to the DLL |
+| `tools/` | data generators, validators and the offscreen GPU test |
+| `tests/` | unit and integration tests |
 
-## Repository Layout
+## FAQ and troubleshooting
 
-- `src/` - mod source code.
-- `include/` - minimal Shroudtopia headers required to build.
-- `assets/` - runtime assets copied next to the DLL.
-- `build-release.ps1` - builds `Release|x64`.
-- `install.ps1` - installs the mod and backs up the previous install.
+**Where is the log?** `<Enshrouded folder>\shroudtopia.log`. All lines of this mod start with
+`[Minimap]`. A healthy start contains `load complete`, `loaded map layers | shroud=ok | height=ok`
+and `Vulkan minimap renderer ready`.
 
-## Version
+**The minimap does not show up.**
+- Is Shroudtopia installed and does the log contain `[Minimap]` lines at all?
+- Are `minimap_layer.dll` and `minimap_layer.json` next to `minimap_mod.dll`? Without the layer
+  the mod cannot draw.
+- Did you hide it with `F10` (or Numpad `*`)? Press it again.
+- `overlay off: unsupported swapchain output` means the game uses an output format the mod does
+  not know (only SDR and HDR10 are supported).
 
-Current mod version: `0.4.46`.
+**The whole disc is smoke and there are no markers.** The log will say `fog-of-war hook
+unavailable`, `live fog unavailable` or `world-map marker layout unavailable`. That usually means a
+game update changed the code; wait for an update of the mod.
 
-The mod resolves hook signatures near the known Enshrouded client addresses at
-load time, which makes small game updates less likely to break the minimap.
-Large game updates can still require structure offsets to be revalidated.
+**No shroud clouds or contour lines.** `map layer unavailable` means `embervale_shroud_1280.bin`
+or `embervale_height_1280.u16` is missing next to the DLL.
+
+**The cave view switches in my basement.** A basement or a rock overhang can count as a cave.
+Press `F7` to force the surface view.
+
+**There is no floor plan in the cave view.** `cave layout unavailable` in the log means
+`embervale_caves.bin` is missing or was made for another build. The trail still works.
+
+**How do I reset the cave map of a world?** Delete its file in `mods\minimap_mod\cave_trails`
+while the game is closed.
+
+**F9 shows "Beute-Mod nicht geladen".** That means "loot mod not loaded": install
+[Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet), or ignore the menu.
+
+More log lines and what they mean: [docs/troubleshooting.md](docs/troubleshooting.md).
+
+**Reporting a problem.** Open an issue with the game build (Steam > Enshrouded > Properties >
+Updates shows the build ID), the mod version, what you did and the `[Minimap]` lines of
+`shroudtopia.log`. Remove anything personal from the log before you post it.
+
+## Credits
+
+- **[elxokker](https://github.com/elxokker)** - the original
+  [Enshrouded Minimap](https://github.com/elxokker/Enshrouded-minimap): the in-game minimap, the
+  hooks, the map and icon assets and the classic style. This repository keeps its history.
+- **Nick Herks** ([Aerox912](https://github.com/Aerox912)) - live player markers, pings and
+  waypoints, world-map mirroring, death markers, the camera tracking fix and the renderer
+  robustness work with its tests.
+- **[yourShika](https://github.com/yourShika)** - Pergament renderer, Vulkan layer bridge, ports to
+  the 2026 game builds, HDR10, the loot menu and the cave map.
+- **Keen Games** - Enshrouded and the game data the map is drawn from.
+- The authors of the **Shroudtopia** mod loader.
+- Parts of the code and the documentation were written with the help of Claude (Anthropic).
+
+## License and game data
+
+The source code is released under the [MIT License](LICENSE): Copyright (c) 2024 Miguel
+Oppermann (the original project) and Copyright (c) 2026 yourShika and contributors.
+See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+**Game data notice.** The data files in `assets/` and in the release zip that come from the game
+(the map textures, the marker icon atlas, the POI table, the shroud and height layers, the cave
+floor plans `embervale_caves.bin`), as well as the Hollow Halls table in
+`src/rework/cave_halls_table.h` and `tools/cavedata/halls_27093864.json`, are derived from the
+game files of *Enshrouded* by Keen Games. They are the property of Keen Games, are **not** covered
+by the MIT license and are included only so that the mod can interoperate with the game and draw
+the game's own map. They will be removed on request of the rights holder.
+
+## Disclaimer
+
+This is an unofficial fan project. It is not affiliated with, endorsed by or supported by
+Keen Games. Enshrouded is a trademark of its owners. The mod hooks into the running game; use it
+at your own risk, keep backups of your saves, and use it in single player or on your own server
+with players who agree. Do not report problems that happen with mods installed to Keen Games.
+
+---
+
+## Deutsch
+
+**Enshrouded Minimap Plus** ist eine Minimap direkt im Spielbild: Pergament-Karte für erkundetes
+Land, Rauch für Unerkundetes (live aus dem Nebel des Spiels), die Marker der Weltkarte, dein
+markierter Punkt, die Baubereiche deiner Flammenaltäre und eine Höhlenkarte mit Grundriss.
+
+**Installation**
+
+1. Shroudtopia installieren (falls noch nicht vorhanden) und das Spiel einmal damit starten.
+2. Spiel schließen und `Enshrouded-Minimap-Plus-v1.0.0.zip` von der
+   [Releases-Seite](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases) laden.
+3. Das Zip **in den Spielordner** entpacken (Steam: Rechtsklick auf Enshrouded > Verwalten >
+   Lokale Dateien durchsuchen). Danach gibt es `mods\minimap_mod` mit `minimap_mod.dll`,
+   `minimap_layer.dll`, `minimap_layer.json` und den Datendateien.
+4. Eine ältere Version vorher löschen oder komplett überschreiben. Der Ordner `cave_trails` mit
+   deinen Höhlenspuren darf bleiben.
+5. Spiel mit Shroudtopia starten.
+
+**Tasten**
+
+- `F10`: Minimap ein/aus.
+- `+` / `-`: Zoom (im Höhlenmodus mit eigener Zoomstufe).
+- `F7`: Höhlenansicht Auto / immer Oberfläche / immer Höhle. Ist eine Ansicht erzwungen, zeigt
+  der Rand gegenüber dem N ein kleines Abzeichen (hell mit Pfeil nach oben = Oberfläche, dunkel
+  mit Pfeil nach unten = Höhle). Nach Schnellreise, Portal oder beim Verlassen der Welt springt
+  es von selbst auf Auto zurück.
+- `F9`: Beute-Menü des separaten Mods
+  [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet). Ohne ihn steht im
+  Menü "Beute-Mod nicht geladen".
+
+**Höhlenmodus.** Unter Tage (nach etwa 8 Sekunden) und in den Hallen der Erloschenen (sofort)
+zeigt die Minimap den Grundriss der Höhle auf deiner Etage und die Wege, die du gelaufen bist.
+Goldene Pfeile zeigen Treppen und Schächte, ein Ring den Eingang. Die Spur wird pro Welt in
+`mods\minimap_mod\cave_trails` gespeichert; Datei löschen = Höhlenkarte dieser Welt zurücksetzen.
+`cave_layout` in `shroudtopia.json`: `"full"` (ganzer Grundriss), `"near"` (nur etwa 24 m um
+deine Wege) oder `"off"`.
+
+**Einstellungen** stehen in `<Spielordner>\shroudtopia.json` unter `mods.minimap_mod` (Tabellen
+oben unter [Configuration](#configuration)). Die Datei wird jede Sekunde neu gelesen.
+
+**Probleme?** Das Protokoll ist `<Spielordner>\shroudtopia.log` (Zeilen mit `[Minimap]`). Nach
+einem Spiel-Update schalten sich nicht passende Teile selbst ab, das Spiel läuft weiter.
+
+**Hinweis.** Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Die Kartendaten stammen aus
+den Spieldateien von Enshrouded und gehören Keen Games. Nutzung auf eigene Gefahr.

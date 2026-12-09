@@ -1,0 +1,75 @@
+Enshrouded Minimap Plus 1.0.0
+=============================
+
+In-game minimap for Enshrouded: parchment map with live fog of war, world-map
+markers, marked point, flame-altar build areas and a cave map with floor plans.
+Project page: https://github.com/yourShika/Enshrouded-Minimap-Plus
+
+Requirements
+------------
+- Windows 10/11 64-bit, Steam version of Enshrouded (tested on build 27234833).
+- The Shroudtopia mod loader in the game folder (winmm.dll and shroudtopia.dll
+  next to enshrouded.exe).
+
+Installation
+------------
+1. Close Enshrouded.
+2. Extract this zip into the Enshrouded game folder, for example
+     C:\Program Files (x86)\Steam\steamapps\common\Enshrouded
+   (Steam: right-click Enshrouded > Manage > Browse local files).
+   The zip contains the folder mods\minimap_mod.
+3. Replace an older mods\minimap_mod completely (your cave trails in
+   mods\minimap_mod\cave_trails can stay).
+4. Start Enshrouded with Shroudtopia.
+
+The folder must look like this:
+
+   <Enshrouded folder>\mods\minimap_mod\
+      minimap_mod.dll
+      minimap_layer.dll        (required: Vulkan layer)
+      minimap_layer.json       (required: layer manifest)
+      mod.json
+      embervale_*.rgba / .bin / .u16 / .spv / .json   (map data)
+      src\mod.lua
+
+LICENSE, THIRD-PARTY-NOTICES.md and this INSTALL.txt are not needed by the
+game; keep or delete them.
+
+Keys
+----
+  F10      show / hide the minimap (Numpad * also works)
+  + / -    zoom (the cave view has its own zoom)
+  F7       cave view: Auto -> Surface -> Cave -> Auto
+           (a badge on the rim opposite the N shows a forced view)
+  F9       loot menu (needs the separate mod Enshrouded Loot Magnet;
+           without it the menu says "Beute-Mod nicht geladen")
+
+Settings
+--------
+<Enshrouded folder>\shroudtopia.json, section "mods" > "minimap_mod".
+The file is read again every second. Defaults are listed in
+mods\minimap_mod\mod.json under "shroudtopia" > "default". Examples:
+
+   "minimap_mod": {
+     "position": "bottom-right",
+     "toggle_key": "F10",
+     "minimap_size": 100,
+     "cave_layout": "full"
+   }
+
+All keys are explained in the README on the project page.
+
+Problems
+--------
+Log file: <Enshrouded folder>\shroudtopia.log (lines starting with [Minimap]).
+After a game update, parts that no longer match switch themselves off and the
+game keeps running. Report problems on the project page with the game build,
+the mod version and the [Minimap] log lines.
+
+Uninstall
+---------
+Delete <Enshrouded folder>\mods\minimap_mod. Save games are never touched.
+
+Not affiliated with Keen Games. Use at your own risk. The map data files are
+derived from Enshrouded's game files and belong to Keen Games (see
+THIRD-PARTY-NOTICES.md). Source code: MIT License (see LICENSE).
