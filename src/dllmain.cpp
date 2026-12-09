@@ -101,8 +101,8 @@ namespace
     constexpr int MINIMAP_MAX_ZOOM = 7;
     constexpr std::uint32_t WORLD_MAP_FLAME_ALTAR = 0xA447CBA3;
     static_assert(MinimapAltars::kFlameAltarKey == WORLD_MAP_FLAME_ALTAR, "altar zones join the flame-altar markers");
-    // The Awakening Chamber flame: the registry gives it the flame altar's icon
-    // (docs/minimap-build-27054636.md, section 5). Older versions took it for a ping.
+    // The Awakening Chamber flame: the registry gives it the flame altar's icon.
+    // Older versions took it for a ping.
     constexpr std::uint32_t WORLD_MAP_START_FLAME = 0x813080BC;
 
     constexpr double FIXED_32_32_TO_WORLD = 1.0 / 4294967296.0;
@@ -1147,7 +1147,7 @@ namespace
         float caveWestX = 0.0f, caveNorthZ = 0.0f;  // window of that raster
         MinimapCaveMap::PresentFrame cavePresent;   // the last present copy (reused on contention)
         std::array<MinimapGpu::CaveSprite, MinimapGpu::kMaxCaveSprites> caveSprites{};
-        // Loot menu (docs/loot-menu.md 4.4): created on the first frame that draws the menu,
+        // Loot menu: created on the first frame that draws the menu,
         // so a session that never opens it allocates nothing. Independent of map_style and of
         // the Pergament renderer; a failure leaves the minimap untouched.
         std::unique_ptr<MinimapGpu::MenuRenderer> menu;
@@ -1360,7 +1360,7 @@ namespace
     // debug_force_frame: draw the widget without a player position to verify rendering.
     std::atomic<bool> g_debugForceFrame{ false };
     std::atomic<int> g_minimapToggleKey{ VK_F10 };
-    // Loot menu (docs/loot-menu.md 4.1): open key from mods.minimap_mod.loot_menu_key. The
+    // Loot menu: open key from mods.minimap_mod.loot_menu_key. The
     // config poll stores it; Mod::Update hands it to LootMenu (loader thread).
     std::atomic<UINT> g_lootMenuKey{ VK_F9 };
     // FNV-1a of the last loot_menu_key text, so a rejected value is logged once. Atomic because
@@ -1386,7 +1386,7 @@ namespace
     std::atomic<bool> g_showWorldMarkers{ true };
     std::atomic<bool> g_showDeathMarkers{ true };
     std::atomic<int> g_minimapMaxDrawnPoints{ MINIMAP_DEFAULT_MAX_DRAWN_POINTS };
-    // Pergament options (docs/pergament-rework.md, section 9.2).
+    // Pergament options.
     std::atomic<bool> g_mapStylePergament{ true };
     std::atomic<int> g_flameLevel{ 0 };
     std::atomic<bool> g_allowStaticPoiFallback{ false };
@@ -1413,7 +1413,7 @@ namespace
     std::atomic<int> g_caveLayoutMode{ static_cast<int>(MinimapCaveLayout::Mode::Full) };
     MinimapCaveLayout::Provider* g_caveLayout = nullptr;
     MinimapCaveMap::WorldKeyWait g_caveKeyWait;      // Update thread: online without a world key since, the 60 s full read
-    // Marked point and altar zones (docs/pins-altars.md, section 3.1).
+    // Marked point and altar zones.
     std::atomic<bool> g_showPinHighlight{ true };
     std::atomic<bool> g_pinRimClamp{ true };
     std::atomic<int> g_pinRimTicks{ 3 };
@@ -1481,7 +1481,7 @@ namespace
             Log(message);
     }
 
-    // Per-hook timing (docs/pins-altars.md 3.2.3). Always compiled; it measures only while
+    // Per-hook timing. Always compiled; it measures only while
     // debug_logging is on (two QueryPerformanceCounter calls and three relaxed atomics per
     // scope), and Update logs and resets the slots every 15 s.
     struct TimingSlot
@@ -1521,7 +1521,7 @@ namespace
     std::atomic<bool> g_hookTimingEnabled{ false };
     DWORD g_hookTimingWindowStart = 0;                        // Update thread only; 0 = no open window
 
-    // What became of the minimap in each presented frame (docs/minimap-performance.md).
+    // What became of the minimap in each presented frame.
     enum MapFrameResult : int
     {
         kMapDrawn = 0,
@@ -3469,7 +3469,7 @@ namespace
         // LocalPlayerData (+0x18) and LocalPlayerCameraTransform (+0x30) are world resources:
         // every networked player's record points at them, and only the entity-id filter below
         // picks our own player. The first record stays as a display fallback when the filter finds
-        // nobody or its layout is unknown; it is never verified (docs/loot-menu.md 9.9).
+        // nobody or its layout is unknown; it is never verified.
         uintptr_t fallback[10] = {};
         bool hasFallback = false;
         __try
@@ -9268,7 +9268,7 @@ namespace
         return false;
     }
 
-    // ------------------------------------------------------------------ loot menu (docs/loot-menu.md 4.4)
+    // ------------------------------------------------------------------ loot menu
 
     void LogLootMenuRendererFailureOnce(VulkanMinimapRenderer& renderer, const char* reason)
     {
@@ -9362,7 +9362,7 @@ namespace
     }
 
     // Minimap rectangle (frame and shadow included) as the widget draws it this frame, so the
-    // menu panel can avoid it (docs/loot-menu.md 4.3). Mirrors DrawMinimapWidgetPergament and
+    // menu panel can avoid it. Mirrors DrawMinimapWidgetPergament and
     // DrawMinimapWidget; the minimap is always on the right side.
     void ComputeMinimapScreenRect(const VulkanMinimapRenderer& renderer, bool pergament, float& x0, float& y0, float& x1, float& y1)
     {
@@ -9658,7 +9658,7 @@ namespace
     }
 
     // Present thread. minimapHeartbeat, the world-map/cursor flag and our own player's sample for
-    // loot_mod (docs/loot-menu.md 1.4 and 9.9): at most 10 Hz, at once when the flag changes. The
+    // loot_mod: at most 10 Hz, at once when the flag changes. The
     // sample keeps the tick of its capture: the minimap draws a position for up to 15 s after the
     // camera feed stopped, but loot_mod must not take such a position for a current one. A
     // position without a verified player id is never published.
@@ -9697,7 +9697,7 @@ namespace
         if (!HasFreshPlayerPosition() && g_renderCameraFallbackEnabled.load())
             TryCapturePlayerCameraFromRenderRoots();
 
-        // Loot menu (docs/loot-menu.md 4.1, 4.4): key edges are consumed here, once per frame
+        // Loot menu: key edges are consumed here, once per frame
         // (single consumer), and the world state goes to loot_mod at <= 10 Hz. While the menu
         // is closed this is a few loads and short locks and no allocation; with the world map
         // open it adds only the 10 Hz publish, which tells loot_mod to stay idle.
@@ -10365,7 +10365,13 @@ namespace
         g_lootMenuInitialized = false;
         LootMenu::Shutdown();
     }
+}
 
+// The mod class is in a named namespace: a polymorphic class in an unnamed namespace carries a
+// hash of the source file's path in its RTTI name, which would make the DLL depend on the build
+// folder.
+namespace MinimapPlus
+{
     class MinimapMod : public Mod
     {
     public:
@@ -10551,7 +10557,7 @@ namespace
                 << " | vulkan_probe=disabled";
             modContext->Log(oss.str().c_str());
 
-            // Loot menu (docs/loot-menu.md 4): first label bake and the window subclass, on the
+            // Loot menu: first label bake and the window subclass, on the
             // loader thread. It talks to loot_mod.dll only through the shared block; without
             // loot_mod the menu shows "Beute-Mod nicht geladen".
             InitializeLootMenu();
@@ -10804,6 +10810,8 @@ namespace
         }
     };
 }
+
+using MinimapPlus::MinimapMod;
 
 extern "C" __declspec(dllexport) Mod* CreateModInstance()
 {

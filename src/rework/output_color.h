@@ -1,7 +1,7 @@
 #pragma once
 
 // What the overlay has to write into a swapchain, and the HDR10 colour math for the CPU (the
-// same as shaders/hdr10_output.hlsl). docs/minimap-build-27054636.md section 8.
+// same as shaders/hdr10_output.hlsl).
 
 #include <algorithm>
 #include <cmath>

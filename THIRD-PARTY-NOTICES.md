@@ -32,19 +32,30 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-The repository keeps the original project's commit history. The frame and player arrow
-textures, the classic style and the first hooks come from that project.
+The repository keeps the original project's commit history. The classic style and the first
+hooks come from that project, as do the textures `embervale_minimap_frame.rgba` and
+`embervale_player_arrow.rgba` (and the frame shaders `embervale_minimap_frame.vert.spv` /
+`.frag.spv`). The original project does not document where the two textures come from; they are
+shipped unchanged, as in the original project. If they are derived from the game's files, the
+Keen Games notice below applies to them as well.
 
 ## Contributors
 
 The live markers, world-map mirroring, death markers, the camera tracking fix and the renderer
 robustness work were contributed by Nick Herks (GitHub: Aerox912) under the same MIT License.
 
-## Shroudtopia
+## Shroudtopia mod interface headers
 
-`include/shroudtopia.h` and `include/memory_utils.h` are the minimal headers of the Shroudtopia
-mod loader interface that a Shroudtopia mod needs to build; they came with the original project.
-The loader itself is not included and must be installed separately.
+`include/shroudtopia.h` (the mod interface: `Mod`, `ModContext`, `ModMetaData`) and
+`include/memory_utils.h` (memory and detour helpers) are the headers a Shroudtopia mod builds
+against. They came with the original project (commit `49b7fc1`, "Initial clean minimap project")
+and are kept unchanged; they are distributed here under the original project's MIT notice above,
+as they were there. Neither file carries its own copyright or license header, and the interface
+they describe belongs to the Shroudtopia mod loader, whose own license and authors could not be
+confirmed from the files available to this project. If you are an author of these files and want
+a different attribution or notice, please open an issue and it will be added.
+
+The Shroudtopia loader itself is not included and must be installed separately.
 
 ## Game data from Enshrouded (Keen Games)
 
@@ -67,7 +78,10 @@ project is not affiliated with or endorsed by Keen Games.
 
 ## No other third-party code
 
-The Vulkan declarations in `src/rework/vk_min.h` and the layer in `src/vk_layer/` are written for
-this project. The loot menu draws its text with fonts installed in Windows; no font is shipped.
+The layer in `src/vk_layer/` is written for this project. `src/rework/vk_min.h` (and the few
+Vulkan types inside `src/dllmain.cpp`) declare the Vulkan structs and entry points the mod uses,
+with the same names, values and layouts as the Khronos header `vulkan_core.h`
+(Copyright The Khronos Group Inc., Apache-2.0 OR MIT); they are written for API
+interoperability and contain no other code from the Vulkan SDK. The loot menu draws its text with fonts installed in Windows; no font is shipped.
 The F9 menu only exchanges state with the separate Enshrouded Loot Magnet mod through shared
 memory; no code of that mod (or of AutolootCoop or Auto Loot Plus) is part of Minimap Plus.

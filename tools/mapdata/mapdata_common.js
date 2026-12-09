@@ -1,6 +1,6 @@
 'use strict';
 // Shared helpers for the mapdata tools: CRC32 (IEEE, zlib), PNG writer, the two asset
-// formats (docs/pergament-rework.md section 7.2) and their validating parsers.
+// formats and their validating parsers.
 
 const fs = require('fs');
 const zlib = require('zlib');

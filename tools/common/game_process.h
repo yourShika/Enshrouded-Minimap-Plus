@@ -1,7 +1,7 @@
 #pragma once
 
 // Read-only access to the running game (or its exe file) for the standalone
-// validators. FROZEN CONTRACT (docs/pergament-rework.md, section 3.3).
+// validators. FROZEN CONTRACT.
 //
 // Safety: the process is opened with PROCESS_QUERY_LIMITED_INFORMATION |
 // PROCESS_VM_READ only. Nothing here writes, injects, suspends or terminates.

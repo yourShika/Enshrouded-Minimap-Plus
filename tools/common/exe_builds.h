@@ -1,7 +1,7 @@
 #pragma once
 
-// Decoded values of the game builds whose exe copies were checked by hand
-// (docs/minimap-build-27054636.md). Tests and validators compare against them; product code
+// Decoded values of the game builds whose exe copies were checked by hand.
+// Tests and validators compare against them; product code
 // decodes every value from the image and never uses this table.
 
 #include "game_process.h"

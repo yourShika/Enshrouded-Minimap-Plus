@@ -1,5 +1,5 @@
 'use strict';
-// Offline, read-only extractor for the Pergament map layers (docs/pergament-rework.md section 7).
+// Offline, read-only extractor for the Pergament map layers.
 //
 //   node tools/mapdata/extract_mapdata.js --game "<Enshrouded folder>"
 //        --out assets --cache <scratch>\mapdata\cache [--size 1280] [--preview <dir>] [--realmap <rgba>]

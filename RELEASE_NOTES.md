@@ -5,7 +5,8 @@ First release of Minimap Plus, an in-game minimap for Enshrouded that builds on
 live-marker work of Nick Herks.
 
 **Tested in game on Steam build 27234833** (earlier also on 27093864). Needs the Shroudtopia mod
-loader and Windows 10/11 x64.
+loader, Windows 10/11 x64 and the Microsoft Visual C++ 2015-2022 Redistributable (x64) (most PCs with
+Steam games already have it).
 
 ## What is in it
 
@@ -33,7 +34,8 @@ loader and Windows 10/11 x64.
 3. Download `Enshrouded-Minimap-Plus-v1.0.0.zip` below.
 4. Extract it **into the Enshrouded game folder** (Steam: right-click Enshrouded > Manage >
    Browse local files). You get `mods\minimap_mod\` with `minimap_mod.dll`, `minimap_layer.dll`,
-   `minimap_layer.json`, `mod.json` and the map data.
+   `minimap_layer.json`, `mod.json` and the map data. The three `Enshrouded-Minimap-Plus-*` files
+   at the top of the zip (license, notices, install guide) are not needed by the game.
 5. Upgrading from the original minimap: replace the whole `mods\minimap_mod` folder. The old
    `embervale_fowr.bin` is no longer used and can be deleted.
 6. Start Enshrouded with Shroudtopia. Settings: `shroudtopia.json` > `mods` > `minimap_mod`
@@ -58,7 +60,7 @@ loader and Windows 10/11 x64.
 
 | File | SHA256 |
 |---|---|
-| `Enshrouded-Minimap-Plus-v1.0.0.zip` | see `Enshrouded-Minimap-Plus-v1.0.0.sha256.txt` |
+| `Enshrouded-Minimap-Plus-v1.0.0.zip` | listed in the release text and in `Enshrouded-Minimap-Plus-v1.0.0.sha256.txt` |
 
 The map data in the zip is derived from Enshrouded's game files and belongs to Keen Games; it is
 included only for interoperability (see `THIRD-PARTY-NOTICES.md`). Not affiliated with Keen Games.

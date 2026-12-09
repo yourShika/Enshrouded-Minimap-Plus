@@ -1,6 +1,6 @@
 #pragma once
 
-// Marked waypoint of the local player (docs/pins-altars.md, section 1.3).
+// Marked waypoint of the local player.
 // The ECS system player_waypoints_ui copies every player's PlayerWaypoint into the UI player
 // array of the same UI state (G38UiPlayData) that the world-map marker capture resolves
 // (MinimapMarkers::GetUiState). This module reads that array on the present thread, at most
@@ -87,7 +87,7 @@ namespace MinimapWaypoint
     struct Waypoint { float x = 0.0f, y = 0.0f, z = 0.0f; bool valid = false; };
 
     // ---- pure (shared with tools/validate_marks.cpp and tests) ----
-    // Gates W1-W5 of docs/pins-altars.md. expectedIterInitRva comes from MinimapMarkers::Layout.
+    // Gates W1-W5. expectedIterInitRva comes from MinimapMarkers::Layout.
     bool DecodeLayout(const MinimapImage::ImageView& image, std::uint64_t expectedIterInitRva, Layout& layout,
         std::string& failure);
     std::string DescribeLayout(const Layout& layout);

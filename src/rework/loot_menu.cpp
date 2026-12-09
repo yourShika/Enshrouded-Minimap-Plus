@@ -236,7 +236,7 @@ namespace LootMenu
 
     namespace
     {
-        // Panel geometry in 1080p units (docs/loot-menu.md 4.3).
+        // Panel geometry in 1080p units.
         constexpr float kPanelW = 560.0f, kPanelH = 330.0f;
         constexpr float kRadius = 10.0f, kBorder = 2.0f, kShadow = 8.0f;
         constexpr float kMargin = 32.0f, kMinimapGap = 16.0f;

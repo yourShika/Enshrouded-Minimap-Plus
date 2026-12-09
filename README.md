@@ -91,6 +91,9 @@ and shaders as in the game, with test positions); the first picture is a screens
   themselves off instead of crashing (see [Compatibility](#compatibility-and-game-updates)).
 - The **Shroudtopia mod loader** installed in the game folder (it loads `mods\<name>\<name>.dll`;
   a Shroudtopia setup has `winmm.dll` and `shroudtopia.dll` next to `enshrouded.exe`).
+- The **Microsoft Visual C++ 2015-2022 Redistributable (x64)**, current version (`minimap_mod.dll` uses
+  `MSVCP140.dll` and `VCRUNTIME140.dll`). Most Windows PCs with Steam games already have it; if
+  not, install it from Microsoft (search for "Latest supported Visual C++ Redistributable").
 - A GPU and driver with Vulkan (the game itself needs it).
 - Optional: [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet) for the
   `F9` loot menu.
@@ -104,7 +107,9 @@ and shaders as in the game, with test positions); the first picture is a screens
 4. Extract the zip **into the Enshrouded game folder** (`<Enshrouded folder>`, for example
    `C:\Program Files (x86)\Steam\steamapps\common\Enshrouded`; in Steam: right-click Enshrouded >
    Manage > Browse local files). The zip already contains the `mods\minimap_mod` folder.
-   `LICENSE`, `THIRD-PARTY-NOTICES.md` and `INSTALL.txt` from the zip may stay there or be deleted.
+   The three files `Enshrouded-Minimap-Plus-LICENSE.txt`, `Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md`
+   and `Enshrouded-Minimap-Plus-INSTALL.txt` from the zip are not needed by the game; keep or
+   delete them (their names do not collide with the files of other mods).
 5. If you had an older version of the minimap, replace the whole `mods\minimap_mod` folder
    (delete the old one first, or let the zip overwrite every file). Your cave trails in
    `mods\minimap_mod\cave_trails` can stay.
@@ -316,7 +321,8 @@ so a fresh clone builds, tests and packages without the game installed.
 
 Tests: [tests/README.md](tests/README.md) lists every test and how to build it. Most run without
 the game. Three tests also check copies of `enshrouded.exe`: pass the path of your own copy, or
-`--no-exe` to skip that part. The GPU tests render offscreen and pick a GPU with `--gpu <name>`.
+`--no-exe` to skip that part. The GPU tests render offscreen on the first discrete GPU (`--gpu <part of the name>` picks
+another one).
 
 Repository layout:
 
@@ -338,7 +344,9 @@ Repository layout:
 and `Vulkan minimap renderer ready`.
 
 **The minimap does not show up.**
-- Is Shroudtopia installed and does the log contain `[Minimap]` lines at all?
+- Is Shroudtopia installed and does the log contain `[Minimap]` lines at all? If Shroudtopia
+  reports that `minimap_mod.dll` could not be loaded, install or repair the
+  Microsoft Visual C++ 2015-2022 Redistributable (x64).
 - Are `minimap_layer.dll` and `minimap_layer.json` next to `minimap_mod.dll`? Without the layer
   the mod cannot draw.
 - Did you hide it with `F10` (or Numpad `*`)? Press it again.
@@ -416,6 +424,8 @@ markierter Punkt, die Baubereiche deiner Flammenaltäre und eine Höhlenkarte mi
 **Installation**
 
 1. Shroudtopia installieren (falls noch nicht vorhanden) und das Spiel einmal damit starten.
+   Außerdem wird die Microsoft Visual C++ 2015-2022 Redistributable (x64) benötigt (auf den meisten
+   Spiele-PCs schon vorhanden).
 2. Spiel schließen und `Enshrouded-Minimap-Plus-v1.0.0.zip` von der
    [Releases-Seite](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases) laden.
 3. Das Zip **in den Spielordner** entpacken (Steam: Rechtsklick auf Enshrouded > Verwalten >

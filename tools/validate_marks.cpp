@@ -1,4 +1,4 @@
-// validate_marks: checks the waypoint feed and the altar zones (docs/pins-altars.md, 1.5)
+// validate_marks: checks the waypoint feed and the altar zones
 // against the exe file and, with --state, against the running game.
 // Read-only: code bytes come from the exe FILE (no image copy of the process); the game is opened
 // with PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ (tools/common/game_process.h) and only

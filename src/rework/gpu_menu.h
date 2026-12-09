@@ -1,6 +1,6 @@
 #pragma once
 
-// Loot menu renderer (docs/loot-menu.md 4.4). Separate from the Pergament renderer and
+// Loot menu renderer. Separate from the Pergament renderer and
 // independent of map_style: it reuses the sprite SPIR-V (modes 1, 7, 8, 9) and the sprite
 // pipeline layout shape, with its own pipeline, descriptor set and one RGBA8 label atlas
 // (2048 x 1024, coverage in alpha). Same rules as MinimapGpu::Renderer: the host passes

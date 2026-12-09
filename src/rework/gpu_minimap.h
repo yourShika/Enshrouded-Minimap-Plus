@@ -1,6 +1,6 @@
 #pragma once
 
-// Pergament GPU renderer (docs/pergament-rework.md, section 8). Self-contained: the host
+// Pergament GPU renderer. Self-contained: the host
 // passes every Vulkan object through the structs below and records the returned commands
 // into its own command buffer and render pass. No internal locking: every call runs under
 // the host's renderer mutex. Any failure returns false without recording partial commands,
@@ -92,7 +92,7 @@ namespace MinimapGpu
 
     enum class MarkerKind : std::uint8_t { MapMarker = 0, CustomPin = 1, Death = 2, BigDungeon = 3, RemotePlayer = 4, Ping = 5, Waypoint = 6 };
 
-    // docs/pins-altars.md 2.3. All off by default: markers without flags draw exactly as before.
+    // All off by default: markers without flags draw exactly as before.
     enum MarkerFlags : std::uint8_t
     {
         MarkerPulse = 1u << 0,                  // Waypoint: breathing diamond, halo ring and glow
@@ -110,7 +110,7 @@ namespace MinimapGpu
         std::uint8_t markerFlags = 0;           // MarkerFlags
     };
 
-    // Flame-altar build area: an axis-aligned square in world x/z (docs/pins-altars.md 2.2).
+    // Flame-altar build area: an axis-aligned square in world x/z.
     struct AltarZoneInput { float x = 0, z = 0; float halfExtent = 0; std::uint8_t level = 0; };  // world units
 
     // Cave view (docs/cave-map.md 3.3): a 256x256 RGBA8 raster at 1 m around the player (R current
@@ -150,7 +150,7 @@ namespace MinimapGpu
         std::uint8_t forcedView = 0;
     };
 
-    // Pin highlight and altar outline geometry (docs/pins-altars.md 2.1-2.3).
+    // Pin highlight and altar outline geometry.
     constexpr float kPinPulsePeriodS = 1.8f;
     constexpr float kPinRimInset = 10.0f;                  // design px, x uiScale
     constexpr float kAltarDashTargetPx = 8.0f;             // design px, x uiScale

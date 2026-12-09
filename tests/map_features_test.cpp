@@ -347,7 +347,7 @@ namespace
         g_modContext = previousContext;
     }
 
-    // Loot menu integration (docs/loot-menu.md 4.1, 4.3, 4.4): loot_menu_key and the panel
+    // Loot menu integration: loot_menu_key and the panel
     // placement against the minimap rectangle the present path computes.
     std::string testLootMenuKey;
     std::string testToggleKey;
@@ -582,7 +582,7 @@ namespace
         Check(!MinimapFog::IsLive() && !IsWorldPointRevealedByFogOfWar(3746, 1430), "classic fog test is unexplored while the fog feed is down");
     }
 
-    // docs/minimap-performance.md: the frame counters and the 15 s lines.
+    // The frame counters and the 15 s lines.
     std::string lastLogLines[2];
     void CheckFrameDiagnostics()
     {
@@ -630,7 +630,7 @@ namespace
         g_framePacing = {};
     }
 
-    // docs/pins-altars.md 3: config rounding, hook timing and the fail-closed feeds.
+    // Config rounding, hook timing and the fail-closed feeds.
     void CheckPinsAltarsIntegration()
     {
         Check(ParseAltarZoneFallback("0") == 0 && ParseAltarZoneFallback("40") == 40 && ParseAltarZoneFallback("100") == 120 &&

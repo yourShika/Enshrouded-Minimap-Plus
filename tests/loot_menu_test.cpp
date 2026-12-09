@@ -1,4 +1,4 @@
-// CPU tests for the loot menu (docs/loot-menu.md 4.6): key filter (swallow policy, edges,
+// CPU tests for the loot menu: key filter (swallow policy, edges,
 // auto-repeat, raw input), menu state machine against an in-memory shared block (toggle
 // requests, locked rows, pending state, heartbeat, validation), layout, labels (GDI bake,
 // glyph check, sizes) and key-name parsing. No game, no GPU, no window subclassing.
@@ -183,7 +183,7 @@ namespace
         GameInput::EdgeSet(e, vk);
     }
 
-    // The loot mod's worker side of the toggle protocol (docs/loot-menu.md 1.4).
+    // The loot mod's worker side of the toggle protocol.
     void WorkerAck(EmbervaleLoot::LootShared& s)
     {
         for (int r = 0; r < EmbervaleLoot::kRowCount; ++r)

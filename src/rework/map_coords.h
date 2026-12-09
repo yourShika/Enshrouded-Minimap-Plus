@@ -1,7 +1,7 @@
 #pragma once
 
 // World, map-texture and minimap-screen conventions shared by every rework module.
-// FROZEN CONTRACT (docs/pergament-rework.md, section 2): do not edit; the formulas
+// FROZEN CONTRACT: do not edit; the formulas
 // must stay identical to ProjectWorldToMinimap / DrawRealMap in dllmain.cpp.
 
 #include <cmath>

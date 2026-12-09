@@ -1,7 +1,7 @@
 #pragma once
 
-// Loot menu text: German label strips rasterised with GDI into one alpha atlas
-// (docs/loot-menu.md 4.3 and 4.4). Bake() is pure and runs on the loader thread (it costs
+// Loot menu text: German label strips rasterised with GDI into one alpha atlas.
+// Bake() is pure and runs on the loader thread (it costs
 // 12-21 ms with the first font load), never on the present thread. The result is
 // published as an immutable LabelSet; the present thread only compares a version number
 // and, after a change, copies a shared_ptr under a short lock.
@@ -39,7 +39,7 @@ namespace MenuLabels
 
     enum FontRole : std::uint8_t { kFontTitle = 0, kFontRow, kFontSub, kFontState, kFontSmall, kFontBadge, kFontRoleCount };
 
-    // Font sizes in px at 1080p (docs/loot-menu.md 4.3), multiplied by the scale.
+    // Font sizes in px at 1080p, multiplied by the scale.
     constexpr float kRoleBasePx[kFontRoleCount] = { 26.0f, 20.0f, 15.0f, 16.0f, 14.0f, 13.0f };
     constexpr bool kRoleBold[kFontRoleCount] = { true, false, false, false, false, true };
 

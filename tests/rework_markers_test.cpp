@@ -1,4 +1,4 @@
-// Checks for src/rework/live_map_markers.cpp without the game (docs/pergament-rework.md, 6.6).
+// Checks for src/rework/live_map_markers.cpp without the game.
 // Build (developer prompt, repo root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_markers_test.cpp src\rework\live_map_markers.cpp
 //      /Fe:build\tests\rework_markers_test.exe

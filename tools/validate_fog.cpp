@@ -1,4 +1,4 @@
-// validate_fog: read-only check of the live fog-of-war path (docs/pergament-rework.md, 5.5).
+// validate_fog: read-only check of the live fog-of-war path.
 //
 //   validate_fog.exe [--exe <enshrouded.exe>] [--out fog.png] [--raw fog.raw]
 //                    [--overlay assets\embervale_realmap_1280.rgba] [--compare old.raw]

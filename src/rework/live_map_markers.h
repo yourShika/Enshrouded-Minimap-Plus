@@ -1,6 +1,6 @@
 #pragma once
 
-// World-map marker lists as the game's own map UI sees them (docs/pergament-rework.md, section 6).
+// World-map marker lists as the game's own map UI sees them.
 // replicate_map_markers_for_ui fills per-category lists in a UI state singleton every frame and
 // clear_map_markers_for_ui empties them at the start of the next one. Hooking the entry of clear
 // therefore sees the previous frame's complete lists. Only markers the player has discovered are

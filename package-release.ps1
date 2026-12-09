@@ -9,7 +9,9 @@
     mods\minimap_mod\minimap_mod.dll, minimap_layer.dll, minimap_layer.json, mod.json,
                      every runtime file from assets\ (map textures, icons, layers,
                      cave floor plans) and src\mod.lua
-    LICENSE, THIRD-PARTY-NOTICES.md, INSTALL.txt
+    Enshrouded-Minimap-Plus-LICENSE.txt, Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md,
+    Enshrouded-Minimap-Plus-INSTALL.txt (prefixed, so they do not collide with the files of
+    other mods extracted into the same game folder)
 
   Entries use forward slashes and a fixed timestamp, so the same inputs give the same zip.
   The SHA256 of the zip and of both DLLs is printed and written next to the zip.
@@ -38,9 +40,9 @@ Get-ChildItem -LiteralPath (Join-Path $root "assets") -File | Sort-Object Name |
   $files["$modDir/$($_.Name)"] = $_.FullName
 }
 $files["$modDir/src/mod.lua"] = Join-Path $root "assets\src\mod.lua"
-$files["LICENSE"] = Join-Path $root "LICENSE"
-$files["THIRD-PARTY-NOTICES.md"] = Join-Path $root "THIRD-PARTY-NOTICES.md"
-$files["INSTALL.txt"] = Join-Path $root "INSTALL.txt"
+$files["Enshrouded-Minimap-Plus-LICENSE.txt"] = Join-Path $root "LICENSE"
+$files["Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md"] = Join-Path $root "THIRD-PARTY-NOTICES.md"
+$files["Enshrouded-Minimap-Plus-INSTALL.txt"] = Join-Path $root "INSTALL.txt"
 
 foreach ($entry in $files.GetEnumerator()) {
   if (-not (Test-Path -LiteralPath $entry.Value)) { throw "Missing file for $($entry.Key): $($entry.Value)" }

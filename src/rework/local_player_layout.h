@@ -1,6 +1,6 @@
 #pragma once
 
-// How player_camera_transform picks the local player (docs/loot-menu.md 9.9). Pure, so
+// How player_camera_transform picks the local player. Pure, so
 // tests/loot_core_test.cpp checks it against the exe copy.
 //
 // LocalPlayerData is a world resource: every record of that system points at the same one. The

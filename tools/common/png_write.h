@@ -1,7 +1,7 @@
 #pragma once
 
 // Minimal PNG writer (stored deflate blocks, no compression) for the validators
-// and the offscreen renderer test. FROZEN CONTRACT (docs/pergament-rework.md, 3.3).
+// and the offscreen renderer test. FROZEN CONTRACT.
 
 #include <cstdint>
 #include <cstdio>

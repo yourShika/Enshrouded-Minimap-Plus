@@ -5,3 +5,12 @@
 *.jpg binary
 *.gif binary
 *.dll binary
+*.u16 binary
+
+# Files that go into the release zip keep LF in every checkout (also with core.autocrlf=true),
+# so a zip packed from any clone has the same bytes.
+*.json text eol=lf
+*.lua text eol=lf
+/LICENSE text eol=lf
+/INSTALL.txt text eol=lf
+/THIRD-PARTY-NOTICES.md text eol=lf

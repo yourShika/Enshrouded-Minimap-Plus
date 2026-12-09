@@ -1,6 +1,6 @@
 #pragma once
 
-// In-game loot menu (docs/loot-menu.md section 4): state machine, shared-memory client,
+// In-game loot menu: state machine, shared-memory client,
 // layout. The minimap DLL owns this; loot_mod.dll owns the loot itself and talks to us
 // through include/embervale_loot_shared.h.
 //
@@ -149,7 +149,7 @@ namespace LootMenu
         std::uint32_t m_knobStart[EmbervaleLoot::kRowCount] = {};
     };
 
-    // Layout (docs/loot-menu.md 4.3): fills `out` for `core` at `vp`. Pure.
+    // Layout: fills `out` for `core` at `vp`. Pure.
     bool BuildFrame(const MenuCore& core, const MenuViewport& vp, MenuFrame& out);
     // Panel placement and scale for a viewport (panel incl. border, without the shadow).
     void PanelPlacement(const MenuViewport& vp, float& scale, float& x0, float& y0, float& x1, float& y1);

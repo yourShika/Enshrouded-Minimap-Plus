@@ -1,6 +1,6 @@
 #pragma once
 // Live state exchange between loot_mod.dll (owner of the loot hooks) and
-// minimap_mod.dll (owner of the menu). docs/loot-menu.md section 1.4.
+// minimap_mod.dll (owner of the menu).
 // Every field has exactly one writing DLL. All accesses use Interlocked* or the
 // seqlock below. Readers validate every value: any process in the session can open
 // a Local\ mapping.
@@ -14,7 +14,7 @@ namespace EmbervaleLoot
 {
     constexpr LONG kMagic = 0x54534C45;            // 'ELST'
     constexpr LONG kMagicInitializing = 1;
-    constexpr LONG kLayout = 4;                    // 4: kReasonRestart; 3: localPlayerId, kReasonWaiting (docs/loot-menu.md 9.9)
+    constexpr LONG kLayout = 4;                    // 4: kReasonRestart; 3: localPlayerId, kReasonWaiting
     constexpr int kRowCount = 4;
     constexpr LONG kRowMask = 0xF;
     enum Row : int { kRowGround = 0, kRowMinedDrops = 1, kRowEnemyCorpses = 2, kRowWorldChests = 3 };

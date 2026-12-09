@@ -1,6 +1,6 @@
 #pragma once
 
-// Loot menu keys (docs/loot-menu.md 4.1). A window-procedure subclass on the game window
+// Loot menu keys. A window-procedure subclass on the game window
 // ("localWindowClass") sees every key the game sees, only while the game has focus, and
 // swallows the menu keys while the menu is open. The game registers raw keyboard input
 // without RIDEV_NOLEGACY, so it gets WM_KEYDOWN/WM_CHAR and WM_INPUT for every key: both

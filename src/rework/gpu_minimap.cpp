@@ -1612,7 +1612,7 @@ namespace MinimapGpu
             sy = -s * nx + c * ny;
         };
 
-        // ---- altar build areas (docs/pins-altars.md 2.2): first, so every marker draws above them ----
+        // ---- altar build areas: first, so every marker draws above them ----
         std::size_t altarSprites = 0;
         {
             struct Zone { float sx, sy, hPx, half; };
@@ -1869,7 +1869,7 @@ namespace MinimapGpu
                     diamond(px, py, 3.6f * u, 226.0f, 182.0f, 82.0f, 1.0f, 36.0f, 27.0f, 18.0f, 1.0f);
                 else
                 {
-                    // marked point (docs/pins-altars.md 2.3): gentle breathing, pinned to the rim when far
+                    // marked point: gentle breathing, pinned to the rim when far
                     const bool pulse = (m.markerFlags & MarkerPulse) != 0;
                     const bool clamp = (m.markerFlags & MarkerRimClamp) != 0;
                     if (!clamp && v.d > R - 6.0f * u)

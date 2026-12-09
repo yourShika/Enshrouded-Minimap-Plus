@@ -1,7 +1,7 @@
 #pragma once
 
 // Read-only helpers over the game's PE image, shared by the rework modules and
-// the external validators. FROZEN CONTRACT (docs/pergament-rework.md, section 3):
+// the external validators. FROZEN CONTRACT:
 // implementers must not edit this file; request changes through integration.
 //
 // An ImageView is the image in its loaded (RVA-indexed) layout. In-process it is

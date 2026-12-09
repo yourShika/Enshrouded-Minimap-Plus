@@ -1,7 +1,7 @@
 #pragma once
 
 // Static map layers baked offline from the game's own world-map resource by
-// tools/mapdata/extract_mapdata.js (docs/pergament-rework.md section 7):
+// tools/mapdata/extract_mapdata.js:
 //   embervale_shroud_1280.bin  "EMSHRD02": level plane + soft-edge plane
 //   embervale_height_1280.u16  "EMHGT001": raw baseHeight (R16)
 // Both are north-up (row 0 = z 10240, column 0 = x 0) with a 32-byte little-endian

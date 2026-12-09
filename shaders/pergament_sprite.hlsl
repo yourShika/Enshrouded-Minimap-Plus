@@ -1,5 +1,5 @@
-// Pergament sprites: one 6-vertex quad per sprite, all parameters in push constants
-// (docs/pergament-rework.md, sections 8.4 and 8.6). Output is premultiplied alpha.
+// Pergament sprites: one 6-vertex quad per sprite, all parameters in push constants.
+// Output is premultiplied alpha.
 //   mode 0  atlas icon (premultiplied texel) tinted by color.rgb, times color.a
 //   mode 1  atlas shadow: texel alpha only, colour from color.rgb
 //   mode 2  procedural N badge (shadow, gradient body, ring, SDF glyph)
@@ -12,7 +12,7 @@
 //   mode 6  soft ring: uv.x = radius px, uv.y = width px (radius 0 = soft glow)
 //   mode 7  chevron pointing along local +x: uv.x = arm px, uv.y = stroke px, uv.z = underlay
 //           extra width px; color = stroke, color2 = underlay rgb/alpha
-//   mode 8  rounded box (loot menu panel, row band, divider, badge; docs/loot-menu.md 4.4):
+//   mode 8  rounded box (loot menu panel, row band, divider, badge):
 //           uv = half width px, half height px, corner radius px, border width px (inside the
 //           edge); color = fill rgb/alpha; color2 = border rgb/alpha; misc2.z = drop-shadow size
 //           px (0 = none), misc2.w = shadow alpha; misc2.x = parchment grain 0..1 (edge tint,

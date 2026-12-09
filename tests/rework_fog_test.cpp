@@ -1,4 +1,4 @@
-// rework_fog_test: MinimapFog without the game (docs/pergament-rework.md, 5.6).
+// rework_fog_test: MinimapFog without the game.
 // Build (developer prompt, repo root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_fog_test.cpp src\rework\live_fog.cpp /Fe:build\tools\rework_fog_test.exe
 // Usage: rework_fog_test.exe [<copy of enshrouded.exe> ...]. Each copy must be a build in

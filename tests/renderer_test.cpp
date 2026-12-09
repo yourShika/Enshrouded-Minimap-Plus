@@ -149,8 +149,8 @@ namespace
 
     int outputLogs = 0;
 
-    // What the overlay writes for each format and color space, and the records behind it
-    // (docs/minimap-build-27054636.md 8). present_gpu_test draws the same cases on a GPU.
+    // What the overlay writes for each format and color space, and the records behind it.
+    // present_gpu_test draws the same cases on a GPU.
     void CheckSwapchainOutput()
     {
         using MinimapColor::Output;

@@ -1,4 +1,4 @@
-// Pergament minimap disc: one quad per frame (docs/pergament-rework.md, sections 8.4 and 8.5).
+// Pergament minimap disc: one quad per frame.
 // Parchment map, contour lines, explored/unexplored smoke, blue/purple shroud clouds,
 // vignette, view cone, drop shadow and bronze rim. Output is premultiplied alpha
 // (blend ONE, ONE_MINUS_SRC_ALPHA). All colour math is in 0..255 gamma space like the

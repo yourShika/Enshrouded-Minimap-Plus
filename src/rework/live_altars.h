@@ -1,6 +1,6 @@
 #pragma once
 
-// Build areas of the player's flame altars (docs/pins-altars.md, section 1.4).
+// Build areas of the player's flame altars.
 // The altar markers (main world-map list, key kFlameAltarKey) give the positions; the marker
 // extent is NOT the build area. The level comes from the base-info list that ui_base_name fills
 // in the same UI state (G38UiPlayData): one element per altar with its NetworkLevel and position.

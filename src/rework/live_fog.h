@@ -1,12 +1,11 @@
 #pragma once
 
 // Live fog of war (explored area) of the local player, read from the game's own
-// FogOfWar object (docs/pergament-rework.md, section 5). The object pointer is the
+// FogOfWar object. The object pointer is the
 // rcx argument of the reveal function that the named ECS system "fog_of_war" calls
 // every frame; the mod hooks that function's entry and reads the tiled 1280x1280
 // mask at most four times per second. Every failure shows smoke (all unexplored).
-// The reads run on the fog worker and on Update, not on the present thread
-// (docs/minimap-performance.md).
+// The reads run on the fog worker and on Update, not on the present thread.
 
 #include <cstdint>
 #include <string>

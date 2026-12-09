@@ -1,5 +1,5 @@
-// Checks for src/rework/live_waypoint.cpp and src/rework/live_altars.cpp without the game
-// (docs/pins-altars.md, 1.6). The runtime part drives the real marker capture with a fake
+// Checks for src/rework/live_waypoint.cpp and src/rework/live_altars.cpp without the game.
+// The runtime part drives the real marker capture with a fake
 // iterator init, like rework_markers_test, and takes about 10 s (it waits out rate limits).
 // Build (developer prompt, repo root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_marks_test.cpp src\rework\live_waypoint.cpp
