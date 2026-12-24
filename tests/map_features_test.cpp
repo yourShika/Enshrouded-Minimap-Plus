@@ -1,5 +1,6 @@
 // Production readers and drawing commands, without hooking or modifying a game.
 #include "../src/dllmain.cpp"
+#include <filesystem>
 #include <iostream>
 
 namespace
@@ -353,6 +354,47 @@ namespace
         g_modContext = previousContext;
     }
 
+    // cave_world_profiles: off, a server is "online" as in 1.0.0 and one line per session counts the
+    // altars; on, the trail gets its key from cave_worlds (cave_worlds_test).
+    void CheckCaveWorldKey()
+    {
+        static std::vector<std::string> lines;
+        ModContext config{};
+        config.Log = [](const char* message) { lines.emplace_back(message); };
+        ModContext* const previousContext = g_modContext;
+        g_modContext = &config;
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("cave_worlds_" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(folder);
+        MinimapCaveMap::SetStorageDirectory(folder.wstring());
+        const std::string tail = "[online] Added peer 0(1) (12345)\n[Session] finished transition from 'Lobby' to 'Client_Online' (current='Client_Online')!\n";
+        const auto session = [&](bool profiles) {
+            ClearLiveMarkers();
+            g_caveWorldProfiles.store(profiles);
+            lines.clear();
+            int polls = 0;
+            for (DWORD now = 5000; now <= 200000; now += 1000)
+            {
+                ServiceCaveWorldKey(tail, now);
+                polls += MinimapCaveMap::HasWorldKey() ? 1 : 0;
+            }
+            return polls;
+        };
+        const auto count = [&](const char* text) {
+            return std::count_if(lines.begin(), lines.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+        };
+        Check(session(false) == 196 && lines.size() == 1 && count("[Minimap] cave worlds | profiles=off | flame altars seen=") == 1 &&
+            !std::filesystem::exists(folder), "cave_world_profiles off: the key at the first poll, one line per session, no file");
+        Check(session(false) == 196 && lines.size() == 1, "and one line in the next session");
+        Check(session(true) == 136 && lines.size() == 1 && count("profile=online-1 | reason=new, no altars yet") == 1 && count("12345") == 0,
+            "cave_world_profiles on: a server without altars gets its profile after 60 s, the id is not in the log");
+        Check(session(true) == 196 && count("profile=online-1 | reason=known server") == 1, "and is known at once in the next session");
+        g_caveWorldProfiles.store(false);
+        ClearLiveMarkers();
+        MinimapCaveMap::Shutdown(1000);
+        std::filesystem::remove_all(folder);
+        g_modContext = previousContext;
+    }
+
     // shroudtopia.json with the block and the own loader's flat settings.json give the same settings.
     // The config line lists every one of them; only the names of the sources differ.
     void CheckFlatSettings()
@@ -365,7 +407,7 @@ namespace
             "\"minimap_size\": 130, \"hdr_white_nits\": 300, \"legacy_render_hooks\": true, \"show_pin_highlight\": false, \"pin_rim_clamp\": false, "
             "\"pin_rim_ticks\": 7, \"show_altar_zones\": false, \"altar_zone_fallback\": 80, \"live_hooks\": false, \"debug_reveal_map\": true, "
             "\"cave_detect_log\": false, \"cave_map\": false, \"cave_view_key\": \"home\", \"cave_world\": \"test-1\", \"cave_map_save\": false, "
-            "\"cave_layout\": \"near\", \"cave_levels\": \"current\", \"cave_trace\": true, \"loot_menu_key\": \"F7\" }";
+            "\"cave_layout\": \"near\", \"cave_levels\": \"current\", \"cave_trace\": true, \"cave_world_profiles\": true, \"loot_menu_key\": \"F7\" }";
         char folder[MAX_PATH] = {}, path[MAX_PATH] = {};
         if (GetTempPathA(MAX_PATH, folder) == 0 || GetTempFileNameA(folder, "emc", 0, path) == 0)
             Check(false, "temporary config file");
@@ -407,7 +449,7 @@ namespace
         std::cout << flat << '\n';
         Check(flat.find("[Minimap] config | position=top-right") == 0 && flat.find("position_source=file") != std::string::npos &&
             flat.find("cave_layout=near") != std::string::npos &&
-            flat.find("cave_levels=current | cave_trace=on") != std::string::npos && block == flat && withBom == flat, "shroudtopia.json and the flat settings.json give the same settings");
+            flat.find("cave_levels=current | cave_trace=on | cave_world_profiles=on") != std::string::npos && block == flat && withBom == flat, "shroudtopia.json and the flat settings.json give the same settings");
         Check(clean == flat, "without the old loot_menu_key the settings are the same");
         Check(!defaults.empty() && defaults != flat && missing == defaults && defaults.find("position_source=default") != std::string::npos,
             "an empty and a missing settings.json give the defaults");
@@ -802,6 +844,7 @@ int main(int argc, char** argv)
     CheckKeyNames();
     CheckOldMenuKey();
     CheckFlatSettings();
+    CheckCaveWorldKey();
     CheckConfigFile();
     CheckCaveMapConfig();
     CheckCaveLayoutService();

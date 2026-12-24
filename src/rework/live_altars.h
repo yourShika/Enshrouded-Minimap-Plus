@@ -78,6 +78,7 @@ namespace MinimapAltars
     struct Zone
     {
         float x = 0.0f, z = 0.0f;                             // centre, world units
+        float y = 0.0f;                                       // height of the altar (fallback: 0)
         float half = 0.0f;                                    // half edge, world units
         std::uint32_t level = 0, id = 0;
         bool fallback = false;                                // level unknown, fallback edge used

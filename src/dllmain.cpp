@@ -13,6 +13,7 @@
 #include "rework/cave_map.h"
 #include "rework/cave_layout.h"
 #include "rework/cave_levels.h"
+#include "rework/cave_worlds.h"
 #include "rework/gpu_minimap.h"
 #include "rework/minimap_shaders_spv.h"
 #include "rework/output_color.h"
@@ -1401,6 +1402,12 @@ namespace
     // Update thread on the first cave map service and freed only by Unload (after its loader ended).
     std::atomic<int> g_caveLayoutMode{ static_cast<int>(MinimapCaveLayout::Mode::Full) };
     MinimapCaveLayout::Provider* g_caveLayout = nullptr;
+    // cave_world_profiles (docs/cave-map.md 2.8), Update thread.
+    std::atomic<bool> g_caveWorldProfiles{ false };
+    MinimapCaveWorlds::Tracker g_caveWorlds;
+    std::string g_caveAutoKey;                       // this session's key from the game log
+    bool g_caveAltarsLogged = false;
+    DWORD g_caveOnlineTick = 0;                      // the first poll of this session, 0 = none
     MinimapCaveMap::WorldKeyWait g_caveKeyWait;      // Update thread: online without a world key since, the 60 s full read
     // Marked point and altar zones.
     std::atomic<bool> g_showPinHighlight{ true };
@@ -1992,7 +1999,7 @@ namespace
         const bool previousCaveLog = g_caveDetectLog.exchange(caveLog);
         MinimapCave::SetEnabled(caveLog);
         std::string configuredCaveMap = "true", configuredCaveViewKey = "F7", configuredCaveWorld = "", configuredCaveSave = "true";
-        std::string configuredCaveLayout = "full", configuredCaveLevels = "all", configuredCaveTrace = "false";
+        std::string configuredCaveLayout = "full", configuredCaveLevels = "all", configuredCaveTrace = "false", configuredCaveProfiles = "false";
         readOption("cave_map", configuredCaveMap);
         readOption("cave_view_key", configuredCaveViewKey);
         readOption("cave_world", configuredCaveWorld);
@@ -2000,6 +2007,7 @@ namespace
         readOption("cave_layout", configuredCaveLayout);
         readOption("cave_levels", configuredCaveLevels);
         readOption("cave_trace", configuredCaveTrace);
+        readOption("cave_world_profiles", configuredCaveProfiles);
         bool caveLayoutValid = true;
         const MinimapCaveLayout::Mode caveLayout = MinimapCaveLayout::ParseMode(configuredCaveLayout, &caveLayoutValid);
         const int previousCaveLayout = g_caveLayoutMode.exchange(static_cast<int>(caveLayout));
@@ -2008,6 +2016,8 @@ namespace
         const bool previousCaveLevels = g_caveLevelsAll.exchange(caveLevels);
         const bool caveTrace = ParseConfigBoolean(configuredCaveTrace, false);
         const bool previousCaveTrace = g_caveTrace.exchange(caveTrace);
+        const bool caveProfiles = ParseConfigBoolean(configuredCaveProfiles, false);
+        const bool previousCaveProfiles = g_caveWorldProfiles.exchange(caveProfiles);
         const bool caveMap = ParseConfigBoolean(configuredCaveMap, true);
         const bool caveSave = ParseConfigBoolean(configuredCaveSave, true);
         const std::string caveWorld = MinimapCaveMap::SanitizeWorldKey(configuredCaveWorld);
@@ -2111,7 +2121,8 @@ namespace
         const bool previousWaypoints = g_showWaypoints.exchange(showWaypoints);
         // Neither feed reads anything while disabled; altar zones exist only in the Pergament style.
         MinimapWaypoint::SetEnabled(showWaypoints);
-        MinimapAltars::SetEnabled(altarZones && pergamentStyle);
+        // The profiles of the cave map tell worlds apart by the altars.
+        MinimapAltars::SetEnabled((altarZones || (caveProfiles && caveMap)) && pergamentStyle);
         MinimapAltars::SetFallbackEdge(static_cast<float>(altarFallback));
         {
             // Cave map (docs/cave-map.md 5.1): Pergament only; switches the detector's sample ring.
@@ -2147,7 +2158,8 @@ namespace
             previousCaveLog == caveLog &&
             previousCaveMap == caveMap && previousCaveViewKey == caveViewKey && previousCaveSave == caveSave &&
             previousCaveWorldHash == caveWorldHash && previousCaveLayout == static_cast<int>(caveLayout) &&
-            previousCaveLevels == caveLevels && previousCaveTrace == caveTrace)
+            previousCaveLevels == caveLevels && previousCaveTrace == caveTrace &&
+            previousCaveProfiles == caveProfiles)
         {
             return;
         }
@@ -2200,7 +2212,8 @@ namespace
             << " | cave_layout=" << MinimapCaveLayout::ModeName(caveLayout)
             << (caveLayoutValid ? "" : " (unknown value, full used)")
             << " | cave_levels=" << (caveLevels ? "all" : "current") << (caveLevelsValid ? "" : " (unknown value, all used)")
-            << " | cave_trace=" << (caveTrace ? "on" : "off");
+            << " | cave_trace=" << (caveTrace ? "on" : "off")
+            << " | cave_world_profiles=" << (caveProfiles ? "on" : "off");
         Log(oss.str());
     }
 
@@ -3003,15 +3016,61 @@ namespace
         return ReadFileTail(g_gameLogPath, 16u * 1024u * 1024u, text);
     }
 
+    std::vector<MinimapCaveWorlds::Altar> PlayerAltars(DWORD now)
+    {
+        std::vector<MinimapCaveWorlds::Altar> altars;
+        MinimapAltars::Snapshot snapshot;
+        if (MinimapAltars::CopySnapshot(snapshot, now))
+            for (const MinimapAltars::Zone& zone : snapshot.zones)
+                if (!zone.fallback)
+                    altars.push_back({ zone.x, zone.y, zone.z });
+        return altars;
+    }
+
     void ServiceCaveWorldKey(const std::string& tail, DWORD now)
     {
-        if (!MinimapCaveMap::IsActive() || MinimapCaveMap::HasWorldKey())
+        if (!MinimapCaveMap::IsActive())
             return;
-        std::string key;
-        const MinimapCaveMap::KeySource source = MinimapCaveMap::ResolveWorldKey(tail.data(), tail.size(), static_cast<std::uint32_t>(now),
-            g_caveKeyWait, &ReadFullGameLog, nullptr, key);
-        if (source != MinimapCaveMap::KeySource::None)
-            MinimapCaveMap::NoteWorldKey(key, source);
+        const bool profiles = g_caveWorldProfiles.load();
+        if (g_caveOnlineTick == 0)
+            g_caveOnlineTick = now != 0 ? now : 1;
+        if (!profiles && !g_caveAltarsLogged && static_cast<LONG>(now - g_caveOnlineTick) >= static_cast<LONG>(MinimapCaveWorlds::kWaitMs))
+        {
+            // Is the altar list good enough to tell worlds apart? Only the count, once per session.
+            g_caveAltarsLogged = true;
+            Log("[Minimap] cave worlds | profiles=off | flame altars seen=" +
+                (MinimapAltars::IsReady() ? std::to_string(PlayerAltars(now).size()) : std::string("not read")));
+        }
+        // With profiles the service goes on after the trail is chosen: new altars, a provisional profile.
+        const bool tracking = profiles && g_caveWorlds.Chosen();
+        if (MinimapCaveMap::HasWorldKey() && !tracking)
+            return;
+        std::string key = g_caveAutoKey;
+        MinimapCaveMap::KeySource source = key == "online" ? MinimapCaveMap::KeySource::Online : MinimapCaveMap::KeySource::Log;
+        if (key.empty())
+        {
+            source = MinimapCaveMap::ResolveWorldKey(tail.data(), tail.size(), static_cast<std::uint32_t>(now), g_caveKeyWait, &ReadFullGameLog,
+                nullptr, key);
+            if (source == MinimapCaveMap::KeySource::None)
+                return;
+        }
+        const std::wstring folder = profiles && g_caveMapSave.load() ? MinimapCaveMap::StorageDirectory() : std::wstring();
+        if (folder.empty() || source == MinimapCaveMap::KeySource::Default)
+        {
+            if (!tracking)
+                MinimapCaveMap::NoteWorldKey(key, source);
+            return;
+        }
+        g_caveAutoKey = key;
+        const MinimapCaveWorlds::Tracker::Result result = g_caveWorlds.Service(folder, key,
+            source == MinimapCaveMap::KeySource::Online ? MinimapCaveWorlds::ServerIdFromLog(tail.data(), tail.size()) : std::string(),
+            PlayerAltars(now), now);
+        if (!result.line.empty())
+            Log(result.line);
+        if (result.kind == MinimapCaveWorlds::Tracker::Result::Use)
+            MinimapCaveMap::NoteWorldKey(result.key, source);
+        else if (result.kind == MinimapCaveWorlds::Tracker::Result::MergeInto)
+            MinimapCaveMap::MergeIntoWorld(result.key);
     }
 
     void ClearLiveMarkers()
@@ -3028,6 +3087,10 @@ namespace
         MinimapCaveMap::ResetSession(2000, &CaveMapLogSink);
         g_caveViewShown.store(false);
         g_caveKeyWait.Reset();
+        g_caveWorlds.EndSession();
+        g_caveAutoKey.clear();
+        g_caveAltarsLogged = false;
+        g_caveOnlineTick = 0;
         MinimapCave::ResetSession();
         {
             std::lock_guard<std::mutex> lock(g_liveMarkerMutex);

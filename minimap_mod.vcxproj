@@ -126,6 +126,7 @@
     <ClInclude Include="src\rework\cave_layout.h" />
     <ClInclude Include="src\rework\cave_levels.h" />
     <ClInclude Include="src\rework\cave_trace.h" />
+    <ClInclude Include="src\rework\cave_worlds.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\dllmain.cpp" />
@@ -139,6 +140,7 @@
     <ClCompile Include="src\rework\cave_map.cpp" />
     <ClCompile Include="src\rework\cave_layout.cpp" />
     <ClCompile Include="src\rework\cave_levels.cpp" />
+    <ClCompile Include="src\rework\cave_worlds.cpp" />
     <ClCompile Include="src\pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>

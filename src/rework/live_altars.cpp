@@ -140,6 +140,7 @@ namespace MinimapAltars
                 if (best != nullptr)
                 {
                     zone.x = best->x;
+                    zone.y = best->y;
                     zone.z = best->z;
                     zone.half = EdgeForLevel(best->level) * 0.5f;
                     zone.level = best->level;

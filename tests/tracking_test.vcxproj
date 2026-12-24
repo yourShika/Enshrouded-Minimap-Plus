@@ -51,6 +51,7 @@
     <ClCompile Include="..\src\rework\cave_detect.cpp" />
     <ClCompile Include="..\src\rework\cave_map.cpp" />
     <ClCompile Include="..\src\rework\cave_levels.cpp" />
+    <ClCompile Include="..\src\rework\cave_worlds.cpp" />
     <ClCompile Include="..\src\rework\cave_layout.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

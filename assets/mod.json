@@ -48,6 +48,7 @@
       "cave_map_save": true,
       "cave_layout": "full",
       "cave_levels": "all",
+      "cave_world_profiles": false,
       "cave_trace": false
     }
   }

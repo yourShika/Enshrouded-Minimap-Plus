@@ -1919,6 +1919,7 @@ namespace MinimapCaveMap
             bool generationSet = false;
             std::string noteKey;                            // from the game log (NoteWorldKey)
             KeySource noteSource = KeySource::None;
+            std::string mergeInto;                          // the key noteKey goes into (MergeIntoWorld)
             std::string key;                                // the world of this session
             KeySource keySource = KeySource::None;
             enum class Load : std::uint8_t { None, Pending, Done } load = Load::None;
@@ -2290,6 +2291,7 @@ namespace MinimapCaveMap
             rt.keySource = KeySource::None;
             rt.noteKey.clear();
             rt.noteSource = KeySource::None;
+            rt.mergeInto.clear();
             rt.load = Runtime::Load::None;
             rt.loadSkipped = false;
             rt.lateLoad = false;
@@ -2403,9 +2405,26 @@ namespace MinimapCaveMap
                 want = rt.noteKey;
                 source = rt.noteSource;
             }
+            // A merge waits until the trail of the old key is in memory.
+            const bool merge = !rt.mergeInto.empty() && config.world.empty() && rt.key == rt.noteKey && rt.load == Runtime::Load::Done;
+            if (merge)
+            {
+                rt.noteKey.swap(rt.mergeInto);
+                rt.mergeInto.clear();
+                want = rt.noteKey;
+            }
             if (!want.empty() && want != rt.key)
             {
-                if (!rt.key.empty())
+                if (merge)
+                {
+                    // The trail stays in memory; the file of the new key is read and merged below.
+                    rt.load = Runtime::Load::None;
+                    rt.loadSkipped = false;
+                    rt.loadAttempts = 0;
+                    rt.saveOff = false;
+                    rt.core.store().SetDirty(true);
+                }
+                else if (!rt.key.empty())
                 {
                     // Another world without a session end in the log: save the old one, start afresh.
                     SaveNowLocked(rt, 2000, sink);
@@ -2737,7 +2756,16 @@ namespace MinimapCaveMap
         {
             s_rt->noteKey.swap(copy);
             s_rt->noteSource = source;
+            s_rt->mergeInto.clear();
         }
+    }
+
+    void MergeIntoWorld(const std::string& key)
+    {
+        std::string copy = key;
+        Exclusive runtime(s_runtimeLock);
+        if (s_rt != nullptr && !s_rt->noteKey.empty())
+            s_rt->mergeInto.swap(copy);
     }
 
     bool HasWorldKey()
@@ -2999,7 +3027,8 @@ namespace MinimapCaveMap
 
     std::wstring StorageDirectory()
     {
-        return s_storageResolved ? s_storageDir : std::wstring();
+        Exclusive runtime(s_runtimeLock);
+        return ResolveStorage();
     }
 
     void InjectForTest(const Sample* samples, std::size_t count)

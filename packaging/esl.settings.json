@@ -290,6 +290,20 @@
     },
     {
       "file": "settings.json",
+      "key": "cave_world_profiles",
+      "type": "bool",
+      "label": {
+        "de": "Eigene Höhlenkarte je Server"
+      },
+      "help": {
+        "de": "Noch in Erprobung. Erkennt eine Welt an deinen Flammenaltären. Gilt ab dem nächsten Betreten einer Welt."
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
       "key": "cave_trace",
       "type": "bool",
       "label": {

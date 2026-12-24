@@ -46,6 +46,7 @@ $tests = @(
   @{ Name = "cave_map_test"; Sources = $cave; Args = @(".", "build\cave_map_test") + @($Trails | Where-Object { $_ }) },
   @{ Name = "cave_layout_test"; Sources = @("cave_layout") + $cave; Args = @(".") },
   @{ Name = "cave_levels_test"; Sources = @("cave_layout") + $cave; Args = @(".", "build\cave_levels_test") + @($Trails | Where-Object { $_ }) },
+  @{ Name = "cave_worlds_test"; Sources = @("cave_worlds") + $cave; Args = @("build\cave_worlds_test") },
   @{ Name = "layer_test"; Layer = $true; Args = @() },
   @{ Name = "entry_test"; NeedsMod = $true; Options = @("user32.lib", "version.lib"); Args = @($modDll, "build\entry_test", $version) },
   @{ Name = "tracking_test"; Project = $true; Args = @() },

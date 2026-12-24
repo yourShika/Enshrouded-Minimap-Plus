@@ -474,6 +474,8 @@ namespace MinimapCaveMap
 
     // Update thread (PollGameSessionLog): the world key from the game log or the fallback.
     void NoteWorldKey(const std::string& key, KeySource source);
+    // The same world has another key (cave_worlds.h): the trail so far goes into that one.
+    void MergeIntoWorld(const std::string& key);
     bool HasWorldKey();
 
     struct UpdateContext
@@ -533,7 +535,7 @@ namespace MinimapCaveMap
     void SetStorageDirectory(const std::wstring& dir);
 
     // Tests.
-    std::wstring StorageDirectory();                         // "" until resolved
+    std::wstring StorageDirectory();                         // "" when it cannot be found
     void InjectForTest(const Sample* samples, std::size_t count);   // bypasses the detector ring
     void SetViewModeForTest(ViewMode mode);
     void ResetBrokenForTest();                              // undoes SetBroken (tests run several runtime cases)
