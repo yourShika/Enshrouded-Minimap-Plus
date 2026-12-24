@@ -85,8 +85,9 @@ plan" is never evidence for the surface.
 | cave view | 1.3 s of sky. Rock takes it away twice as fast | surface | `sky` |
 | cave view | 4 s of sky under terrain height with a mapped cave floor within 3 m (or without a plan): maybe a lit gap in a cave | surface | `sky near rock` |
 | cave view | 10 s of "neither" and 15 m walked, no rock in between | surface | `walked out` |
-| any | a jump (teleport), or more than 15 m moved between two samples: judged by the landing place alone | cave (deeper than 20 m, on a mapped floor, or a hall) or surface (sky) at once | `jump` |
+| any | a jump (teleport), or more than 15 m moved between two samples: judged by the landing place alone | at once: from the surface view to the cave when it is deeper than 20 m, on a mapped floor or a hall; from the cave view to the surface when it is sky, or neither sky nor rock and not within 3 m of a mapped cave floor (a dug base) | `jump` |
 | any | two switches in the last 30 s | the next exit needs 5 s of sky | - |
+| any | samples that are neither sky nor rock | take a fifth of their time off the collected evidence, so short spells minutes apart never add up | - |
 | any | a pause (menu, position lost), no terrain | adds nothing and restarts nothing | - |
 | any | session end (world change, Deactivate, Unload) | surface, evidence cleared | - |
 | forced Surface/Cave | a jump; a session end | mode Auto (the auto view is shown) | `mode=auto` line |
@@ -105,6 +106,7 @@ them again. `cave_map_test` runs both rules over the same traces (seconds until 
 | into a cave of the plan | 8.0 | 1.4 |
 | into a dug cellar, not in the plan | 8.0 | 5.9 |
 | teleport in or out | 0 | 0 |
+| teleport out to a dug base, 5 m deep | never | 0 |
 | a cave 2 m under the terrain | flips to the surface | stays |
 | a gorge floor after a cave | never | 9.9 |
 | a lit gap in a cave, 3 s | stays | stays |
@@ -381,8 +383,8 @@ slow) and the worst known ones (window west/north 5744/3600 at 753.5 m, the Holl
 | Work | Median |
 |---|---|
 | `Reader::Fill` (floors, walls, continuation) | 0.26 to 0.31 ms (single runs of the scan: mostly under 0.4 ms, preempted ones up to about 1.7 ms) |
-| whole raster (`Rasterize`, a cross-shaped trail through the window), the trail grew | 0.35 ms `full`, 0.46 ms `near` |
-| the same, the window moved (`Reader::Fill` runs) | 0.63 to 0.67 ms `full`, 0.73 to 0.78 ms `near` |
+| whole raster (`Rasterize`, a cross-shaped trail through the window), the trail grew | 0.26 to 0.33 ms `full`, 0.42 to 0.47 ms `near` |
+| the same, the window moved (`Reader::Fill` runs) | 0.70 to 0.80 ms `full`, 0.83 to 0.95 ms `near` (other programs busy on the PC) |
 | the trail raster alone (no plan) | 0.33 ms |
 
 At these densest windows a moved window is over the raster's 0.6 ms target (the test allows
@@ -422,13 +424,16 @@ switches at once on a stair. `cave_levels_test` measures on the real plan: every
 level at full weight, every other one between 0.25 and 0.41, and at most 0.025 change per 0.1 m of
 climbing, across the rebuilds too (allowed: 0.05).
 
-**Cost.** The median rebuild at the 24 densest windows of the plan is 1.6 ms (`near`: 1.5 ms) at idle
-priority on the Update thread; the limit is 2 ms. The texture is 512 KB, uploaded only when it
-changed. Its pipeline and texture are created next to the ones of `current`; when that fails, one
+**Cost.** The median rebuild at the worst of the 24 densest windows of the plan is about 0.7 ms
+(`near`: 1.0 ms), measured at idle priority with the game closed and other programs busy; it runs on
+the Update thread, the limit is 2 ms. The texture is 512 KB, uploaded only when it changed. Its pipeline and texture are created next to the ones of `current`; when that fails, one
 line says so and the current level is drawn alone.
 
-**Limits.** With three floors above each other the farthest one is hidden, only the nearest below
-and above the player are kept. `cave_layout=near` keeps the plan near the trail of any level.
+**Limits.** While the player falls faster than 6 m/s the height is held, and the raster follows with the
+next Update (up to 0.5 s). After a deep fall the picture therefore changes in one step: up to about 0.7
+of the brightness of a cell after 24 m. Walking, stairs and climbing have no such step. With three
+floors above each other the farthest one is hidden, only the nearest below and above the player are
+kept. `cave_layout=near` keeps the plan near the trail of any level.
 
 ## 4. Threads and budget
 
@@ -481,7 +486,9 @@ Always (rare):
 [Minimap] cave view key | cave_view_key "F9" rejected (F1, F12, Numpad *, the toggle key or unknown); using F7
 [Minimap] cave zoom step=7
 ```
-World profiles (section 2.8); the first line when they are off, the others when they are on:
+World profiles (section 2.8); the first line when they are off, the others when they are on. The altars
+can only be read while the map is drawn: the line comes with the first read later than 60 s after joining,
+or says `not read` at the session end when there was none (map hidden, `show_altar_zones=false`):
 ```
 [Minimap] cave worlds | profiles=off | flame altars seen=3
 [Minimap] cave worlds | profile=online-1 | reason=new, other altars | altars=3 | took over the trail of the older version
@@ -538,8 +545,8 @@ All of this is open for 2.0.0; the offline tests do not replace it.
    5900/760/1495). On the Nomad ramp (from 1540/380/9934 to the east) the passage fades out
    where it leaves the level instead of ending in an ink line. `cave_layout=near`: only the plan
    around the walked trail; `off`: trail only.
-6. World profiles: with the setting off, note `flame altars seen=` at the base and far away from it
-   (is the list complete?) and in a second world (is any altar at the same place?). Only then switch
+6. World profiles: with the setting off and the map drawn, note `flame altars seen=` (one line per
+   session) at the base and far away from it (is the list complete?) and in a second world (is any altar at the same place?). Only then switch
    it on and join two servers in turn.
 7. Send the `[Minimap] cave` lines (map, detector and layout); for a wrong switch also a
    `cave_trace` file.

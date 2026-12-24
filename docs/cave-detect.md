@@ -37,8 +37,8 @@ test of that flag at load, to know the signal exists on this build:
 
 The gate is found by pattern (`48 8B 44 24 ?? F7 40 ?? ?? ?? ?? ?? 75 ??` between the start
 of `fog_of_war` and the reveal call, exactly one match, a single-bit mask, the jump landing
-right after the call). It is unique on all four builds in `tools/common/exe_builds.h`
-(26430625 0x30C6E0, 27054636 and 27063612 0x30FA50, 27093864 0x30FB80). If it is not found
+right after the call). It is unique on all five builds in `tools/common/exe_builds.h`
+(26430625 0x30C6E0, 27054636 and 27063612 0x30FA50, 27093864 0x30FB80, 27410447 0x30FC70). If it is not found
 the line says `dungeon_gate=missing (<reason>)` and every cave line says `game_flag=n/a`;
 the box and depth signals still work.
 

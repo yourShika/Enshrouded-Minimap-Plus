@@ -21,11 +21,11 @@ From a Visual Studio x64 Native Tools prompt at the repository root:
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_fog_test.cpp src\rework\live_fog.cpp /Fe:build\tests\rework_fog_test.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_markers_test.cpp src\rework\live_map_markers.cpp /Fe:build\tests\rework_markers_test.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_layers_test.cpp src\rework\map_layers.cpp /Fe:build\tests\rework_layers_test.exe
-.\build\tests\rework_fog_test.exe <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
-.\build\tests\rework_markers_test.exe <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
+.\build\tests\rework_fog_test.exe <exe copy of build 27410447> <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
+.\build\tests\rework_markers_test.exe <exe copy of build 27410447> <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
 .\build\tests\rework_layers_test.exe .
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_marks_test.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\live_map_markers.cpp /Fe:build\tests\rework_marks_test.exe
-.\build\tests\rework_marks_test.exe <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
+.\build\tests\rework_marks_test.exe <exe copy of build 27410447> <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_detect_test.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_detect_test.exe
 .\build\tests\cave_detect_test.exe .
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
@@ -122,7 +122,8 @@ and starting and stopping it. It takes a few seconds.
 The markers test takes about 14 s (it waits out 100 rate-limit windows) and a few seconds
 for each exe. The fog, markers and marks tests check the plans and changed images (drift)
 for every exe copy on the command line. **For the full check give them a copy of every build in
-`tools\common\exe_builds.h`** (26430625, 27054636, 27063612 and 27093864; your own copies of `enshrouded.exe`, they are not in the repository): each value must match its
+`tools\common\exe_builds.h`** (26430625, 27054636, 27063612, 27093864 and
+27410447; your own copies of `enshrouded.exe`, they are not in the repository): each value must match its
 build, an unknown build fails, and so does a run without a copy of each build. Only
 `--no-exe` (alone) runs them without any copy; that run prints `SKIP (--no-exe)` and is not
 enough for a release. Their runtime checks fail (instead of being skipped) if the fake
@@ -138,8 +139,10 @@ and the Pergament marker mapping with a substitute snapshot source;
 the classic widget keeps submitting. `map_features_test` also checks the custom-pin
 flags, the `altar_zone_fallback` rounding, the hook timing slots, the minimap frames
 line, the single read of the config file per poll, an even map rotation at 40..144 fps
-and that the marked-point and altar feeds draw nothing without a decoded layout. It also
-checks the cave map keys (`cave_map`, `cave_view_key`, `cave_world`, `cave_map_save`,
+and that the marked-point and altar feeds draw nothing without a decoded layout. The real
+Pergament renderer runs there on a device that draws nothing: the cave view without a raster is an
+empty disc, never the surface map. It also checks the cave map keys (`cave_map`, `cave_view_key`,
+`cave_world`, `cave_map_save`,
 `cave_layout`, `cave_levels`, `cave_world_profiles`, `cave_trace`: defaults, file values, the config
 line), the world key with the profiles off (as in 1.0.0, one line per session) and on, the floor plan service (`off` loads
 nothing, a missing file logs one `cave layout unavailable` line, the shipped file copied to a
