@@ -113,16 +113,18 @@ namespace MinimapGpu
     // Flame-altar build area: an axis-aligned square in world x/z.
     struct AltarZoneInput { float x = 0, z = 0; float halfExtent = 0; std::uint8_t level = 0; };  // world units
 
-    // Cave view (docs/cave-map.md 3.3): a 256x256 RGBA8 raster at 1 m around the player (R current
-    // floor, G other floors, B underlay, A reserved), drawn by its own pipeline instead of the map quad.
+    // Cave view (docs/cave-map.md 3.3): an RGBA8 raster at 1 m around the player, drawn by a pipeline of
+    // its own instead of the map quad. Current floor only: 256x256, R current floor, G other floors, B
+    // underlay. All levels: 256x512, two layers with heights (cave_levels.h), another pipeline.
     constexpr std::uint32_t kCaveRasterSize = 256;
     constexpr std::uint32_t kMaxCaveSprites = 48;
-    struct CaveSprite { float x = 0, z = 0; std::uint8_t kind = 0; };   // 0 up, 1 down, 2 exit, 3 hall portal
+    struct CaveSprite { float x = 0, z = 0; std::uint8_t kind = 0; float alpha = 1.0f; };   // 0 up, 1 down, 2 exit, 3 hall portal
     struct CaveFrame
     {
         float westX = 0, northZ = 0, texelMetres = 1.0f; std::uint32_t size = 0;   // must match the texture (256)
         bool tail = false; float tailX = 0, tailZ = 0;                            // last trail point -> player
-        bool underlay = false;
+        bool underlay = false;                                                    // current floor only
+        bool levels = false; float height = 0.0f;                                 // the levels raster; player height - its reference (m)
         const CaveSprite* sprites = nullptr; std::uint32_t spriteCount = 0;       // <= kMaxCaveSprites (48)
     };
 
@@ -204,14 +206,18 @@ namespace MinimapGpu
         // Cave view (docs/cave-map.md 3.3). Optional: a failure leaves HasCave() false and never
         // fails the renderer; the surface frame is drawn exactly as before.
         bool HasCave() const { return m_hasCave; }
-        // Copies when version changed; size must be kCaveRasterSize. Uploaded by the next RecordUploads.
-        void SetCaveRaster(const std::uint8_t* rgba, std::uint32_t size, std::uint64_t version);
+        // The pipeline for all levels, optional on top of HasCave().
+        bool HasCaveLevels() const { return m_hasCave && m_caveLevelsPipeline != nullptr; }
+        // Copies when version changed; size must be kCaveRasterSize, levels: two layers of it. Uploaded by
+        // the next RecordUploads.
+        void SetCaveRaster(const std::uint8_t* rgba, std::uint32_t size, bool levels, std::uint64_t version);
         bool LastCaveDrawn() const { return m_lastCaveDrawn; }   // the last RecordDraw drew the cave view
         // Tests only (gpu_offscreen_test --cave-fail*): the next Create fails only the cave resources.
         // 0 = off, kCaveFailEarly before any cave object, kCaveFailLate at vkCreateGraphicsPipelines
         // (every other cave object exists and is destroyed again), kCaveFailHelper as if the staging
-        // buffer helper failed (its detail goes into the unavailable line, not a renderer line).
-        enum CaveFailStage : int { kCaveFailOff = 0, kCaveFailEarly = 1, kCaveFailLate = 2, kCaveFailHelper = 3 };
+        // buffer helper failed (its detail goes into the unavailable line, not a renderer line),
+        // kCaveFailLevels at the pipeline for all levels (the cave view with the current floor stays).
+        enum CaveFailStage : int { kCaveFailOff = 0, kCaveFailEarly = 1, kCaveFailLate = 2, kCaveFailHelper = 3, kCaveFailLevels = 4 };
         static void SetCaveFailForTest(int stage);
 
     private:
@@ -249,6 +255,10 @@ namespace MinimapGpu
         bool BuildAtlas(const StaticData& data, std::vector<std::uint8_t>& atlasRgba, std::uint32_t& atlasHeight);
         void RecordTextureCopies(void* commandBuffer, const HostBuffer& source, const StaticCopy* copies, std::uint32_t count);
         bool CreateCaveResources(std::string& reason);
+        bool CreateCaveLevels(std::string& reason);         // after CreateCaveResources
+        // The cave view's fixed-function state with this fragment module; the VkResult.
+        std::int32_t CreateCavePipeline(void* fragment, void** pipeline);
+        void DestroyCaveLevels();
         void DestroyCaveResources();
         void CaveUnavailable(const std::string& reason);
 
@@ -313,7 +323,14 @@ namespace MinimapGpu
         void* m_cavePipelineLayout = nullptr;
         void* m_caveModules[2] = {};
         void* m_cavePipeline = nullptr;
-        std::vector<std::uint8_t> m_caveData;              // kCaveRasterSize^2 * 4
+        std::vector<std::uint8_t> m_caveData;              // kCaveRasterSize^2 * 4, all levels: twice that
+        bool m_caveDataLevels = false;                     // m_caveData is a levels raster
+        // All levels: texture, pool, set, fragment module and pipeline of their own; the rest is shared.
+        Texture m_caveLevels;
+        void* m_caveLevelsPool = nullptr;
+        void* m_caveLevelsSet = nullptr;
+        void* m_caveLevelsModule = nullptr;
+        void* m_caveLevelsPipeline = nullptr;
         std::uint64_t m_caveVersion = 0;
         bool m_caveVersionSet = false;
         bool m_cavePending = false;

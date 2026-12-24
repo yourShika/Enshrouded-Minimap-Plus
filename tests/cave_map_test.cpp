@@ -1660,14 +1660,14 @@ namespace
         Check(CM::CopyPresentFrame(frame) && frame.viewShown && frame.raster && frame.size == 256 && frame.tail, "runtime: the present frame");
         struct Got { std::uint64_t version = 0; std::uint32_t size = 0; int r = 0; } got;
         std::uint64_t version = 0;
-        const bool copied = CM::CopyRasterIfNewer(version, [](void* c, const std::uint8_t* rgba, std::uint32_t size, std::uint64_t v, std::int32_t west, std::int32_t north) {
+        const bool copied = CM::CopyRasterIfNewer(version, [](void* c, const CM::PublishedRaster& p) {
             Got& g = *static_cast<Got*>(c);
-            g.version = v; g.size = size;
-            const int col = 3770 - west, row = north - 1 - 1430;
-            g.r = rgba[(static_cast<std::size_t>(row) * size + col) * 4];
+            g.version = p.version; g.size = p.size;
+            const int col = 3770 - p.westX, row = p.northZ - 1 - 1430;
+            g.r = p.rgba[(static_cast<std::size_t>(row) * p.size + col) * 4];
         }, &got);
         Check(copied && got.size == 256 && got.r == 255 && version == got.version, "runtime: the raster has the walked path");
-        Check(!CM::CopyRasterIfNewer(version, [](void*, const std::uint8_t*, std::uint32_t, std::uint64_t, std::int32_t, std::int32_t) {}, nullptr),
+        Check(!CM::CopyRasterIfNewer(version, [](void*, const CM::PublishedRaster&) {}, nullptr),
             "runtime: the same version is not copied twice");
         CM::NoteWorldKey("local-5", CM::KeySource::Log);
         CM::Update(t += 500, ctx, &Sink);

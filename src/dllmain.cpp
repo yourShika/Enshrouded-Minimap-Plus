@@ -12,6 +12,7 @@
 #include "rework/cave_detect.h"
 #include "rework/cave_map.h"
 #include "rework/cave_layout.h"
+#include "rework/cave_levels.h"
 #include "rework/gpu_minimap.h"
 #include "rework/minimap_shaders_spv.h"
 #include "rework/output_color.h"
@@ -1148,6 +1149,9 @@ namespace
         // Cave view (docs/cave-map.md 3.5): fixed size, no allocation per frame.
         std::uint64_t caveVersion = 0;              // raster copied into this renderer (0 = none)
         float caveWestX = 0.0f, caveNorthZ = 0.0f;  // window of that raster
+        bool caveLevels = false;                    // it shows all levels, heights relative to caveFloorY
+        float caveFloorY = 0.0f;
+        MinimapCaveMap::HeightFollower caveHeight;  // the player's height for the brightness of the levels
         MinimapCaveMap::PresentFrame cavePresent;   // the last present copy (reused on contention)
         std::array<MinimapGpu::CaveSprite, MinimapGpu::kMaxCaveSprites> caveSprites{};
         VulkanRendererFns fns;
@@ -1387,6 +1391,8 @@ namespace
     std::atomic<UINT> g_caveViewKey{ VK_F7 };
     std::atomic<std::uint32_t> g_caveViewKeyRawHash{ 0 };
     std::atomic<std::uint32_t> g_caveWorldHash{ 0 };
+    std::atomic<bool> g_caveLevelsAll{ true };       // cave_levels: all (true) or current
+    std::atomic<bool> g_caveLevelsReady{ false };    // the renderer has the pipeline for all levels
     std::atomic<int> g_caveZoomStep{ MinimapCaveMap::kDefaultZoom };
     std::atomic<bool> g_caveViewShown{ false };
     std::atomic<int> g_caveRendererState{ 0 };      // 0 pending, 1 cave resources, 2 unavailable
@@ -1985,15 +1991,19 @@ namespace
         const bool previousCaveLog = g_caveDetectLog.exchange(caveLog);
         MinimapCave::SetEnabled(caveLog);
         std::string configuredCaveMap = "true", configuredCaveViewKey = "F7", configuredCaveWorld = "", configuredCaveSave = "true";
-        std::string configuredCaveLayout = "full";
+        std::string configuredCaveLayout = "full", configuredCaveLevels = "all";
         readOption("cave_map", configuredCaveMap);
         readOption("cave_view_key", configuredCaveViewKey);
         readOption("cave_world", configuredCaveWorld);
         readOption("cave_map_save", configuredCaveSave);
         readOption("cave_layout", configuredCaveLayout);
+        readOption("cave_levels", configuredCaveLevels);
         bool caveLayoutValid = true;
         const MinimapCaveLayout::Mode caveLayout = MinimapCaveLayout::ParseMode(configuredCaveLayout, &caveLayoutValid);
         const int previousCaveLayout = g_caveLayoutMode.exchange(static_cast<int>(caveLayout));
+        bool caveLevelsValid = true;
+        const bool caveLevels = MinimapCaveMap::ParseLevels(configuredCaveLevels, &caveLevelsValid);
+        const bool previousCaveLevels = g_caveLevelsAll.exchange(caveLevels);
         const bool caveMap = ParseConfigBoolean(configuredCaveMap, true);
         const bool caveSave = ParseConfigBoolean(configuredCaveSave, true);
         const std::string caveWorld = MinimapCaveMap::SanitizeWorldKey(configuredCaveWorld);
@@ -2105,6 +2115,7 @@ namespace
             cave.enabled = caveMap;
             cave.pergament = pergamentStyle;
             cave.save = caveSave;
+            cave.allLevels = caveLevels;
             cave.log = caveLog;
             cave.debug = debugLogging;
             cave.world = caveWorld;
@@ -2130,7 +2141,8 @@ namespace
             previousAltarFallback == altarFallback && previousLiveHooks == liveHooks &&
             previousCaveLog == caveLog &&
             previousCaveMap == caveMap && previousCaveViewKey == caveViewKey && previousCaveSave == caveSave &&
-            previousCaveWorldHash == caveWorldHash && previousCaveLayout == static_cast<int>(caveLayout))
+            previousCaveWorldHash == caveWorldHash && previousCaveLayout == static_cast<int>(caveLayout) &&
+            previousCaveLevels == caveLevels)
         {
             return;
         }
@@ -2181,7 +2193,8 @@ namespace
             << " | cave_world=" << (caveWorld.empty() ? "auto" : caveWorld)
             << " | cave_map_save=" << (caveSave ? "on" : "off")
             << " | cave_layout=" << MinimapCaveLayout::ModeName(caveLayout)
-            << (caveLayoutValid ? "" : " (unknown value, full used)");
+            << (caveLayoutValid ? "" : " (unknown value, full used)")
+            << " | cave_levels=" << (caveLevels ? "all" : "current") << (caveLevelsValid ? "" : " (unknown value, all used)");
         Log(oss.str());
     }
 
@@ -7029,6 +7042,7 @@ namespace
         ctx.zoomStep = ClampValue(g_caveZoomStep.load(), MinimapCaveMap::kMinZoom, MinimapCaveMap::kMaxZoom);
         const int renderer = g_caveRendererState.load();
         ctx.renderer = renderer == 1 ? "cave" : renderer == 2 ? "unavailable" : "pending";
+        ctx.levels = g_caveLevelsReady.load();
         const char* failure = nullptr;
         try { MinimapCaveMap::Update(static_cast<std::uint32_t>(now), ctx, &CaveMapLogSink); }
         catch (const std::bad_alloc&) { failure = "exception in update (bad_alloc)"; }
@@ -9093,6 +9107,7 @@ namespace
 
         const float playerX = FixedToWorld(playerPosition.x);
         const float playerZ = FixedToWorld(playerPosition.z);
+        const float playerHeight = renderer.caveHeight.Feed(frameMs, FixedToWorld(playerPosition.y));
         MinimapFog::SetLocalPlayerPosition(playerX, playerZ, GetTickCount());
         const float heading = SmoothMapHeading(renderer, playerPosition.headingRadians, playerPosition.hasHeading, frameMs);
 
@@ -9182,12 +9197,17 @@ namespace
             caveFrame.tailX = cavePresent.tailX;
             caveFrame.tailZ = cavePresent.tailZ;
             caveFrame.underlay = current && cavePresent.underlay;
+            caveFrame.levels = current && renderer.caveLevels;
+            caveFrame.height = playerHeight - renderer.caveFloorY;
             const std::uint32_t count = current ? MinValue<std::uint32_t>(cavePresent.spriteCount, MinimapGpu::kMaxCaveSprites) : 0u;
             for (std::uint32_t i = 0; i < count; ++i)
             {
                 renderer.caveSprites[i].x = cavePresent.sprites[i].x;
                 renderer.caveSprites[i].z = cavePresent.sprites[i].z;
                 renderer.caveSprites[i].kind = cavePresent.sprites[i].kind;
+                renderer.caveSprites[i].alpha = 1.0f;
+                if (caveFrame.levels)
+                    renderer.caveSprites[i].alpha = MinimapCaveMap::SpriteLook(cavePresent.sprites[i], playerHeight, &renderer.caveSprites[i].kind);
             }
             caveFrame.sprites = count != 0 ? renderer.caveSprites.data() : nullptr;
             caveFrame.spriteCount = count;
@@ -9218,13 +9238,14 @@ namespace
     }
 
     // Present thread, under the cave module's shared publish lock: one copy front buffer -> renderer.
-    void CopyCaveRasterToRenderer(void* ctx, const std::uint8_t* rgba, std::uint32_t size, std::uint64_t version,
-        std::int32_t westX, std::int32_t northZ)
+    void CopyCaveRasterToRenderer(void* ctx, const MinimapCaveMap::PublishedRaster& raster)
     {
         VulkanMinimapRenderer& renderer = *static_cast<VulkanMinimapRenderer*>(ctx);
-        renderer.pergament->SetCaveRaster(rgba, size, version);
-        renderer.caveWestX = static_cast<float>(westX);
-        renderer.caveNorthZ = static_cast<float>(northZ);
+        renderer.pergament->SetCaveRaster(raster.rgba, raster.size, raster.levels, raster.version);
+        renderer.caveWestX = static_cast<float>(raster.westX);
+        renderer.caveNorthZ = static_cast<float>(raster.northZ);
+        renderer.caveLevels = raster.levels;
+        renderer.caveFloorY = raster.floorY;
     }
 
     // Outside the render pass: flame level, fog mask and pending texture uploads.
@@ -9247,6 +9268,7 @@ namespace
         // Cave raster (docs/cave-map.md 3.5): at most once per published version (<= 2 Hz).
         const bool hasCave = renderer.pergament->HasCave();
         g_caveRendererState.store(hasCave ? 1 : 2);
+        g_caveLevelsReady.store(renderer.pergament->HasCaveLevels());
         if (hasCave && MinimapCaveMap::IsActive() &&
             MinimapCaveMap::CopyRasterIfNewer(renderer.caveVersion, &CopyCaveRasterToRenderer, &renderer))
             MinimapCaveMap::NoteUpload();

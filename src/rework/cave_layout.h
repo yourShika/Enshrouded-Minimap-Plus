@@ -134,6 +134,11 @@ namespace MinimapCaveLayout
         // cell at most 3 m away. known is set. No allocation.
         MinimapCaveMap::PlanEvidence Probe(float x, float y, float z) const;
 
+        // MinimapCaveMap::CaveUnderlay::FillLevels for a window of size 1..kMaxFillSize; nearTiles (see
+        // MarkNearTiles): only the floors near the trail. Returns true when there is any.
+        bool FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::LevelPlanes& planes,
+            const std::uint64_t* nearTiles = nullptr) const;
+
         // plane[size*size] (size 1..kMaxFillSize), texel (col, row) = cell (westX + col, northZ - 1 - row)
         // (MinimapCaveMap::RasterWindow). Floor cells with |height - floorY| <= floorHalf get floorValue (> 1).
         // With continueValue != 0 (2 .. floorValue - 2, not wallValue; needs scratch[size*size]), an empty
@@ -164,6 +169,16 @@ namespace MinimapCaveLayout
     // reaches 22.2 to 24.3 m from the trail), two passes, no allocation. Returns true when any texel of
     // plane is still non-zero.
     bool MaskNear(const std::uint8_t* trailRgba, std::uint32_t size, float radius, std::uint8_t* plane, std::uint8_t* dist);
+
+    // The same for all levels, as a filter for Reader::FillLevels. One tile is kNearTile x kNearTile m of
+    // the window; its bit b says that something was walked within kNearRadius (in whole tiles) in the 2 m
+    // height band NearFirstBand(floorY) + b or in one next to it; bits 0 and 63 stand for everything
+    // below and above too. tiles: kNearScratch values, the first kNearTiles^2 are the result;
+    // window.size at most kNearTiles * kNearTile.
+    constexpr std::uint32_t kNearTile = 4, kNearTiles = MinimapCaveMap::kRasterSize / kNearTile;
+    constexpr std::uint32_t kNearScratch = kNearTiles * kNearTiles + (kNearTiles + 12) * (kNearTiles + 12);
+    std::int32_t NearFirstBand(float floorY);
+    void MarkNearTiles(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::TrailStore& trail, std::uint64_t* tiles);
 
     // ------------------------------------------------------------------ config
 
@@ -215,6 +230,8 @@ namespace MinimapCaveLayout
         const char* Name() const override { return "cave layout"; }
         bool Fill(const MinimapCaveMap::RasterWindow& window, std::uint8_t* plane) override;
         bool FillWithTrail(const MinimapCaveMap::RasterWindow& window, const std::uint8_t* trailRgba, std::uint8_t* plane) override;
+        bool FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::TrailStore& trail,
+            const MinimapCaveMap::LevelPlanes& planes) override;
         MinimapCaveMap::PlanEvidence Probe(float x, float y, float z) const override;   // not known until Ready, or when Off
         bool Changed() override;                            // once after the load finished or the mode changed
         const char* Status() const override;                // "full", "near", "off", "full (loading)", "unavailable", ...
@@ -269,6 +286,7 @@ namespace MinimapCaveLayout
         Reader m_reader;
         std::vector<std::uint8_t> m_dist;                   // near (and Fill) scratch, kRasterSize^2, allocated once
         std::vector<std::uint8_t> m_plan;                   // the kept plan, kRasterSize^2, allocated once
+        std::vector<std::uint64_t> m_tiles;                 // MarkNearTiles, allocated once
         PlanKey m_planKey;
         bool m_planValid = false, m_planAny = false;
         std::uint64_t m_planFills = 0, m_planHits = 0;

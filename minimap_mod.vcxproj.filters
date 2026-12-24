@@ -54,6 +54,9 @@
     <ClCompile Include="src\rework\cave_layout.cpp">
       <Filter>Source Files\rework</Filter>
     </ClCompile>
+    <ClCompile Include="src\rework\cave_levels.cpp">
+      <Filter>Source Files\rework</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\pch.h">
@@ -105,6 +108,9 @@
       <Filter>Header Files\rework</Filter>
     </ClInclude>
     <ClInclude Include="src\rework\cave_layout.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
+    <ClInclude Include="src\rework\cave_levels.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>
     <ClInclude Include="src\rework\vk_min.h">

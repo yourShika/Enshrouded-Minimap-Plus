@@ -207,6 +207,17 @@ namespace
         Check(g_caveLayoutMode == static_cast<int>(MinimapCaveLayout::Mode::Full) &&
             logged("[Minimap] config", " | cave_layout=full (unknown value, full used)"), "an unknown cave_layout is full, and the line says so");
 
+        // cave_levels: all by default, current; unknown values are all.
+        Check(g_caveLevelsAll && logged("[Minimap] config", " | cave_levels=all"), "cave_levels defaults to all; in the config line");
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41, \"cave_levels\": \"current\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(!g_caveLevelsAll && logged("[Minimap] config", " | cave_levels=current"), "cave_levels current; a change alone logs the config line");
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41, \"cave_levels\": \"both\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveLevelsAll && logged("[Minimap] config", " | cave_levels=all (unknown value, all used)"), "an unknown cave_levels is all, and the line says so");
+
         caveLogLines.clear();
         write("{ \"mods\": { \"minimap_mod\": { \"cave_view_key\": \"F1\" } } }");
         RefreshMinimapConfig(&config);
@@ -354,7 +365,7 @@ namespace
             "\"minimap_size\": 130, \"hdr_white_nits\": 300, \"legacy_render_hooks\": true, \"show_pin_highlight\": false, \"pin_rim_clamp\": false, "
             "\"pin_rim_ticks\": 7, \"show_altar_zones\": false, \"altar_zone_fallback\": 80, \"live_hooks\": false, \"debug_reveal_map\": true, "
             "\"cave_detect_log\": false, \"cave_map\": false, \"cave_view_key\": \"home\", \"cave_world\": \"test-1\", \"cave_map_save\": false, "
-            "\"cave_layout\": \"near\", \"loot_menu_key\": \"F7\" }";
+            "\"cave_layout\": \"near\", \"cave_levels\": \"current\", \"loot_menu_key\": \"F7\" }";
         char folder[MAX_PATH] = {}, path[MAX_PATH] = {};
         if (GetTempPathA(MAX_PATH, folder) == 0 || GetTempFileNameA(folder, "emc", 0, path) == 0)
             Check(false, "temporary config file");
@@ -395,7 +406,8 @@ namespace
         }();
         std::cout << flat << '\n';
         Check(flat.find("[Minimap] config | position=top-right") == 0 && flat.find("position_source=file") != std::string::npos &&
-            flat.find("cave_layout=near") != std::string::npos && block == flat && withBom == flat, "shroudtopia.json and the flat settings.json give the same settings");
+            flat.find("cave_layout=near") != std::string::npos &&
+            flat.find("cave_levels=current") != std::string::npos && block == flat && withBom == flat, "shroudtopia.json and the flat settings.json give the same settings");
         Check(clean == flat, "without the old loot_menu_key the settings are the same");
         Check(!defaults.empty() && defaults != flat && missing == defaults && defaults.find("position_source=default") != std::string::npos,
             "an empty and a missing settings.json give the defaults");

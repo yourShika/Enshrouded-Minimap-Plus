@@ -6,7 +6,8 @@
   -Only <name,...>   run a part, e.g. -Only cave_map_test,tracking_test
   -Exe <path,...>    copies of enshrouded.exe for the fog, markers and marks tests (tests\README.md);
                      without it they run with --no-exe
-  -Trails <folder>   a folder with trail files (cave_trails) for cave_map_test; it is only read
+  -Trails <folder>   a folder with trail files (cave_trails) for cave_map_test and cave_levels_test;
+                     it is only read
   -NoRun             build only
   The GPU tests (gpu_offscreen_test, present_gpu_test) are only built, and only when -Only names them.
   -LowPriority       idle priority for this script and everything it starts
@@ -34,7 +35,7 @@ $version = (Get-Content -LiteralPath (Join-Path $root "assets\mod.json") -Raw | 
 $parts = $version -split "\."
 $versionDefines = @("/DMINIMAP_VERSION_MAJOR=$($parts[0])", "/DMINIMAP_VERSION_MINOR=$($parts[1])", "/DMINIMAP_VERSION_PATCH=$($parts[2])")
 $modDll = "build\x64\Release\mods\minimap_mod.dll"
-$cave = "cave_map", "cave_detect", "map_layers"
+$cave = "cave_map", "cave_levels", "cave_detect", "map_layers"
 # cl: sources from src\rework; msbuild: tests\<name>.vcxproj, which compiles src\dllmain.cpp.
 $tests = @(
   @{ Name = "rework_fog_test"; Sources = @("live_fog"); Args = $exeArgs },
@@ -44,6 +45,7 @@ $tests = @(
   @{ Name = "cave_detect_test"; Sources = @("cave_detect", "map_layers"); Args = @(".") },
   @{ Name = "cave_map_test"; Sources = $cave; Args = @(".", "build\cave_map_test") + @($Trails | Where-Object { $_ }) },
   @{ Name = "cave_layout_test"; Sources = @("cave_layout") + $cave; Args = @(".") },
+  @{ Name = "cave_levels_test"; Sources = @("cave_layout") + $cave; Args = @(".", "build\cave_levels_test") + @($Trails | Where-Object { $_ }) },
   @{ Name = "layer_test"; Layer = $true; Args = @() },
   @{ Name = "entry_test"; NeedsMod = $true; Options = @("user32.lib", "version.lib"); Args = @($modDll, "build\entry_test", $version) },
   @{ Name = "tracking_test"; Project = $true; Args = @() },

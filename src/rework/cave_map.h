@@ -10,7 +10,8 @@
 //     until the next jump or session end (then Auto again),
 //   - a recorder: 1 m cells in 2 m height bands, sparse 32x32-cell chunks, bounded (4096 chunks),
 //   - stairs (steeper than ~45 degrees) and entrances, a floor reference with a dead band,
-//   - a 256x256 RGBA8 raster around the player (R current floor, G other floors, B underlay),
+//   - a raster around the player: all levels at once (cave_levels.h, 256x512 RGBA8) or the current
+//     floor only (256x256 RGBA8: R current floor, G other floors, B underlay),
 //   - a per-world trail file (cave_trails/<world>.bin, CRC, atomic replace, .bak/.bad).
 // Threads: the game thread only steps the detector; the Update thread runs everything here
 // except CopyPresentFrame / CopyRasterIfNewer (present thread, TryAcquire, no allocation) and
@@ -211,6 +212,7 @@ namespace MinimapCaveMap
         bool HaveFloor() const { return m_haveFloor; }
         float FloorY() const { return m_floorY; }
         std::uint32_t FloorSerial() const { return m_floorSerial; }
+        float LevelY() const { return m_levelY; }           // the player's height, held while airborne (all levels)
         bool HaveSample() const { return m_haveLast; }
         const Sample& LastSample() const { return m_last; }
         bool TailActive() const { return m_line.active && m_lastRecorded; }
@@ -254,6 +256,7 @@ namespace MinimapCaveMap
         std::size_t m_stairCount = 0;
         bool m_haveFloor = false;
         float m_floorY = 0.0f;
+        float m_levelY = 0.0f;
         bool m_haveRecorded = false;                        // the previous recorded sample (vertical speed)
         float m_recordedY = 0.0f;
         std::uint32_t m_recordedTick = 0;
@@ -282,6 +285,16 @@ namespace MinimapCaveMap
         float floorY = 0.0f, floorHalf = 3.5f;
     };
 
+    // Of every cell of a window the nearest floor at or below a reference height ([0], 0 = none) and
+    // the nearest one above it ([1], 0xFFFF = none), as height in 0.5 m units + 1. The floors at a rock
+    // wall once more by themselves: a wall must not vanish because its floor is not the nearest one.
+    struct LevelPlanes
+    {
+        static constexpr std::uint16_t kNone[2] = { 0, 0xFFFF };
+        std::uint16_t* floor[2] = {};                       // size * size values each
+        std::uint16_t* wall[2] = {};
+    };
+
     class CaveUnderlay
     {
     public:
@@ -298,6 +311,14 @@ namespace MinimapCaveMap
         {
             (void)trailRgba;
             return Fill(window, plane);
+        }
+        // Update thread, inside RasterizeLevels: every plane, around window.floorY. trail: what was
+        // walked, for a provider that shows only the plan near it. Return false to draw the trail alone.
+        // Must not allocate.
+        virtual bool FillLevels(const RasterWindow& window, const TrailStore& trail, const LevelPlanes& planes)
+        {
+            (void)window; (void)trail; (void)planes;
+            return false;
         }
         // Update thread, once per sample: what the plan says about the player's place. Must not allocate.
         virtual PlanEvidence Probe(float x, float y, float z) const
@@ -321,7 +342,7 @@ namespace MinimapCaveMap
     // ------------------------------------------------------------------ sprites (1.3)
 
     enum SpriteKind : std::uint8_t { SpriteUp = 0, SpriteDown = 1, SpriteExit = 2, SpritePortal = 3 };
-    struct Sprite { float x = 0.0f, z = 0.0f; std::uint8_t kind = 0; };
+    struct Sprite { float x = 0.0f, z = 0.0f; std::uint8_t kind = 0; float yLow = 0.0f, yHigh = 0.0f; };   // yLow = yHigh for an exit
     // A stair that touches the floor: "up" when |yLow - floorY| <= 3.5 and yHigh > floorY + 3.5,
     // "down" when |yHigh - floorY| <= 3.5 and yLow < floorY - 3.5; otherwise -1 (hidden).
     int ClassifyStair(const Stair& stair, float floorY);
@@ -432,6 +453,7 @@ namespace MinimapCaveMap
         bool enabled = true;                                // cave_map
         bool pergament = true;                              // map_style (classic: no cave view)
         bool save = true;                                   // cave_map_save
+        bool allLevels = true;                              // cave_levels: all (true) or current
         bool log = true;                                    // cave_detect_log (floor/stair/exit/summary lines)
         bool debug = false;                                 // debug_logging (later saves)
         std::string world;                                  // sanitised cave_world ("" = automatic)
@@ -457,6 +479,7 @@ namespace MinimapCaveMap
     {
         int zoomStep = kDefaultZoom;
         const char* renderer = "pending";                   // "cave", "unavailable", "classic", "pending"
+        bool levels = false;                                // the renderer can draw all levels (cave_levels.h)
     };
     // Update thread, every Update (500 ms). Throws only std::bad_alloc and similar (the caller turns
     // the map off with SetBroken). Every lock is scoped and nothing allocates while the publish or
@@ -486,16 +509,22 @@ namespace MinimapCaveMap
         bool tail = false;
         float tailX = 0.0f, tailZ = 0.0f;
         bool underlay = false;
-        float floorY = 0.0f;
         std::uint32_t spriteCount = 0;
         Sprite sprites[kMaxSprites];
     };
     bool CopyPresentFrame(PresentFrame& out);
-    // Calls sink(ctx, rgba, size, version, westX, northZ) once when the published raster is newer
-    // than `version` (then version = the published one). The sink runs under the shared publish
-    // lock and must copy.
-    using RasterSink = void (*)(void* ctx, const std::uint8_t* rgba, std::uint32_t size, std::uint64_t version,
-        std::int32_t westX, std::int32_t northZ);
+    struct PublishedRaster
+    {
+        const std::uint8_t* rgba = nullptr;
+        std::uint32_t size = 0;                             // texels per side of one layer
+        bool levels = false;                                // two layers on top of each other (cave_levels.h)
+        std::uint64_t version = 0;
+        std::int32_t westX = 0, northZ = 0;
+        float floorY = 0.0f;                                // the current floor, or the reference height of the levels
+    };
+    // Calls sink(ctx, raster) once when the published raster is newer than `version` (then version =
+    // the published one). The sink runs under the shared publish lock and must copy.
+    using RasterSink = void (*)(void* ctx, const PublishedRaster& raster);
     bool CopyRasterIfNewer(std::uint64_t& version, RasterSink sink, void* ctx);
     void NoteUpload();                                      // summary counter (present thread)
 

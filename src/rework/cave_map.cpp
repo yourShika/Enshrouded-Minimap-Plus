@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "cave_map.h"
 
+#include "cave_levels.h"
 #include "map_layers.h"
 
 #include <algorithm>
@@ -617,6 +618,7 @@ namespace MinimapCaveMap
         m_historyStart = m_historyCount = 0;
         m_haveFloor = false;
         m_floorY = 0.0f;
+        m_levelY = 0.0f;
         m_floorTimer = false;
         ++m_floorSerial;
         m_lastEvictions = 0;
@@ -931,6 +933,9 @@ namespace MinimapCaveMap
         // yard) is never recorded only because the cave view was forced there.
         const bool forcedRecord = m_mode == ViewMode::Cave &&
             (s.state != State::Surface || (Finite(s.depth) && s.depth >= kForcedRecordDepth));
+        const float levelBefore = m_levelY;
+        if (valid)
+            m_levelY = s.y;
         const bool eligible = valid && (s.state == State::Underground || s.state == State::Hall || m_view.Cave() || forcedRecord);
         if (eligible)
         {
@@ -946,6 +951,8 @@ namespace MinimapCaveMap
             const bool airborne = m_prevEligible && !jump && dt > 0 && dt <= kAirborneMaxDtMs &&
                 std::fabs(s.y - m_recordedY) > kAirborneSpeed * (static_cast<float>(dt) / 1000.0f);
             UpdateFloor(s, airborne, notes, maxNotes, count);
+            if (airborne)
+                m_levelY = levelBefore;
             m_haveRecorded = true;
             m_recordedY = s.y;
             m_recordedTick = s.tick;
@@ -1135,13 +1142,13 @@ namespace MinimapCaveMap
             const int kind = ClassifyStair(s, window.floorY);
             if (kind < 0 || !inside(s.x, s.z) || n >= kMaxStairs + kMaxExits)
                 continue;
-            candidates[n++] = { Horizontal(px, pz, s.x, s.z), { s.x, s.z, static_cast<std::uint8_t>(kind) } };
+            candidates[n++] = { Horizontal(px, pz, s.x, s.z), { s.x, s.z, static_cast<std::uint8_t>(kind), s.yLow, s.yHigh } };
         }
         for (const Exit& e : store.exits())
         {
             if (!inside(e.x, e.z) || n >= kMaxStairs + kMaxExits)
                 continue;
-            candidates[n++] = { Horizontal(px, pz, e.x, e.z), { e.x, e.z, static_cast<std::uint8_t>(e.kind == ExitPortal ? SpritePortal : SpriteExit) } };
+            candidates[n++] = { Horizontal(px, pz, e.x, e.z), { e.x, e.z, static_cast<std::uint8_t>(e.kind == ExitPortal ? SpritePortal : SpriteExit), e.y, e.y } };
         }
         if (n > max)
         {
@@ -1929,7 +1936,9 @@ namespace MinimapCaveMap
             TrailStore saveCopy;                            // copied for a save, swapped with s_saveStore
             bool prevShown = false;
             std::vector<std::uint8_t> back, scratch;
+            std::vector<std::uint16_t> planes;              // RasterizeLevels
             bool built = false;
+            bool builtLevels = false;                       // the last raster has all levels
             RasterWindow window;
             std::uint64_t builtVersion = 0;
             std::uint32_t builtFloorSerial = 0;
@@ -1958,6 +1967,8 @@ namespace MinimapCaveMap
         std::uint64_t s_rasterVersion = 0;
         std::uint64_t s_firstVersion = 1;                   // the first raster version of the current session
         PresentFrame s_published;
+        bool s_frontLevels = false;                         // of s_front: PublishedRaster
+        float s_frontFloorY = 0.0f;
 
         // I/O worker.
         SRWLOCK s_ioLock = SRWLOCK_INIT;
@@ -2528,7 +2539,7 @@ namespace MinimapCaveMap
         }
 
         // s_runtimeLock held: raster and sprites when needed, then publish.
-        void ServiceRasterLocked(Runtime& rt, LogSink sink)
+        void ServiceRasterLocked(Runtime& rt, bool levels, LogSink sink)
         {
             const bool shown = rt.core.Shown();
             const Sample& last = rt.core.LastSample();
@@ -2542,7 +2553,11 @@ namespace MinimapCaveMap
             if (!Finite(px) || !Finite(pz) || std::fabs(px) > kWorldLimit || std::fabs(pz) > kWorldLimit)
                 return;
             const std::int32_t cx = static_cast<std::int32_t>(std::lround(px)), cz = static_cast<std::int32_t>(std::lround(pz));
-            const float floorY = rt.core.HaveFloor() ? rt.core.FloorY() : last.y;
+            // All levels: the raster is built around a reference height near the player and stays while he is
+            // close to it. Current floor only: around floor_y, which has its own dead band.
+            const float levelY = rt.core.LevelY();
+            const float floorY = levels ? LevelReference(levelY) : rt.core.HaveFloor() ? rt.core.FloorY() : last.y;
+            const bool newHeight = levels ? std::fabs(levelY - rt.window.floorY) > kLevelRebuild : rt.builtFloorSerial != rt.core.FloorSerial();
             bool underlayChanged = false;
             if (s_underlay != nullptr && !rt.underlayOff)
             {
@@ -2552,24 +2567,29 @@ namespace MinimapCaveMap
             // 12 m keeps the window (128 m half size, 2 texels border) ahead of the zoom-5 disc
             // (radius about 101 m) while running between two Updates.
             const std::int32_t half = static_cast<std::int32_t>(kRasterSize / 2);
-            const bool moved = !rt.built || std::abs(cx - (rt.window.westX + half)) > kWindowMove ||
+            const bool moved = !rt.built || rt.builtLevels != levels || std::abs(cx - (rt.window.westX + half)) > kWindowMove ||
                 std::abs(cz - (rt.window.northZ - half)) > kWindowMove;
-            const bool rebuild = moved || rt.builtFloorSerial != rt.core.FloorSerial() || rt.builtVersion != rt.core.store().Version() ||
+            const bool rebuild = moved || newHeight || rt.builtVersion != rt.core.store().Version() ||
                 (shown && !rt.builtShown) || underlayChanged;
             rt.builtShown = shown;
             if (!rebuild)
                 return;
-            const std::size_t rasterBytes = static_cast<std::size_t>(kRasterSize) * kRasterSize * 4u;
+            const std::size_t texels = static_cast<std::size_t>(kRasterSize) * kRasterSize;
+            const std::size_t rasterBytes = texels * 4u * (levels ? kLevelLayers : 1u);
             if (rt.back.size() != rasterBytes)
                 rt.back.assign(rasterBytes, 0);
-            if (rt.scratch.size() != static_cast<std::size_t>(kRasterSize) * kRasterSize * 2u)
-                rt.scratch.assign(static_cast<std::size_t>(kRasterSize) * kRasterSize * 2u, 0);
-            // The front buffer is sized here, before the publish lock (only this thread writes it).
+            if (levels && rt.planes.size() != texels * kLevelPlanes)
+                rt.planes.assign(texels * kLevelPlanes, 0);
+            if (!levels && rt.scratch.size() != texels * 2u)
+                rt.scratch.assign(texels * 2u, 0);
+            // The front buffer is sized here, before the publish lock (only this thread writes it). Its size
+            // only changes with cave_levels; until the swap below the present thread finds no raster in it.
             if (s_front.size() != rasterBytes)
             {
                 std::vector<std::uint8_t> fresh(rasterBytes, 0);
                 Exclusive publish(s_publishLock);
                 s_front.swap(fresh);
+                s_haveRaster = false;
             }
             RasterWindow window;
             if (moved)
@@ -2594,7 +2614,9 @@ namespace MinimapCaveMap
 
             LARGE_INTEGER t0{}, t1{};
             QueryPerformanceCounter(&t0);
-            const int underlay = Rasterize(rt.core.store(), window, rt.underlayOff ? nullptr : s_underlay, rt.back.data(), rt.scratch.data());
+            CaveUnderlay* const plan = rt.underlayOff ? nullptr : s_underlay;
+            const int underlay = levels ? RasterizeLevels(rt.core.store(), window, plan, rt.back.data(), rt.planes.data())
+                : Rasterize(rt.core.store(), window, plan, rt.back.data(), rt.scratch.data());
             QueryPerformanceCounter(&t1);
             const double ms = QpcMs(t0, t1);
             rt.rasterMaxMs = ms > rt.rasterMaxMs ? ms : rt.rasterMaxMs;
@@ -2609,9 +2631,11 @@ namespace MinimapCaveMap
             rt.underlayOn = underlay == 1;
             rt.window = window;
             rt.built = true;
+            rt.builtLevels = levels;
             rt.builtVersion = rt.core.store().Version();
             rt.builtFloorSerial = rt.core.FloorSerial();
-            rt.spriteCount = BuildSprites(rt.core.store(), window, px, pz, rt.sprites, kMaxSprites);
+            rt.spriteCount = levels ? BuildLevelSprites(rt.core.store(), window, px, floorY, pz, rt.sprites, kMaxSprites)
+                : BuildSprites(rt.core.store(), window, px, pz, rt.sprites, kMaxSprites);
 
             Exclusive publish(s_publishLock);              // swaps and copies only
             s_front.swap(rt.back);
@@ -2621,7 +2645,8 @@ namespace MinimapCaveMap
             s_published.westX = window.westX;
             s_published.northZ = window.northZ;
             s_published.size = window.size;
-            s_published.floorY = floorY;
+            s_frontLevels = levels;
+            s_frontFloorY = floorY;
             s_published.underlay = rt.underlayOn;
             s_published.spriteCount = rt.spriteCount;
             std::copy(rt.sprites, rt.sprites + rt.spriteCount, s_published.sprites);
@@ -2789,7 +2814,7 @@ namespace MinimapCaveMap
         if (!shown)
             rt.summaryActive = false;
 
-        ServiceRasterLocked(rt, sink);
+        ServiceRasterLocked(rt, config.allLevels && context.levels, sink);
         PublishTailLocked(rt);
 
         // Saves: 30 s after the last one while dirty, on leaving the cave view (at most every 10 s, so
@@ -2943,9 +2968,9 @@ namespace MinimapCaveMap
             return false;
         Shared publish(s_publishLock, Adopt{});
         bool copied = false;
-        if (s_haveRaster && s_rasterVersion != version && s_front.size() == static_cast<std::size_t>(s_published.size) * s_published.size * 4u)
+        if (s_haveRaster && s_rasterVersion != version)
         {
-            sink(ctx, s_front.data(), s_published.size, s_rasterVersion, s_published.westX, s_published.northZ);
+            sink(ctx, { s_front.data(), s_published.size, s_frontLevels, s_rasterVersion, s_published.westX, s_published.northZ, s_frontFloorY });
             version = s_rasterVersion;
             copied = true;
         }

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -250,6 +251,71 @@ namespace MinimapCaveLayout
                 cells += cell ? 1 : 0;
         out.mapped = cells >= 3;
         return out;
+    }
+
+    bool Reader::FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::LevelPlanes& planes,
+        const std::uint64_t* nearTiles) const
+    {
+        const std::int32_t size = static_cast<std::int32_t>(window.size);
+        if (window.size == 0 || window.size > kMaxFillSize || !std::isfinite(window.floorY) ||
+            (nearTiles != nullptr && window.size > kNearTiles * kNearTile))
+            return false;
+        const std::size_t texels = static_cast<std::size_t>(size) * size;
+        for (int side = 0; side < 2; ++side)
+        {
+            std::fill(planes.floor[side], planes.floor[side] + texels, MinimapCaveMap::LevelPlanes::kNone[side]);
+            std::fill(planes.wall[side], planes.wall[side] + texels, MinimapCaveMap::LevelPlanes::kNone[side]);
+        }
+        const std::int64_t world = static_cast<std::int64_t>(m_header.chunksPerAxis) * 32;
+        const std::int64_t west = window.westX, north = window.northZ;
+        const std::int64_t x0 = (std::max)(west, std::int64_t{ 0 }), x1 = (std::min)(west + size, world);
+        const std::int64_t z0 = (std::max)(north - size, std::int64_t{ 0 }), z1 = (std::min)(north, world);
+        if (m_data == nullptr || x0 >= x1 || z0 >= z1)
+            return false;
+        // The planes hold height + 1; `last` is the highest value at or below the reference.
+        const std::uint32_t last = static_cast<std::uint32_t>((std::min)((std::max)(std::floor(window.floorY * 2.0f), -1.0f), 8191.0f) + 1.0f);
+        const std::int32_t firstBand = NearFirstBand(window.floorY);
+        bool any = false;
+        for (std::int64_t cz = z0 >> 5; cz <= (z1 - 1) >> 5; ++cz)
+            for (std::int64_t cx = x0 >> 5; cx <= (x1 - 1) >> 5; ++cx)
+            {
+                const std::uint8_t* c = Chunk(static_cast<std::int32_t>(cx), static_cast<std::int32_t>(cz));
+                if (c == nullptr)
+                    continue;
+                const std::int64_t baseX = cx << 5, baseZ = cz << 5;
+                for (std::int64_t r = (std::max)(z0 - baseZ, std::int64_t{ 0 }); r < (std::min)(z1 - baseZ, std::int64_t{ 32 }); ++r)
+                {
+                    const std::int64_t row = north - 1 - (baseZ + r);
+                    const std::uint64_t* const tiles = nearTiles != nullptr ? nearTiles + (row / kNearTile) * kNearTiles : nullptr;
+                    ForRow(c, static_cast<std::uint32_t>(r), [&](std::uint32_t x, std::uint32_t h, bool edge) {
+                        const std::int64_t col = baseX + x - west;
+                        if (col < 0 || col >= size)
+                            return;
+                        if (tiles != nullptr)
+                        {
+                            const std::int32_t bit = (std::min)((std::max)(static_cast<std::int32_t>(h >> 2) - firstBand, 0), 63);
+                            if (((tiles[col / kNearTile] >> bit) & 1u) == 0)
+                                return;
+                        }
+                        const std::int64_t i = row * size + col;
+                        const std::uint16_t value = static_cast<std::uint16_t>(h + 1);
+                        any = true;
+                        if (value <= last)
+                        {
+                            planes.floor[0][i] = (std::max)(planes.floor[0][i], value);
+                            if (edge)
+                                planes.wall[0][i] = (std::max)(planes.wall[0][i], value);
+                        }
+                        else
+                        {
+                            planes.floor[1][i] = (std::min)(planes.floor[1][i], value);
+                            if (edge)
+                                planes.wall[1][i] = (std::min)(planes.wall[1][i], value);
+                        }
+                    });
+                }
+            }
+        return any;
     }
 
     bool BandUnits(float floorY, float floorHalf, std::int32_t& lo, std::int32_t& hi)
@@ -817,6 +883,53 @@ namespace MinimapCaveLayout
             kind, result.reason.c_str(), result.file.c_str(), ModeName(mode));
     }
 
+    std::int32_t NearFirstBand(float floorY)
+    {
+        return MinimapCaveMap::BandOf(floorY) - 32;
+    }
+
+    void MarkNearTiles(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::TrailStore& trail, std::uint64_t* tiles)
+    {
+        constexpr int kTile = static_cast<int>(kNearTile), kTiles = static_cast<int>(kNearTiles);
+        constexpr int kReach = static_cast<int>(kNearRadius) / kTile, kWide = kTiles + 2 * kReach;
+        static_assert(kNearScratch == static_cast<std::uint32_t>(kTiles * kTiles + kWide * kWide), "tiles");
+        std::uint64_t* const walked = tiles + kTiles * kTiles;   // the window's tiles and kReach more on every side
+        std::fill(tiles, tiles + kNearScratch, std::uint64_t{ 0 });
+        const int firstBand = NearFirstBand(window.floorY);
+        for (const MinimapCaveMap::Chunk& chunk : trail.chunks())
+        {
+            // the texel of cell 0, counted from the first tile of `walked`; rows go down
+            const int col0 = chunk.cx * 32 - window.westX + kReach * kTile, row0 = window.northZ - 1 - chunk.cz * 32 + kReach * kTile;
+            if (col0 + 31 < 0 || col0 >= kWide * kTile || row0 < 0 || row0 - 31 >= kWide * kTile)
+                continue;
+            const std::uint64_t band = std::uint64_t{ 1 } << (std::min)((std::max)(chunk.band - firstBand, 0), 63);
+            for (int z = 0; z < 32; ++z)
+            {
+                const int row = row0 - z;
+                if (row < 0 || row >= kWide * kTile)
+                    continue;
+                std::uint32_t cells = static_cast<std::uint32_t>(chunk.bits[z >> 1] >> ((z & 1) * 32));
+                for (int col = col0; cells != 0; ++col, cells >>= 1)
+                    if ((cells & 1u) != 0 && col >= 0 && col < kWide * kTile)
+                        walked[(row / kTile) * kWide + col / kTile] |= band | (band << 1) | (band >> 1);
+            }
+        }
+        for (int row = 0; row < kWide; ++row)
+            for (int col = 0; col < kWide; ++col)
+            {
+                const std::uint64_t bands = walked[row * kWide + col];
+                if (bands == 0)
+                    continue;
+                for (int r = (std::max)(row - 2 * kReach, 0); r <= (std::min)(row, kTiles - 1); ++r)
+                    for (int c = (std::max)(col - 2 * kReach, 0); c <= (std::min)(col, kTiles - 1); ++c)
+                    {
+                        const int dr = r + kReach - row, dc = c + kReach - col;
+                        if (dr * dr + dc * dc <= kReach * kReach)
+                            tiles[r * kTiles + c] |= bands;
+                    }
+            }
+    }
+
     // ================================================================== provider
 
     Provider::Provider() = default;
@@ -876,6 +989,20 @@ namespace MinimapCaveLayout
         return FillPlan(window, plane);
     }
 
+    bool Provider::FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::TrailStore& trail,
+        const MinimapCaveMap::LevelPlanes& planes)
+    {
+        const Mode mode = GetMode();
+        if (mode == Mode::Off || GetState() != State::Ready)
+            return false;
+        if (mode != Mode::Near)
+            return m_reader.FillLevels(window, planes);
+        if (m_tiles.empty() || window.size > kNearTiles * kNearTile)
+            return false;
+        MarkNearTiles(window, trail, m_tiles.data());
+        return m_reader.FillLevels(window, planes, m_tiles.data());
+    }
+
     MinimapCaveMap::PlanEvidence Provider::Probe(float x, float y, float z) const
     {
         return GetMode() != Mode::Off && GetState() == State::Ready ? m_reader.Probe(x, y, z) : MinimapCaveMap::PlanEvidence{};
@@ -889,6 +1016,7 @@ namespace MinimapCaveLayout
             m_dist.assign(texels, 0);
         if (m_plan.size() < texels)
             m_plan.assign(texels, 0);
+        m_tiles.assign(kNearScratch, 0);
         DropPlan();
     }
 
@@ -1037,6 +1165,7 @@ namespace MinimapCaveLayout
         std::vector<std::uint8_t>().swap(m_bytes);
         std::vector<std::uint8_t>().swap(m_dist);
         std::vector<std::uint8_t>().swap(m_plan);
+        std::vector<std::uint64_t>().swap(m_tiles);
         DropPlan();
         m_lineReady.store(false);
         return true;

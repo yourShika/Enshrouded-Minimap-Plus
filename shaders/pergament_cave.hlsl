@@ -8,6 +8,13 @@
 // The vertex stage is pergament_map.hlsl's vsmain (the same SPIR-V): its 80-byte push block is
 // a prefix of CavePush and it reads only disc and target.
 // Build: tools/build_shaders.ps1 (DXC -spirv, ps_6_0, entry psmain -> "main").
+//
+// CAVE_LEVELS=1 (modules of their own) draws all levels at once (cave_levels=all): the texture then
+// holds two layers of size x size texels on top of each other, each with R trail cover, G class (255
+// floor, 96 wall), B height of the floor or wall, A height of the trail (128 + 0.5 m steps to the
+// raster's reference height, 0 none). Every height becomes a brightness by its distance to the
+// player: the current level is bright, the others are darker, and climbing fades between them.
+// src/rework/cave_levels.cpp has the same LevelWeight, tests/cave_shade.h this drawing on the CPU.
 
 struct CavePush                // 96 bytes; the first 48 bytes are MapPush's disc/target/view
 {
@@ -16,7 +23,8 @@ struct CavePush                // 96 bytes; the first 48 bytes are MapPush's dis
     float4 view;               // playerX, playerZ, unitsPerPixel, headingRad
     float4 cave;               // westX, northZ, 1/(size*texelMetres), texelMetres
     float4 tail;               // tailX, tailZ, tailOn, pathHalfWidthM (1.5)
-    float4 options;            // output (0 sdr, 1 srgb target, HDR: white nits), underlayOn, reserved, reserved
+    float4 options;            // output (0 sdr, 1 srgb target, HDR: white nits), underlayOn,
+                               // CAVE_LEVELS: player height - reference height (m), reserved
 };
 [[vk::push_constant]] CavePush pc;
 
@@ -78,6 +86,17 @@ float SegmentDistance(float2 p, float2 a, float2 b)
     return length(p - (a + ab * t));
 }
 
+#if CAVE_LEVELS
+float LevelWeight(float distance)
+{
+    const float d = abs(distance);
+    const float dim = 0.25 + 0.20 * exp(-max(d - 2.5, 0.0) / 12.0);
+    return dim + (1.0 - dim) * (1.0 - smoothstep(2.5, 6.0, d));
+}
+
+float HeightWeight(float code) { return LevelWeight((round(code * 255.0) - 128.0) * 0.5 - pc.options.z); }
+#endif
+
 float4 psmain(VsOut i) : SV_Target
 {
     const float u = pc.disc.w;
@@ -103,6 +122,59 @@ float4 psmain(VsOut i) : SV_Target
 
         // 2. the raster: texel (col, row) = cell (westX + col, northZ - 1 - row), 1 m cells
         const float2 uv = float2(w.x - pc.cave.x, pc.cave.y - w.y) * pc.cave.z;
+
+#if CAVE_LEVELS
+        // 3. The four texels around the pixel. Heights must not be filtered, so every texel is turned
+        //    into its brightness first; of its two levels the brighter one counts.
+        const int size = (int)round(1.0 / (pc.cave.z * pc.cave.w));
+        const float2 tc = uv * (float)size - 0.5;
+        const float2 f = frac(tc);
+        float2 floorC = float2(0.0, 0.0), wallC = float2(0.0, 0.0);   // cover, cover * brightness
+        float2 trailC[2] = { float2(0.0, 0.0), float2(0.0, 0.0) };
+        [unroll] for (int n = 0; n < 4; ++n)
+        {
+            const int2 o = int2(n & 1, n >> 1);
+            const int2 q = int2(floor(tc)) + o;
+            if (any(q < 0) || any(q >= size))
+                continue;
+            const float share = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
+            float floorW = 0.0, wallW = 0.0;
+            [unroll] for (int k = 0; k < 2; ++k)
+            {
+                const float4 t = caveTex.Load(int3(q.x, q.y + k * size, 0));
+                if (t.g > 0.6)
+                    floorW = max(floorW, HeightWeight(t.b));
+                else if (t.g > 0.25)
+                    wallW = max(wallW, HeightWeight(t.b));
+                trailC[k] += share * t.r * float2(1.0, HeightWeight(t.a));
+            }
+            if (floorW > 0.0)
+                floorC += share * float2(1.0, floorW);
+            else if (wallW > 0.0)
+                wallC += share * float2(1.0, wallW);
+        }
+        const float floorA = Smooth(0.35, 0.65, floorC.x);
+        const float wallA = Smooth(0.30, 0.60, wallC.x) * (1.0 - floorA);
+        col = lerp(col, float3(12, 10, 8), 0.85 * wallA * wallC.y / max(wallC.x, 1e-4));
+        const float grain = 0.94 + 0.10 * Fbm(w * 0.35, 2);
+        col = lerp(col, float3(148, 133, 105) * grain, 0.85 * floorA * floorC.y / max(floorC.x, 1e-4));
+
+        // 4. and 5. the trails, the darker level first; the live tail belongs to the bright one
+        const float tailCov = pc.tail.z > 0.5 ?
+            1.0 - Smooth(pc.tail.w - 0.4, pc.tail.w + 0.4, SegmentDistance(w, pc.tail.xy, pc.view.xy)) : 0.0;
+        const bool swapped = trailC[0].y > trailC[1].y;
+        [unroll] for (int m = 0; m < 2; ++m)
+        {
+            float2 c = trailC[(m == 0) == swapped ? 1 : 0];
+            if (m == 1)
+                c = max(c, tailCov);
+            const float weight = c.y / max(c.x, 1e-4);
+            const float path = Smooth(0.42, 0.58, c.x);
+            const float rim = saturate(Smooth(0.25, 0.42, c.x) - path);
+            col = lerp(col, float3(66, 58, 46), 0.6 * rim * weight);
+            col = lerp(col, float3(206, 192, 158) * grain, path * weight);
+        }
+#else
         float4 t = float4(0.0, 0.0, 0.0, 0.0);
         if (all(uv >= 0.0) && all(uv <= 1.0))
             t = caveTex.SampleLevel(caveSmp, uv, 0);
@@ -164,6 +236,7 @@ float4 psmain(VsOut i) : SV_Target
         col = lerp(col, float3(66, 58, 46), 0.6 * edge);
         const float3 paper = float3(206, 192, 158) * (0.94 + 0.10 * Fbm(w * 0.35, 2));
         col = lerp(col, paper, cur);
+#endif
 
         // 6. vignette, inner rim shade, view cone (pergament_map.hlsl step 8)
         const float vig = 1.0 - 0.20 * pow(Smooth(0.55, 1.0, r / R), 1.5);

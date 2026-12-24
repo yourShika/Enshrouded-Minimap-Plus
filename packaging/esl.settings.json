@@ -249,6 +249,23 @@
     },
     {
       "file": "settings.json",
+      "key": "cave_levels",
+      "type": "enum",
+      "label": {
+        "de": "Etagen der Höhle"
+      },
+      "help": {
+        "de": "all = alle Etagen, deine ist hell, die anderen sind dunkler. current = nur deine Etage."
+      },
+      "default": "all",
+      "values": [
+        "all",
+        "current"
+      ],
+      "live": true
+    },
+    {
+      "file": "settings.json",
       "key": "cave_map_save",
       "type": "bool",
       "label": {
