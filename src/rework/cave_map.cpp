@@ -996,6 +996,7 @@ namespace MinimapCaveMap
         const std::size_t plane = static_cast<std::size_t>(size) * size;
         std::uint8_t* masks[2] = { scratch, scratch + plane };
         std::memset(scratch, 0, plane * 2);
+        std::memset(rgba, 0, plane * 4);
 
         // 1. cells -> masks (R current floor, G other floors)
         const std::int64_t west = window.westX, north = window.northZ;
@@ -1029,7 +1030,7 @@ namespace MinimapCaveMap
 
         // 2. separable max-dilation, k = {90, 217, 255, 217, 90} / 255, rounded per pass:
         //    value = max over d of (a * k(d) + 127) / 255, first along x (in place), then along z
-        //    (row by row into the RGBA channel).
+        //    (row by row into the RGBA channel). Rows without a cell stay 0.
         struct Tables
         {
             std::uint8_t k90[256], k217[256];
@@ -1046,10 +1047,12 @@ namespace MinimapCaveMap
         const std::uint8_t* k90 = kTables.k90;
         const std::uint8_t* k217 = kTables.k217;
         const auto max8 = [](std::uint8_t a, std::uint8_t b) { return a > b ? a : b; };
+        static const std::uint8_t kNoRow[1024] = {};        // above and below the window
         std::uint8_t padded[1024 + 4];
         for (int m = 0; m < 2; ++m)
         {
             std::uint8_t* mask = masks[m];
+            bool filled[1024 + 4] = {};                     // filled[y + 2]: row y has a cell
             for (std::uint32_t y = 0; y < size; ++y)
             {
                 std::uint8_t* line = mask + static_cast<std::size_t>(y) * size;
@@ -1062,28 +1065,30 @@ namespace MinimapCaveMap
                 }
                 if (any == 0)
                     continue;
+                filled[y + 2] = true;
                 padded[0] = padded[1] = padded[size + 2] = padded[size + 3] = 0;
                 std::memcpy(padded + 2, line, size);
                 for (std::uint32_t x = 0; x < size; ++x)
                 {
                     const std::uint8_t* p = padded + x;   // p[2] is texel x
-                    line[x] = max8(max8(max8(k90[p[0]], k217[p[1]]), max8(p[2], k217[p[3]])), k90[p[4]]);
+                    line[x] = max8(max8(k90[max8(p[0], p[4])], k217[max8(p[1], p[3])]), p[2]);
                 }
             }
             for (std::uint32_t y = 0; y < size; ++y)
             {
+                if (std::none_of(filled + y, filled + y + 5, [](bool f) { return f; }))
+                    continue;
                 const std::uint8_t* rows[5];
                 for (int d = -2; d <= 2; ++d)
                 {
                     const int yy = static_cast<int>(y) + d;
-                    rows[d + 2] = (yy < 0 || yy >= static_cast<int>(size)) ? nullptr : mask + static_cast<std::size_t>(yy) * size;
+                    rows[d + 2] = (yy < 0 || yy >= static_cast<int>(size)) ? kNoRow : mask + static_cast<std::size_t>(yy) * size;
                 }
                 std::uint8_t* out = rgba + static_cast<std::size_t>(y) * size * 4 + m;
                 for (std::uint32_t x = 0; x < size; ++x)
                 {
-                    const std::uint8_t a0 = rows[0] ? k90[rows[0][x]] : 0, a1 = rows[1] ? k217[rows[1][x]] : 0;
-                    const std::uint8_t a3 = rows[3] ? k217[rows[3][x]] : 0, a4 = rows[4] ? k90[rows[4][x]] : 0;
-                    out[static_cast<std::size_t>(x) * 4] = max8(max8(max8(a0, a1), max8(rows[2][x], a3)), a4);
+                    const std::uint8_t outer = max8(rows[0][x], rows[4][x]), inner = max8(rows[1][x], rows[3][x]);
+                    out[static_cast<std::size_t>(x) * 4] = max8(max8(k90[outer], k217[inner]), rows[2][x]);
                 }
             }
         }
@@ -1098,18 +1103,7 @@ namespace MinimapCaveMap
             if (result != 1)
                 std::memset(masks[0], 0, plane);
             for (std::size_t i = 0; i < plane; ++i)
-            {
                 rgba[i * 4 + 2] = masks[0][i];
-                rgba[i * 4 + 3] = 0;
-            }
-        }
-        else
-        {
-            for (std::size_t i = 0; i < plane; ++i)
-            {
-                rgba[i * 4 + 2] = 0;
-                rgba[i * 4 + 3] = 0;
-            }
         }
 
         // 4. zero 2 texels at the border (clamp-to-edge sampler)
