@@ -144,7 +144,8 @@ The finished layout:
         └── cave_trails\                   created by the mod: your cave trails per world
 ```
 
-To uninstall, delete `mods\minimap_mod`. The mod never touches your save games.
+To uninstall, delete `mods\minimap_mod`. It also holds `cave_trails`, your cave trails: copy that folder
+first if you want to keep them. The mod never touches your save games.
 
 ## Controls
 
@@ -318,9 +319,12 @@ SPIR-V shaders are compiled into `src/rework/minimap_shaders_spv.h` (regenerate 
 ```powershell
 git clone https://github.com/yourShika/Enshrouded-Minimap-Plus.git
 cd Enshrouded-Minimap-Plus
-.\build-release.ps1            # builds minimap_mod.dll and minimap_layer.dll (Release|x64)
-.\build-release.ps1 -Package   # ... and writes both zips (-shroudtopia, -esl) to dist\
-.\build-release.ps1 -LowPriority   # one compiler process at idle priority, while a game runs
+# builds minimap_mod.dll and minimap_layer.dll (Release|x64)
+powershell -ExecutionPolicy Bypass -File .\build-release.ps1
+# ... and writes both zips (-shroudtopia, -esl) to dist\
+powershell -ExecutionPolicy Bypass -File .\build-release.ps1 -Package
+# one compiler process at idle priority, while a game runs
+powershell -ExecutionPolicy Bypass -File .\build-release.ps1 -LowPriority
 ```
 
 Outputs: `build\x64\Release\mods\minimap_mod.dll` and `build\layer\minimap_layer.dll`. The game
@@ -447,8 +451,8 @@ entpacken). Einstellungen und Höhlenwege aus Shroudtopia werden übernommen, di
 
 1. [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) installieren (falls noch nicht
    vorhanden; getestet mit Shroudtopia 0.1.1) und das Spiel einmal damit starten.
-   Außerdem wird die Microsoft Visual C++ 2015-2022 Redistributable (x64) benötigt (auf den meisten
-   Spiele-PCs schon vorhanden).
+   Außerdem wird die aktuelle Version der Microsoft Visual C++ 2015-2022 Redistributable (x64)
+   benötigt (auf den meisten Spiele-PCs schon vorhanden).
 2. Spiel schließen und `Enshrouded-Minimap-Plus-v2.0.0-shroudtopia.zip` von der
    [Releases-Seite](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases) laden.
 3. Das Zip **in den Spielordner** entpacken (Steam: Rechtsklick auf Enshrouded > Verwalten >

@@ -9,7 +9,8 @@ nichts zu installieren.
 Du brauchst
 - Windows 10 oder 11 und die Steam-Version von Enshrouded.
 - Shroudtopia 0.1.1: https://github.com/s0t7x/shroudtopia/releases
-- Microsoft Visual C++ 2015-2022 Redistributable (x64), meist schon vorhanden.
+- Microsoft Visual C++ 2015-2022 Redistributable (x64), aktuelle Version, meist
+  schon vorhanden.
 
 Installieren
 1. Enshrouded beenden.
@@ -43,9 +44,14 @@ Mit F7 wechselst du dort sofort zur Oberfläche.
 Der Test im Spiel ist für diese Version noch offen.
 
 Entfernen
-Den Ordner mods\minimap_mod löschen. Spielstände werden nie verändert.
+Den Ordner mods\minimap_mod löschen. Darin liegt auch cave_trails mit deinen
+Höhlenwegen. Willst du sie behalten, kopiere den Ordner cave_trails vorher.
+Spielstände werden nie verändert.
 
 Zurück zu 1.0.0
+Enshrouded beenden. Die Zip-Datei von 1.0.0 von der Projektseite (Releases) in
+den Spielordner entpacken und vorhandene Dateien ersetzen. cave_trails bleibt
+erhalten.
 Höhlenwege mit sehr vielen Teilen speichert 2.0.0 in einem neuen Format. Die
 letzte Datei im alten Format liegt dann in mods\minimap_mod\cave_trails\v1.
 Kopiere sie für 1.0.0 einen Ordner höher.

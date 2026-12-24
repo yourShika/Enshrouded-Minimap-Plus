@@ -10,7 +10,8 @@ Du brauchst
 - Windows 10 oder 11 und die Steam-Version von Enshrouded.
 - Den Enshrouded Launcher und den Enshrouded Modloader. Den Modloader
   installierst du zuerst, auf demselben Weg wie dieses Paket.
-- Microsoft Visual C++ 2015-2022 Redistributable (x64), meist schon vorhanden.
+- Microsoft Visual C++ 2015-2022 Redistributable (x64), aktuelle Version, meist
+  schon vorhanden.
 
 Installieren
 1. Enshrouded beenden.

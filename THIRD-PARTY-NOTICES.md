@@ -1,7 +1,8 @@
 # Third-party notices
 
-Enshrouded Minimap Plus is released under the MIT License (see `LICENSE`). This file lists the
-work it builds on and the data it ships that is not covered by that license.
+Enshrouded Minimap Plus is released under the MIT License (see the license file, `LICENSE` or
+`...LICENSE.txt`). This file lists the work it builds on and the data it ships that is not covered by
+that license.
 
 ## Enshrouded Minimap (original project)
 
@@ -54,8 +55,8 @@ the original project, so the notice above applies to these two files as well. Th
 repository with the original project (commit `49b7fc1`, "Initial clean minimap project") and are
 kept unchanged.
 
-The Shroudtopia loader itself is not included and must be installed separately from
-https://github.com/s0t7x/shroudtopia/releases (Minimap Plus 1.0.0 is tested with Shroudtopia 0.1.1).
+The Shroudtopia loader itself is not included. Only the `-shroudtopia` package needs it (tested
+version: 0.1.1), from https://github.com/s0t7x/shroudtopia/releases.
 
 ## Game data from Enshrouded (Keen Games)
 
