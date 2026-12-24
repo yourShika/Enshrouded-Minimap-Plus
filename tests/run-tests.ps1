@@ -27,6 +27,11 @@ $Only = @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 $Exe = @($Exe | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 $exeArgs = @(if ($Exe.Count) { $Exe } else { "--no-exe" })
 
+$version = (Get-Content -LiteralPath (Join-Path $root "assets\mod.json") -Raw | ConvertFrom-Json).version
+# cl gets the version the way version.props hands it to MSBuild.
+$parts = $version -split "\."
+$versionDefines = @("/DMINIMAP_VERSION_MAJOR=$($parts[0])", "/DMINIMAP_VERSION_MINOR=$($parts[1])", "/DMINIMAP_VERSION_PATCH=$($parts[2])")
+$modDll = "build\x64\Release\mods\minimap_mod.dll"
 $cave = "cave_map", "cave_detect", "map_layers"
 # cl: sources from src\rework; msbuild: tests\<name>.vcxproj, which compiles src\dllmain.cpp.
 $tests = @(
@@ -38,6 +43,7 @@ $tests = @(
   @{ Name = "cave_map_test"; Sources = $cave; Args = @(".", "build\cave_map_test") },
   @{ Name = "cave_layout_test"; Sources = @("cave_layout") + $cave; Args = @(".") },
   @{ Name = "layer_test"; Layer = $true; Args = @() },
+  @{ Name = "entry_test"; NeedsMod = $true; Options = @("user32.lib", "version.lib"); Args = @($modDll, "build\entry_test", $version) },
   @{ Name = "tracking_test"; Project = $true; Args = @() },
   @{ Name = "markers_test"; Project = $true; Args = @() },
   @{ Name = "map_features_test"; Project = $true; Args = @() },
@@ -46,7 +52,7 @@ $tests = @(
 $gpuTests = @(
   @{ Name = "gpu_offscreen_test"; Folder = "tools"; Sources = @("gpu_minimap", "cave_layout") + $cave; BuildOnly = $true },
   @{ Name = "present_gpu_test"; Sources = @("live_fog", "live_map_markers", "live_waypoint", "live_altars", "gpu_minimap", "cave_layout") + $cave;
-    Options = @("/EHa", "/W3", "/DUNICODE", "/D_UNICODE", "user32.lib"); BuildOnly = $true }
+    Options = @("/EHa", "/W3", "/DUNICODE", "/D_UNICODE", "user32.lib") + $versionDefines; BuildOnly = $true }
 )
 if ($Only.Count) {
   $tests += $gpuTests
@@ -72,6 +78,11 @@ function Invoke-Cl([string]$ObjName, [string[]]$Arguments) {
   return $LASTEXITCODE -eq 0
 }
 
+function Invoke-MSBuild([string]$Project, [string]$Target) {
+  & $msbuild $Project /nologo /v:minimal /m:1 /nodeReuse:false "/t:$Target" /p:Configuration=Release /p:Platform=x64 | Out-Host
+  return $LASTEXITCODE -eq 0
+}
+
 Push-Location $root
 try {
   New-Item -ItemType Directory -Path "build\tests", "build\layer_test" -Force | Out-Null
@@ -80,16 +91,16 @@ try {
     $name = $test.Name
     Write-Host "== $name"
     $program = "build\tests\$name.exe"
+    if ($test.NeedsMod -and -not (Invoke-MSBuild "minimap_mod.vcxproj" "Build")) { $failed += "$name (minimap_mod.dll)"; continue }
     if ($test.Project) {
-      & $msbuild "tests\$name.vcxproj" /nologo /v:minimal /m:1 /nodeReuse:false /t:Rebuild /p:Configuration=Release /p:Platform=x64 | Out-Host
-      $built = $LASTEXITCODE -eq 0
+      $built = Invoke-MSBuild "tests\$name.vcxproj" "Rebuild"
     } elseif ($test.Layer) {
       $program = "build\layer_test\layer_test.exe"
       $built = (Invoke-Cl "layer_test_mod" @("/LD", "/DLAYER_TEST_MOD", "tests\layer_test.cpp", "/Fe:build\layer_test\minimap_mod.dll")) -and
         (Invoke-Cl "layer_test" @("tests\layer_test.cpp", "/Fe:$program"))
     } else {
       $folder = if ($test.Folder) { $test.Folder } else { "tests" }
-      $sources = @("$folder\$name.cpp") + @($test.Sources | ForEach-Object { "src\rework\$_.cpp" })
+      $sources = @("$folder\$name.cpp") + @($test.Sources | Where-Object { $_ } | ForEach-Object { "src\rework\$_.cpp" })
       $built = Invoke-Cl $name (@("/O2", "/I", "src", "/I", "tools", "/I", "include") + $sources + @("/Fe:$program") + @($test.Options | Where-Object { $_ }))
     }
     if (-not $built) { $failed += "$name (build)"; continue }

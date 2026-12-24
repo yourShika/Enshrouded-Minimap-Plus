@@ -2865,7 +2865,7 @@ namespace MinimapCaveMap
         s_uploads.fetch_add(1);
     }
 
-    void SetStorageDirectoryForTest(const std::wstring& dir)
+    void SetStorageDirectory(const std::wstring& dir)
     {
         Exclusive runtime(s_runtimeLock);
         s_storageDir = dir;

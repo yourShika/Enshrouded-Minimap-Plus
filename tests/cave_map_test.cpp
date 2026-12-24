@@ -1305,7 +1305,7 @@ namespace
         const std::wstring dir = tempRoot + L"\\runtime_trails";
         DeleteFileW((dir + L"\\local-5.bin").c_str());
         DeleteFileW((dir + L"\\local-5.bak").c_str());
-        CM::SetStorageDirectoryForTest(dir);
+        CM::SetStorageDirectory(dir);
         CM::Config config;
         config.enabled = true;
         config.save = true;
@@ -1390,7 +1390,7 @@ namespace
     {
         const std::wstring dir = tempRoot + L"\forced_trails";
         CM::ResetBrokenForTest();                           // TestRuntime ends with SetBroken
-        CM::SetStorageDirectoryForTest(dir);
+        CM::SetStorageDirectory(dir);
         CM::Config config;
         config.enabled = true;
         config.save = false;
@@ -1513,7 +1513,7 @@ namespace
         CM::ResetBrokenForTest();
         CM::SetViewModeForTest(CM::ViewMode::Auto);
         const std::wstring dir = tempRoot + L"\\config_trails";
-        CM::SetStorageDirectoryForTest(dir);
+        CM::SetStorageDirectory(dir);
         CM::UpdateContext ctx;
         ctx.renderer = "cave";
         const int oldBand = CM::BandOf(500.0f);
@@ -1611,7 +1611,7 @@ namespace
     {
         CM::ResetBrokenForTest();
         const std::wstring dir = tempRoot + L"\\retry_trails";
-        CM::SetStorageDirectoryForTest(dir);
+        CM::SetStorageDirectory(dir);
         CM::Config config;
         config.debug = true;                                // every save writes a line
         CM::SetConfig(config);
@@ -1815,7 +1815,7 @@ namespace
             run.mode = mode;
             run.dir = tempRoot + L"\\failure_trails";
             CleanDir(run.dir);
-            CM::SetStorageDirectoryForTest(run.dir);
+            CM::SetStorageDirectory(run.dir);
             CM::SetConfig(CM::Config{});
             CM::Shutdown(2000);                             // a fresh runtime (and front buffer) for the allocation count
             g_lines.clear();
@@ -1840,7 +1840,7 @@ namespace
         // marked failed (memory only), the process lives on
         CM::ResetBrokenForTest();
         const std::wstring dir = tempRoot + L"\\worker_trails";
-        CM::SetStorageDirectoryForTest(dir);
+        CM::SetStorageDirectory(dir);
         CM::SetConfig(CM::Config{});
         g_lines.clear();
         std::uint32_t t = 700000;
@@ -1879,7 +1879,7 @@ namespace
         CM::ResetBrokenForTest();
         const std::wstring dir = tempRoot + L"\\session_end_trails";
         CleanDir(dir);
-        CM::SetStorageDirectoryForTest(dir);
+        CM::SetStorageDirectory(dir);
         CM::SetConfig(CM::Config{});
         CM::Shutdown(2000);                                 // a fresh runtime: its save buffer has no capacity yet
         g_lines.clear();

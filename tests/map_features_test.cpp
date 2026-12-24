@@ -342,6 +342,69 @@ namespace
         g_modContext = previousContext;
     }
 
+    // shroudtopia.json with the block and the own loader's flat settings.json give the same settings.
+    // The config line lists every one of them; only the names of the sources differ.
+    void CheckFlatSettings()
+    {
+        static std::vector<std::string> lines;
+        const std::string settings = "{ \"position\": \"top-right\", \"toggle_key\": \"insert\", \"render_camera_fallback\": false, \"debug_logging\": true, "
+            "\"map_sample_step\": 3, \"max_icons\": 77, \"show_other_players\": false, \"show_pings\": false, \"show_waypoints\": false, "
+            "\"show_death_markers\": false, \"show_world_markers\": false, \"map_light\": 12, \"icon_style\": \"world-map\", \"heading_smoothing_ms\": 99, "
+            "\"map_style\": \"classic\", \"flame_level\": 6, \"allow_static_poi_fallback\": true, \"show_hint_markers\": false, \"animate_fog\": false, "
+            "\"minimap_size\": 130, \"hdr_white_nits\": 300, \"legacy_render_hooks\": true, \"show_pin_highlight\": false, \"pin_rim_clamp\": false, "
+            "\"pin_rim_ticks\": 7, \"show_altar_zones\": false, \"altar_zone_fallback\": 80, \"live_hooks\": false, \"debug_reveal_map\": true, "
+            "\"cave_detect_log\": false, \"cave_map\": false, \"cave_view_key\": \"home\", \"cave_world\": \"test-1\", \"cave_map_save\": false, "
+            "\"cave_layout\": \"near\", \"loot_menu_key\": \"F7\" }";
+        char folder[MAX_PATH] = {}, path[MAX_PATH] = {};
+        if (GetTempPathA(MAX_PATH, folder) == 0 || GetTempFileNameA(folder, "emc", 0, path) == 0)
+            Check(false, "temporary config file");
+        ModContext config{};
+        config.shroudtopia.config_file = path;
+        config.Log = [](const char* message) { lines.emplace_back(message); };
+        ModContext* const previousContext = g_modContext;
+        const std::string previousPath = g_shroudtopiaConfigPath;
+        g_modContext = &config;
+        g_shroudtopiaConfigPath.clear();
+        static EslHost host{};
+        const auto read = [&](const std::string& text, bool ownLoader) {
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+            lines.clear();
+            EslShim::GetState().host = ownLoader ? &host : nullptr;
+            RefreshMinimapConfig(&config, true);
+            EslShim::GetState().host = nullptr;
+            std::string line = lines.empty() ? "" : lines.back();
+            for (const char* source : { "=shroudtopia.json", "=settings.json" })
+                for (std::size_t at = line.find(source); at != std::string::npos; at = line.find(source, at))
+                    line.replace(at, std::strlen(source), "=file");
+            return line;
+        };
+        const std::string block = read("{ \"active\": true, \"mods\": { \"other\": { \"map_light\": 1 }, \"minimap_mod\": " + settings + " } }", false);
+        const std::string flat = read(settings, true);
+        const std::string withBom = read("\xEF\xBB\xBF" + settings, true);
+        std::string withoutOld = settings;
+        withoutOld.erase(withoutOld.find(", \"loot_menu_key\": \"F7\""), std::strlen(", \"loot_menu_key\": \"F7\""));
+        const std::string clean = read(withoutOld, true);
+        const std::string defaults = read("{}", true);
+        std::remove(path);
+        const std::string missing = [&]() {
+            lines.clear();
+            EslShim::GetState().host = &host;
+            RefreshMinimapConfig(&config, true);
+            EslShim::GetState().host = nullptr;
+            return lines.empty() ? std::string() : lines.back();
+        }();
+        std::cout << flat << '\n';
+        Check(flat.find("[Minimap] config | position=top-right") == 0 && flat.find("position_source=file") != std::string::npos &&
+            flat.find("cave_layout=near") != std::string::npos && block == flat && withBom == flat, "shroudtopia.json and the flat settings.json give the same settings");
+        Check(clean == flat, "without the old loot_menu_key the settings are the same");
+        Check(!defaults.empty() && defaults != flat && missing == defaults && defaults.find("position_source=default") != std::string::npos,
+            "an empty and a missing settings.json give the defaults");
+        g_shroudtopiaConfigPath = previousPath;
+        g_modContext = nullptr;
+        RefreshMinimapConfig(nullptr);                                            // back to the defaults
+        g_modContext = previousContext;
+    }
+
     void CheckKeyNames()
     {
         const std::pair<const char*, std::uint32_t> names[] = { { "F1", VK_F1 }, { " f7 ", VK_F7 }, { "F24", VK_F24 }, { "F0", 0 }, { "F25", 0 },
@@ -726,6 +789,7 @@ int main(int argc, char** argv)
         g_showHintMarkers && g_animateFog && !g_debugRevealMap, "Pergament defaults: pergament style, all shroud blue, no static POIs");
     CheckKeyNames();
     CheckOldMenuKey();
+    CheckFlatSettings();
     CheckConfigFile();
     CheckCaveMapConfig();
     CheckCaveLayoutService();

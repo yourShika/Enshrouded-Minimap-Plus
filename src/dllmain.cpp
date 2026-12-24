@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "live_markers.h"
+#include "module_entry.h"
+#include "version.h"
 #include "rework/exe_image.h"
 #include "rework/map_coords.h"
 #include "rework/live_fog.h"
@@ -19,6 +21,7 @@
 #include "rework/local_player_layout.h"
 
 #include <shroudtopia.h>
+#include "../sdk/esl_shroudtopia_shim.h"
 #include <memory_utils.h>
 
 #include <algorithm>
@@ -1222,7 +1225,7 @@ namespace
     ModMetaData g_metaData = {
         "minimap_mod",
         "Minimap Plus: in-game minimap with live markers and cave map for Enshrouded.",
-        "1.0.0",
+        MINIMAP_VERSION_STRING,
         "elxokker, Nick Herks, yourShika",
         "0.0.3",
         true,
@@ -1407,6 +1410,8 @@ namespace
     DWORD g_lastRenderCameraScanTick = 0;
     std::string g_gameLogPath;
     std::string g_shroudtopiaConfigPath;
+    bool g_claimed = false;                                   // host thread: EslClaimMod gave this copy the id
+    bool g_passive = false;                                   // host thread: another copy runs, do nothing
 
     enum class MinimapPlacement : int
     {
@@ -1437,15 +1442,25 @@ namespace
 
     bool TryInstallVulkanTableHooks(uintptr_t table);
     void RestoreVulkanTableHooks();
-    struct MinimapConfigFile                                  // shroudtopia.json as of one read
+    // The settings file as of one read: shroudtopia.json with the block "minimap_mod", or the flat
+    // settings.json of the own loader, where the whole object is the block.
+    struct MinimapConfigFile
     {
-        std::string path, text;
-        std::size_t blockStart = 0, blockEnd = 0;             // the minimap_mod object in text
+        std::string text;
+        const char* source = "";
+        std::size_t blockStart = 0, blockEnd = 0;             // the settings object in text
         bool valid = false;
     };
     MinimapConfigFile ReadMinimapConfigFile(ModContext* modContext);
     bool TryReadMinimapConfigString(const MinimapConfigFile& file, const char* key, std::string& outValue, std::string& outSource);
     void LogRendererThrottled(const std::string& message);
+
+    // Log lines name files without their folder (it can contain the user's name).
+    std::string FileNameOf(const std::string& path)
+    {
+        const std::size_t slash = path.find_last_of("\\/");
+        return slash == std::string::npos ? path : path.substr(slash + 1);
+    }
 
     void Log(const std::string& message)
     {
@@ -1908,15 +1923,6 @@ namespace
         }
     }
 
-    bool ReadMarkerVisibility(ModContext* modContext, const MinimapConfigFile& file, const char* key)
-    {
-        std::string value = "true", source;
-        if (!TryReadMinimapConfigString(file, key, value, source) &&
-            modContext != nullptr && modContext->config.GetString)
-            value = modContext->config.GetString("minimap_mod", key, value);
-        return ParseConfigBoolean(value, true);
-    }
-
     // altar_zone_fallback: allowed edges 0 (off) / 40 / 80 / 120 / 160 m; anything else rounds
     // to the nearest (values above 160 clamp to 160, unparsable text means off).
     int ParseAltarZoneFallback(const std::string& value)
@@ -1928,67 +1934,33 @@ namespace
     void RefreshMinimapConfig(ModContext* modContext, bool forceLog = false)
     {
         const MinimapConfigFile file = ReadMinimapConfigFile(modContext); // one read for all keys
-        std::string configuredPosition = "bottom-right";
-        std::string positionSource = "default";
-        if (!TryReadMinimapConfigString(file, "position", configuredPosition, positionSource) &&
-            modContext != nullptr && modContext->config.GetString)
-        {
-            configuredPosition = modContext->config.GetString("minimap_mod", "position", configuredPosition);
-            positionSource = "shroudtopia_config_api";
-        }
-
-        std::string configuredToggleKey = "F10";
-        std::string toggleKeySource = "default";
-        if (!TryReadMinimapConfigString(file, "toggle_key", configuredToggleKey, toggleKeySource) &&
-            modContext != nullptr && modContext->config.GetString)
-        {
-            configuredToggleKey = modContext->config.GetString("minimap_mod", "toggle_key", configuredToggleKey);
-            toggleKeySource = "shroudtopia_config_api";
-        }
-
-        std::string configuredRenderFallback = "true";
-        std::string renderFallbackSource = "default";
-        if (!TryReadMinimapConfigString(file, "render_camera_fallback", configuredRenderFallback, renderFallbackSource) &&
-            modContext != nullptr && modContext->config.GetString)
-        {
-            configuredRenderFallback = modContext->config.GetString("minimap_mod", "render_camera_fallback", configuredRenderFallback);
-            renderFallbackSource = "shroudtopia_config_api";
-        }
-
-        std::string configuredDebugLogging = "false";
-        std::string debugLoggingSource = "default";
-        if (!TryReadMinimapConfigString(file, "debug_logging", configuredDebugLogging, debugLoggingSource) &&
-            modContext != nullptr && modContext->config.GetString)
-        {
-            configuredDebugLogging = modContext->config.GetString("minimap_mod", "debug_logging", configuredDebugLogging);
-            debugLoggingSource = "shroudtopia_config_api";
-        }
-
-        std::string configuredMapSampleStep = "2";
-        std::string mapSampleStepSource = "default";
-        if (!TryReadMinimapConfigString(file, "map_sample_step", configuredMapSampleStep, mapSampleStepSource) &&
-            modContext != nullptr && modContext->config.GetString)
-        {
-            configuredMapSampleStep = modContext->config.GetString("minimap_mod", "map_sample_step", configuredMapSampleStep);
-            mapSampleStepSource = "shroudtopia_config_api";
-        }
-
-        std::string configuredMaxIcons = "64";
-        std::string maxIconsSource = "default";
-        if (!TryReadMinimapConfigString(file, "max_icons", configuredMaxIcons, maxIconsSource) &&
-            modContext != nullptr && modContext->config.GetString)
-        {
-            configuredMaxIcons = modContext->config.GetString("minimap_mod", "max_icons", configuredMaxIcons);
-            maxIconsSource = "shroudtopia_config_api";
-        }
-
-        std::string configuredMapLight = "55", configuredSmoothing = "55", ignoredSource;
-        std::string configuredIconStyle = "original";
-        const auto readOption = [&](const char* key, std::string& value) {
-            if (!TryReadMinimapConfigString(file, key, value, ignoredSource) &&
-                modContext != nullptr && modContext->config.GetString)
+        // Missing keys: the loader's config API (the own loader has none), then the default.
+        const bool hostConfig = EslShim::Host() == nullptr && modContext != nullptr && modContext->config.GetString;
+        const auto readOption = [&](const char* key, std::string& value, std::string* source = nullptr) {
+            std::string from = "default";
+            if (!TryReadMinimapConfigString(file, key, value, from) && hostConfig)
+            {
                 value = modContext->config.GetString("minimap_mod", key, value);
+                from = "shroudtopia_config_api";
+            }
+            if (source != nullptr)
+                *source = from;
         };
+        const auto readFlag = [&](const char* key) {
+            std::string value = "true";
+            readOption(key, value);
+            return ParseConfigBoolean(value, true);
+        };
+        std::string configuredPosition = "bottom-right", configuredToggleKey = "F10", configuredRenderFallback = "true";
+        std::string configuredDebugLogging = "false", configuredMapSampleStep = "2", configuredMaxIcons = "64";
+        std::string positionSource, toggleKeySource, renderFallbackSource, debugLoggingSource, mapSampleStepSource, maxIconsSource;
+        readOption("position", configuredPosition, &positionSource);
+        readOption("toggle_key", configuredToggleKey, &toggleKeySource);
+        readOption("render_camera_fallback", configuredRenderFallback, &renderFallbackSource);
+        readOption("debug_logging", configuredDebugLogging, &debugLoggingSource);
+        readOption("map_sample_step", configuredMapSampleStep, &mapSampleStepSource);
+        readOption("max_icons", configuredMaxIcons, &maxIconsSource);
+        std::string configuredMapLight = "55", configuredSmoothing = "55", configuredIconStyle = "original";
         readOption("map_light", configuredMapLight);
         readOption("heading_smoothing_ms", configuredSmoothing);
         readOption("icon_style", configuredIconStyle);
@@ -2068,7 +2040,7 @@ namespace
         const int mapLight = ParseConfigInteger(configuredMapLight, 55, 0, 100);
         const int smoothing = ParseConfigInteger(configuredSmoothing, 55, 0, 250);
         const bool worldMapStyle = configuredIconStyle != "original";
-        const bool showWorld = ReadMarkerVisibility(modContext, file, "show_world_markers");
+        const bool showWorld = readFlag("show_world_markers");
         const int previousLight = g_minimapMapLight.exchange(mapLight);
         const int previousSmoothing = g_headingSmoothingMs.exchange(smoothing);
         const bool previousStyle = g_worldMapIconStyle.exchange(worldMapStyle);
@@ -2115,10 +2087,10 @@ namespace
         g_hookTimingEnabled.store(debugLogging, std::memory_order_relaxed);
         const int previousMapSampleStep = g_minimapMapSampleStep.exchange(mapSampleStep);
         const int previousMaxIcons = g_minimapMaxDrawnPoints.exchange(maxIcons);
-        const bool showPlayers = ReadMarkerVisibility(modContext, file, "show_other_players");
-        const bool showPings = ReadMarkerVisibility(modContext, file, "show_pings");
-        const bool showWaypoints = ReadMarkerVisibility(modContext, file, "show_waypoints");
-        const bool showDeaths = ReadMarkerVisibility(modContext, file, "show_death_markers");
+        const bool showPlayers = readFlag("show_other_players");
+        const bool showPings = readFlag("show_pings");
+        const bool showWaypoints = readFlag("show_waypoints");
+        const bool showDeaths = readFlag("show_death_markers");
         const bool previousDeaths = g_showDeathMarkers.exchange(showDeaths);
         const bool previousPlayers = g_showOtherPlayers.exchange(showPlayers);
         const bool previousPings = g_showPings.exchange(showPings);
@@ -2844,18 +2816,10 @@ namespace
         return std::string(modulePath) + "shroudtopia.json";
     }
 
-    bool TryFindJsonObjectBlock(const std::string& text, const char* key, std::size_t& outStart, std::size_t& outEnd)
+    // The first object at or after `from`.
+    bool TryFindJsonObject(const std::string& text, std::size_t from, std::size_t& outStart, std::size_t& outEnd)
     {
-        const std::string keyToken = std::string("\"") + key + "\"";
-        const std::size_t keyPos = text.find(keyToken);
-        if (keyPos == std::string::npos)
-            return false;
-
-        const std::size_t colon = text.find(':', keyPos + keyToken.size());
-        if (colon == std::string::npos)
-            return false;
-
-        const std::size_t openBrace = text.find('{', colon + 1);
+        const std::size_t openBrace = text.find('{', from);
         if (openBrace == std::string::npos)
             return false;
 
@@ -2893,6 +2857,20 @@ namespace
         }
 
         return false;
+    }
+
+    bool TryFindJsonObjectBlock(const std::string& text, const char* key, std::size_t& outStart, std::size_t& outEnd)
+    {
+        const std::string keyToken = std::string("\"") + key + "\"";
+        const std::size_t keyPos = text.find(keyToken);
+        if (keyPos == std::string::npos)
+            return false;
+
+        const std::size_t colon = text.find(':', keyPos + keyToken.size());
+        if (colon == std::string::npos)
+            return false;
+
+        return TryFindJsonObject(text, colon + 1, outStart, outEnd);
     }
 
     bool TryFindJsonStringValue(const std::string& text, std::size_t start, std::size_t end, const char* key, std::string& outValue)
@@ -2955,9 +2933,12 @@ namespace
     MinimapConfigFile ReadMinimapConfigFile(ModContext* modContext)
     {
         MinimapConfigFile file;
-        file.path = ResolveShroudtopiaConfigPath(modContext);
-        file.valid = !file.path.empty() && ReadWholeTextFile(file.path, file.text) &&
-            TryFindJsonObjectBlock(file.text, "minimap_mod", file.blockStart, file.blockEnd);
+        const bool flat = EslShim::Host() != nullptr;
+        file.source = flat ? "settings.json" : "shroudtopia.json";
+        const std::string path = ResolveShroudtopiaConfigPath(modContext);
+        file.valid = !path.empty() && ReadWholeTextFile(path, file.text) &&
+            (flat ? TryFindJsonObject(file.text, 0, file.blockStart, file.blockEnd) :
+                TryFindJsonObjectBlock(file.text, "minimap_mod", file.blockStart, file.blockEnd));
         return file;
     }
 
@@ -2971,7 +2952,7 @@ namespace
             return false;
 
         outValue = value;
-        outSource = file.path;
+        outSource = file.source;
         return true;
     }
 
@@ -6490,7 +6471,7 @@ namespace
             {
                 std::ostringstream oss;
                 oss << "[Minimap] loaded real Embervale map texture"
-                    << " | path=" << path
+                    << " | file=" << FileNameOf(path)
                     << " | size=" << g_realMap.width << "x" << g_realMap.height
                     << " | source=UiMapResource 01bcbd07-bdbf-41c0-9999-5d58fb1a3aa1";
                 Log(oss.str());
@@ -6597,7 +6578,7 @@ namespace
             {
                 std::ostringstream oss;
                 oss << "[Minimap] loaded real Embervale POI catalog"
-                    << " | path=" << path
+                    << " | file=" << FileNameOf(path)
                     << " | count=" << g_staticPois.pois.size()
                     << " | source=SceneResource/MapMarker asset extraction";
                 Log(oss.str());
@@ -6805,7 +6786,7 @@ namespace
             {
                 std::ostringstream oss;
                 oss << "[Minimap] loaded real map marker icon atlas"
-                    << " | path=" << path
+                    << " | file=" << FileNameOf(path)
                     << " | count=" << g_minimapIcons.icons.size()
                     << " | source=MapMarkerRegistryResource/UiTextureResource";
                 Log(oss.str());
@@ -6872,7 +6853,7 @@ namespace
             {
                 std::ostringstream oss;
                 oss << "[Minimap] loaded premium player arrow"
-                    << " | path=" << path
+                    << " | file=" << FileNameOf(path)
                     << " | size=" << g_playerArrow.width << "x" << g_playerArrow.height;
                 Log(oss.str());
                 return;
@@ -7233,7 +7214,7 @@ namespace
 
                 std::ostringstream oss;
                 oss << "[Minimap] loaded raster minimap frame"
-                    << " | path=" << path
+                    << " | file=" << FileNameOf(path)
                     << " | size=" << g_minimapFrame.width << "x" << g_minimapFrame.height
                     << " | colors=" << g_minimapFrame.groups.size()
                     << " | runs=" << runCount;
@@ -10135,15 +10116,6 @@ namespace
         }
     }
 
-    // The Vulkan layer keeps function pointers into this module for ever, so it must never leave
-    // the process, whatever loader calls FreeLibrary.
-    bool PinOwnModule()
-    {
-        HMODULE module = nullptr;
-        return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-            reinterpret_cast<LPCWSTR>(&PinOwnModule), &module) != FALSE;
-    }
-
     // Host thread. A worker that does not stop in time is left to finish: the module stays
     // pinned, and with the capture off its ticks read nothing.
     void StopFogWorker()
@@ -10159,6 +10131,48 @@ namespace
 // folder.
 namespace MinimapPlus
 {
+    // Only one copy of the mod may run in a process, whatever loader started it. The claim is kept
+    // until the process ends, so a second Load of the same copy goes on.
+    bool ClaimProcess()
+    {
+        if (!g_claimed)
+            g_claimed = ModuleEntry::IsFirstModuleOfItsName(ModuleEntry::OwnModule()) && EslClaimMod(L"minimap_mod") != 0;
+        return g_claimed;
+    }
+
+    struct ModStatus
+    {
+        int32_t code = -1;
+        const char* text = "";
+    };
+
+    // What the launcher shows. No umlauts in the texts: this file is not compiled as UTF-8.
+    ModStatus DescribeStatus()
+    {
+        if (!g_directCameraTrackingSupported && !HasFreshPlayerPosition())
+            return { ESL_STATUS_UNSUPPORTED, "Diese Spielversion wird nicht erkannt. Die Minimap bleibt aus." };
+        if (g_minimapPresentDisabled.load())
+            return { ESL_STATUS_LIMITED, "Die Minimap wird nach einem Grafikfehler nicht mehr gezeichnet. Bitte das Spiel neu starten." };
+        if (!HasFreshPlayerPosition())
+            return { ESL_STATUS_WAITING, "Wartet auf eine Welt." };
+        if (!g_layerBridgeLogged.load())
+            return { ESL_STATUS_LIMITED, "Die Minimap kann nicht zeichnen. Bitte das Paket neu installieren." };
+        if (g_liveHooksLoaded && (g_fogRevealHook == nullptr || g_clearMapMarkersHook == nullptr))
+            return { ESL_STATUS_LIMITED, "Ein Teil der Karte (Nebel oder Symbole) passt nicht zu dieser Spielversion." };
+        return { ESL_STATUS_ACTIVE, "Die Minimap ist aktiv." };
+    }
+
+    // Update thread; sends a status only when it changes. Does nothing under Shroudtopia.
+    void PublishStatus()
+    {
+        static ModStatus last;
+        const ModStatus status = DescribeStatus();
+        if (EslShim::Host() == nullptr || (status.code == last.code && std::strcmp(status.text, last.text) == 0))
+            return;
+        last = status;
+        EslShim::SetStatus(status.code, status.text);
+    }
+
     class MinimapMod : public Mod
     {
     public:
@@ -10170,9 +10184,20 @@ namespace MinimapPlus
                 return;
             }
 
+            if (!ClaimProcess())
+            {
+                modContext->Log("[Minimap] another copy of this mod is already loaded; this one stays off");
+                EslShim::MarkDuplicate();
+                g_passive = true;
+                loaded = true;
+                return;
+            }
+
             g_modContext = modContext;
-            if (!PinOwnModule())
+            if (!ModuleEntry::PinModule())
                 Log("[Minimap] the module could not be pinned");
+            if (EslShim::Host() != nullptr)
+                MinimapCaveMap::SetStorageDirectory(std::wstring(EslShim::Host()->data_dir) + L"\\cave_trails");
             g_shroudtopiaConfigPath = ResolveShroudtopiaConfigPath(modContext);
             RefreshMinimapConfig(modContext, true);
             g_exeBase = reinterpret_cast<uintptr_t>(GetModuleHandle(nullptr));
@@ -10351,6 +10376,11 @@ namespace MinimapPlus
 
         void Unload(ModContext* modContext) override
         {
+            if (g_passive)
+            {
+                loaded = false;
+                return;
+            }
             StopFogWorker();
             // Section 4: stop the capture, remove the hooks, reset, then the renderer.
             MinimapFog::SetCaptureEnabled(false);
@@ -10476,6 +10506,9 @@ namespace MinimapPlus
 
         void Activate(ModContext* modContext) override
         {
+            active = true;
+            if (g_passive)
+                return;
             RefreshMinimapConfig(modContext, true);
             ActivateHook(g_playerCameraTransformHook);
             // Captures only run behind an active hook; both default to off in the modules.
@@ -10490,7 +10523,6 @@ namespace MinimapPlus
             g_debugForceFrame.store(forceFrame == "true" || forceFrame == "1");
             // The Vulkan layer bridge draws even when every game hook failed.
             g_modActivated.store(true);
-            active = true;
 
             const char* markerState = g_clearMapMarkersHook == nullptr ? "missing" :
                 (g_clearMapMarkersHook->active ? "active" : "failed");
@@ -10511,6 +10543,9 @@ namespace MinimapPlus
 
         void Deactivate(ModContext* modContext) override
         {
+            active = false;
+            if (g_passive)
+                return;
             g_modActivated.store(false);
             StopFogWorker();
             // Section 4: stop the capture, remove the hooks, reset, then the renderer.
@@ -10560,14 +10595,13 @@ namespace MinimapPlus
                 std::lock_guard<std::mutex> lock(g_playerPositionMutex);
                 g_playerPosition = {};
             }
-            active = false;
             ClearLiveMarkers();
             modContext->Log("[Minimap] deactivated");
         }
 
         void Update(ModContext* modContext) override
         {
-            if (active)
+            if (active && !g_passive)
             {
                 PollMinimapConfig(modContext);
                 UpdateMinimapHotkeys();
@@ -10575,6 +10609,7 @@ namespace MinimapPlus
                 ServiceCaveDetect(GetTickCount());
                 TimedFogTick(GetTickCount());
                 LogHookTimingIfDue(GetTickCount());
+                PublishStatus();
             }
         }
 
@@ -10590,6 +10625,21 @@ using MinimapPlus::MinimapMod;
 extern "C" __declspec(dllexport) Mod* CreateModInstance()
 {
     return new MinimapMod();
+}
+
+namespace
+{
+    Mod* OwnLoaderMod()
+    {
+        static MinimapMod mod;
+        return &mod;
+    }
+}
+
+// Entry point for the Enshrouded Modloader (sdk/esl_sdk.h).
+extern "C" __declspec(dllexport) std::int32_t EslModOpen(const EslHost* host, EslMod* out)
+{
+    return EslShim::Open(host, out, ESL_SIDE_CLIENT, &OwnLoaderMod, 500);
 }
 
 // Entry points for minimap_layer.dll, the implicit Vulkan layer that replaces the
@@ -10671,23 +10721,14 @@ extern "C" __declspec(dllexport) void EmbervaleMinimap_OnDevice(void* device, co
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 {
-    // Shroudtopia loads mods before the game creates its Vulkan instance, so the
-    // layer manifest next to this DLL can be added for this process only.
+    // Both loaders load mods before the game creates its Vulkan instance, so the layer manifest
+    // next to this DLL can be added for this process only.
     if (reason == DLL_PROCESS_ATTACH)
     {
-        wchar_t path[MAX_PATH] = {};
-        if (GetModuleFileNameW(module, path, MAX_PATH) != 0)
-        {
-            if (wchar_t* slash = wcsrchr(path, L'\\'))
-                *slash = L'\0';
-
-            wchar_t existing[4096] = {};
-            const DWORD length = GetEnvironmentVariableW(L"VK_ADD_IMPLICIT_LAYER_PATH", existing, 4096);
-            std::wstring value = path;
-            if (length != 0 && length < 4096)
-                value = std::wstring(existing) + L";" + path;
-            SetEnvironmentVariableW(L"VK_ADD_IMPLICIT_LAYER_PATH", value.c_str());
-        }
+        const std::wstring path = ModuleEntry::ModulePath(module);
+        const std::size_t slash = path.find_last_of(L'\\');
+        if (slash != std::wstring::npos)
+            ModuleEntry::AppendFolderVariable(L"VK_ADD_IMPLICIT_LAYER_PATH", path.substr(0, slash));
     }
     return TRUE;
 }

@@ -1,0 +1,39 @@
+Enshrouded Minimap Plus @VERSION@ - Paket für den Enshrouded Modloader
+================================================================
+
+Was ist das?
+Eine Minimap direkt im Spielbild: Pergamentkarte, Nebel, Symbole der Weltkarte,
+dein markierter Punkt und eine Höhlenansicht. Mitspieler und Server brauchen
+nichts zu installieren.
+
+Installieren
+1. Enshrouded beenden.
+2. Den Enshrouded Launcher öffnen.
+3. "Paket installieren" wählen und diese Zip-Datei auswählen. Nicht entpacken.
+4. Das Spiel im Launcher mit einem Profil starten, in dem die Minimap an ist.
+
+Hattest du die Minimap schon mit Shroudtopia benutzt? Der Launcher übernimmt
+deine Einstellungen und deine Höhlenwege. Die alten Dateien bleiben liegen.
+Es darf immer nur eine Minimap laufen. Ist die alte Version noch aktiv, zeigt
+der Launcher einen Konflikt.
+
+Tasten
+  F10 oder * (Ziffernblock)   Minimap ein und aus
+  + und -                     Zoom
+  F7                          Höhlenansicht: Automatik, Oberfläche, Höhle
+Die Tasten wirken nur, solange das Spiel im Vordergrund ist.
+
+Einstellungen
+Im Launcher bei der Minimap auf "Einstellungen". Fast alles wirkt sofort.
+
+Entfernen
+Im Launcher bei der Minimap auf "Entfernen". Spielstände werden nie verändert.
+
+Probleme
+Der Launcher zeigt bei jedem Mod, ob er läuft und was sonst los ist.
+Projektseite: https://github.com/yourShika/Enshrouded-Minimap-Plus
+
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Die Kartendaten
+stammen aus den Spieldateien und gehören Keen Games (siehe
+THIRD-PARTY-NOTICES.md). Quelltext: MIT-Lizenz (siehe LICENSE.txt).
+Nutzung auf eigene Gefahr.

@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "id": "minimap_mod",
+  "name": "Enshrouded Minimap Plus",
+  "version": "@VERSION@",
+  "authors": [
+    "elxokker",
+    "Nick Herks",
+    "yourShika"
+  ],
+  "license": "MIT",
+  "description": {
+    "de": "Minimap im Spielbild mit Pergamentkarte, Symbolen der Weltkarte und Höhlenansicht."
+  },
+  "stability": "stable",
+  "sides": [
+    "client"
+  ],
+  "entry": {
+    "type": "esl-c",
+    "file": "minimap_mod.dll"
+  },
+  "abi": 1,
+  "loader": ">=0.9.0 <2.0.0",
+  "game": {
+    "tested": [
+      "27410447"
+    ],
+    "policy": "warn"
+  },
+  "requires": [],
+  "optional": [],
+  "conflicts": [
+    {
+      "id": "loot_mod",
+      "version": "<2.0.0",
+      "reason": "Loot Magnet 1.x braucht die alte Minimap 1.x. Bitte auf 2.0.0 aktualisieren."
+    }
+  ],
+  "groups": [
+    "hud-minimap"
+  ],
+  "replaces": [
+    {
+      "loader": "shroudtopia",
+      "id": "minimap_mod"
+    }
+  ],
+  "counterpart": {
+    "required": false,
+    "note": {
+      "de": "Mitspieler brauchen nichts zu installieren."
+    }
+  },
+  "imports": [
+    {
+      "kind": "json-block",
+      "from": "shroudtopia.json",
+      "pointer": "/mods/minimap_mod",
+      "to": "config/settings.json"
+    },
+    {
+      "kind": "dir",
+      "from": "mods/minimap_mod/cave_trails",
+      "to": "data/cave_trails"
+    }
+  ],
+  "settings": "esl.settings.json",
+  "panels": [],
+  "files": {}
+}

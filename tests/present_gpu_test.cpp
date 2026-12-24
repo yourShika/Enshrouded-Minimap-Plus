@@ -231,7 +231,7 @@ namespace
         std::printf("cave view\n");
         CreateDirectoryA((outDir + "\\cave").c_str(), nullptr);
         const std::string trails = outDir + "\\cave\\trails";
-        MinimapCaveMap::SetStorageDirectoryForTest(std::wstring(trails.begin(), trails.end()));
+        MinimapCaveMap::SetStorageDirectory(std::wstring(trails.begin(), trails.end()));
         g_mapStylePergament = true;
         g_hdrWhiteNits = 250;
         MinimapCaveMap::Config config;

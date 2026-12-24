@@ -20,6 +20,7 @@
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <Import Project="..\version.props" />
   <PropertyGroup>
     <OutDir>$(MSBuildProjectDirectory)\..\build\tests\</OutDir>
     <IntDir>$(MSBuildProjectDirectory)\..\build\obj\tracking_test\</IntDir>

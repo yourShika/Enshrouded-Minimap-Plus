@@ -8,6 +8,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -LowPrio
 ```
 
 Without `-Exe <copies of enshrouded.exe>` the fog, markers and marks tests run with `--no-exe`.
+The GPU tests are only built, and only when `-Only` names them.
+
+`entry_test` loads the built `minimap_mod.dll` the way both loaders do: exports, version, layer path,
+settings file, claim, second copies and pin. `build-release.ps1` runs it, too.
 
 ## Pergament rework modules (no game needed)
 

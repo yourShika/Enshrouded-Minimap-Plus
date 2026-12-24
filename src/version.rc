@@ -1,0 +1,36 @@
+// Version resource of minimap_mod.dll and minimap_layer.dll (MINIMAP_LAYER_RESOURCE).
+#include <winver.h>
+#include "version.h"
+
+#ifdef MINIMAP_LAYER_RESOURCE
+#define FILE_NAME "minimap_layer.dll"
+#define FILE_TEXT "Enshrouded Minimap Plus, Vulkan layer"
+#else
+#define FILE_NAME "minimap_mod.dll"
+#define FILE_TEXT "Enshrouded Minimap Plus"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION MINIMAP_VERSION_MAJOR, MINIMAP_VERSION_MINOR, MINIMAP_VERSION_PATCH, 0
+PRODUCTVERSION MINIMAP_VERSION_MAJOR, MINIMAP_VERSION_MINOR, MINIMAP_VERSION_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", FILE_TEXT
+            VALUE "FileVersion", MINIMAP_VERSION_STRING
+            VALUE "InternalName", FILE_NAME
+            VALUE "LegalCopyright", "MIT License, elxokker, Nick Herks, yourShika"
+            VALUE "OriginalFilename", FILE_NAME
+            VALUE "ProductName", "Enshrouded Minimap Plus"
+            VALUE "ProductVersion", MINIMAP_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

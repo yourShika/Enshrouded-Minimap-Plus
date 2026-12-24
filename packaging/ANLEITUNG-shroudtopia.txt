@@ -1,0 +1,47 @@
+Enshrouded Minimap Plus @VERSION@ - Paket für Shroudtopia
+===================================================
+
+Was ist das?
+Eine Minimap direkt im Spielbild: Pergamentkarte, Nebel, Symbole der Weltkarte,
+dein markierter Punkt und eine Höhlenansicht. Mitspieler und Server brauchen
+nichts zu installieren.
+
+Du brauchst
+- Windows 10 oder 11 und die Steam-Version von Enshrouded.
+- Shroudtopia 0.1.1: https://github.com/s0t7x/shroudtopia/releases
+- Microsoft Visual C++ 2015-2022 Redistributable (x64), meist schon vorhanden.
+
+Installieren
+1. Enshrouded beenden.
+2. Diese Zip-Datei in den Spielordner entpacken (Steam: Rechtsklick auf
+   Enshrouded, Verwalten, Lokale Dateien durchsuchen). Vorhandene Dateien
+   ersetzen. Der Ordner mods\minimap_mod\cave_trails mit deinen Höhlenwegen
+   bleibt erhalten.
+3. Das Spiel starten.
+
+Tasten
+  F10 oder * (Ziffernblock)   Minimap ein und aus
+  + und -                     Zoom
+  F7                          Höhlenansicht: Automatik, Oberfläche, Höhle
+Die Tasten wirken nur, solange das Spiel im Vordergrund ist.
+
+Einstellungen
+In shroudtopia.json im Spielordner, Abschnitt "mods", "minimap_mod". Die
+Vorgaben stehen in mods\minimap_mod\mod.json.
+
+Entfernen
+Den Ordner mods\minimap_mod löschen. Spielstände werden nie verändert.
+
+Zurück zu 1.0.0
+Höhlenwege mit sehr vielen Teilen speichert 2.0.0 in einem neuen Format. Die
+letzte Datei im alten Format liegt dann in mods\minimap_mod\cave_trails\v1.
+Kopiere sie für 1.0.0 einen Ordner höher.
+
+Probleme
+Protokoll: shroudtopia.log im Spielordner, Zeilen mit [Minimap].
+Projektseite: https://github.com/yourShika/Enshrouded-Minimap-Plus
+
+Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Die Kartendaten
+stammen aus den Spieldateien und gehören Keen Games (siehe
+Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md). Quelltext: MIT-Lizenz (siehe
+Enshrouded-Minimap-Plus-LICENSE.txt). Nutzung auf eigene Gefahr.

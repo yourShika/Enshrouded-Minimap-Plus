@@ -1,4 +1,4 @@
-Enshrouded Minimap Plus 1.0.0
+Enshrouded Minimap Plus 2.0.0
 =============================
 
 In-game minimap for Enshrouded: parchment map with live fog of war, world-map
@@ -35,10 +35,8 @@ The folder must look like this:
       embervale_*.rgba / .bin / .u16 / .spv / .json   (map data)
       src\mod.lua
 
-Enshrouded-Minimap-Plus-LICENSE.txt,
-Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md and this
-Enshrouded-Minimap-Plus-INSTALL.txt are not needed by the game; keep or delete
-them.
+The files Enshrouded-Minimap-Plus-* (this guide, the German guide ANLEITUNG,
+license and notices) are not needed by the game; keep or delete them.
 
 Keys
 ----

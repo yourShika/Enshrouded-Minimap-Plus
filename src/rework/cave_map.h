@@ -471,8 +471,10 @@ namespace MinimapCaveMap
     bool CopyRasterIfNewer(std::uint64_t& version, RasterSink sink, void* ctx);
     void NoteUpload();                                      // summary counter (present thread)
 
+    // The cave_trails folder itself. Without a call: next to the DLL. Before the first Update.
+    void SetStorageDirectory(const std::wstring& dir);
+
     // Tests.
-    void SetStorageDirectoryForTest(const std::wstring& dir);  // the cave_trails folder itself
     std::wstring StorageDirectory();                         // "" until resolved
     void InjectForTest(const Sample* samples, std::size_t count);   // bypasses the detector ring
     void SetViewModeForTest(ViewMode mode);
