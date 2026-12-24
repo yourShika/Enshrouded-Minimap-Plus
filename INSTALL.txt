@@ -7,7 +7,8 @@ Project page: https://github.com/yourShika/Enshrouded-Minimap-Plus
 
 Requirements
 ------------
-- Windows 10/11 64-bit, Steam version of Enshrouded (tested on build 27234833).
+- Windows 10/11 64-bit, Steam version of Enshrouded. Made for build 27410447;
+  the offline tests pass, the test in the game is still open.
 - The Shroudtopia mod loader in the game folder (winmm.dll and shroudtopia.dll
   next to enshrouded.exe), tested with Shroudtopia 0.1.1. Download:
   https://github.com/s0t7x/shroudtopia/releases

@@ -19,6 +19,9 @@ Installieren
    bleibt erhalten.
 3. Das Spiel starten.
 
+Das Menü auf F9 gehört nicht mehr zur Minimap. Aktualisiere den Mod, der es
+benutzt, ebenfalls auf Version 2.0.0.
+
 Tasten
   F10 oder * (Ziffernblock)   Minimap ein und aus
   + und -                     Zoom
@@ -31,8 +34,13 @@ Vorgaben stehen in mods\minimap_mod\mod.json.
 
 Höhlen
 In einer Höhle zeigt die Karte alle Etagen gleichzeitig: deine hell, die anderen
-dunkler. Unter freiem Himmel kommt die normale Karte nach höchstens 2 Sekunden
-zurück. Der Test im Spiel ist für diese Version noch offen.
+dunkler. Draußen auf offenem Gelände kommt die normale Karte nach höchstens
+2 Sekunden zurück. An zwei Stellen dauert es länger:
+- am Hang direkt neben dem Höhleneingang etwa 4 bis 5 Sekunden,
+- in Schluchten und offenen Ruinen, die tiefer als das Gelände ringsum liegen,
+  etwa 10 Sekunden, und nur, wenn du dabei läufst.
+Mit F7 wechselst du dort sofort zur Oberfläche.
+Der Test im Spiel ist für diese Version noch offen.
 
 Entfernen
 Den Ordner mods\minimap_mod löschen. Spielstände werden nie verändert.

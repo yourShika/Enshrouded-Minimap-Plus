@@ -146,6 +146,74 @@ namespace
         return skips;
     }
 
+    // A present that is already past the "activated" check when the mod is deactivated.
+    void CheckDeactivateDuringPresent()
+    {
+        static MinimapMod mod;
+        static ModContext context;
+        context.Log = [](const char*) {};
+        g_modContext = &context;
+        const DesktopSource desktop = g_desktop;
+        g_desktop.cursorVisible = [] { return false; };
+        g_desktop.inFront = [] {                         // the last call before the renderer lock
+            if (g_modActivated.load())
+                mod.Deactivate(&context);
+            return true;
+        };
+        g_debugForceFrame = true;
+        VkSwapchainCreateInfoKHR info{};
+        info.minImageCount = 2; info.imageFormat = 44; info.imageExtent.width = 1920; info.imageExtent.height = 1080;
+        void* swapchain = reinterpret_cast<void*>(0xB00);
+        EmbervaleMinimap_OnSwapchain(reinterpret_cast<void*>(1), &info, swapchain);
+        const std::uint32_t image = 0;
+        VkPresentInfoKHR frame{};
+        frame.swapchainCount = 1;
+        frame.pSwapchains = reinterpret_cast<decltype(frame.pSwapchains)>(&swapchain);
+        frame.pImageIndices = &image;
+        static int presents = 0;
+        const auto next = [](void*, const void*) -> std::int32_t { ++presents; return VK_SUCCESS; };
+        g_modActivated = true;
+        const auto before = g_rendererGeneration.load();
+        const std::int32_t result = EmbervaleMinimap_OnPresent(reinterpret_cast<void*>(2), 0, reinterpret_cast<void*>(1), &frame,
+            reinterpret_cast<void*>(static_cast<std::int32_t (*)(void*, const void*)>(next)));
+        // One generation is the teardown in Deactivate, each further one a renderer that was tried after it.
+        Check(!g_modActivated.load() && result == VK_SUCCESS && presents == 1 && g_rendererGeneration.load() - before == 1 && g_renderer.device == 0,
+            "a present that overlaps Deactivate builds no renderer after it");
+        g_desktop = desktop;
+        g_debugForceFrame = false;
+        g_modContext = nullptr;
+    }
+
+    void CheckDeviceDestroyed()
+    {
+        void* const device = reinterpret_cast<void*>(1);
+        const auto remember = [](std::uintptr_t owner, std::uintptr_t handle) {
+            VkSwapchainCreateInfoKHR info{};
+            info.minImageCount = 2; info.imageFormat = 44; info.imageExtent.width = 1920; info.imageExtent.height = 1080;
+            EmbervaleMinimap_OnSwapchain(reinterpret_cast<void*>(owner), &info, reinterpret_cast<void*>(handle));
+        };
+        Setup();
+        g_renderer.swapchain = 0xC00;
+        remember(1, 0xC00);
+        remember(3, 0xC10);
+        MinimapVk::VkPhysicalDeviceMemoryProperties memory{};
+        memory.memoryTypeCount = memory.memoryHeapCount = 1;
+        EmbervaleMinimap_OnDevice(device, &memory, sizeof(memory));
+        g_lastVulkanDevice = 1;
+        SwapchainRuntimeInfo record{};
+        Check(Submit() && gpu.pending[0] && g_layerMemoryDevice == 1, "overlay work is in flight before a device is destroyed");
+        EmbervaleMinimap_OnDeviceDestroyed(reinterpret_cast<void*>(3));
+        Check(g_renderer.ready && !gpu.idle && !TryGetSwapchainSnapshot(0xC10, record) && TryGetSwapchainSnapshot(0xC00, record) &&
+            g_layerMemoryDevice == 1 && g_lastVulkanDevice == 1, "the end of another device leaves the renderer alone");
+        EmbervaleMinimap_OnDeviceDestroyed(device);
+        Check(gpu.idle && gpu.destroyedFences == 4 && !gpu.destroyedBeforeIdle && g_renderer.device == 0 && !g_renderer.ready &&
+            !TryGetSwapchainSnapshot(0xC00, record) && g_layerMemoryDevice == 0 && g_lastVulkanDevice == 0,
+            "the end of the device takes the renderer and every record of the device with it");
+        gpu.idle = false;
+        DestroyVulkanMinimapRendererLocked();
+        Check(!gpu.idle, "nothing is called on the destroyed device afterwards");
+    }
+
     int outputLogs = 0;
 
     // What the overlay writes for each format and color space, and the records behind it.
@@ -469,5 +537,7 @@ int main()
         "submitted objects are left for the unload teardown instead of an idle wait on the present thread");
     g_minimapPresentDisabled = false;
     CheckSwapchainOutput();
+    CheckDeactivateDuringPresent();
+    CheckDeviceDestroyed();
     return 0;
 }

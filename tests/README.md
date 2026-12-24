@@ -49,7 +49,7 @@ it is given. It takes under a second.
 
 `cave_map_test` covers the cave map (`docs/cave-map.md`): the auto view rules on made-up traces (open exit,
 pauses, shallow caves, lit gaps, gorges, teleports; a table prints the times of the 1.0.0 rule next to
-the new ones, a proven exit must be drawn within 2 s), a replay of the in-game log of 2026-12-05
+the new ones, a proven exit must be drawn within 2 s, also each of 400 short visits), a replay of the in-game log of 2026-12-05
 (22 switches), the trace file, the key rules, the trail store (cells, bands,
 chunk keys, the fixed index, eviction, merge), recording and polyline breaks, floors, stairs
 and entrances, the raster (texel layout, dilation, floors, border, underlay hook), sprites,
@@ -95,8 +95,9 @@ makes even an empty window look slow, so the 50 slowest runs are timed again wit
 3 slowest of those medians and the known worst windows are timed with 21 runs): `Reader::Fill`
 must take under 0.5 ms, the whole raster
 (`Rasterize`) under 0.6 ms when the trail grew and under 1 ms when the window moved (medians),
-and nothing may allocate. It fails if it can't find `assets\embervale_caves.bin` under the
-folder it is given. It takes about 3 seconds.
+and nothing may allocate. A median over its limit is measured again up to 7 times within 2 s and the
+best one counts, because other programs can only slow it down. It fails if it can't find `assets\embervale_caves.bin` under the
+folder it is given. It takes about 3 seconds on a quiet PC.
 
 `cave_levels_test` covers the levels (`docs/cave-map.md` 3.2) on the real plan: the brightness curve and
 its steepest step, the two layers of the raster against a plain reference, stairs and rings of other
@@ -174,7 +175,7 @@ never scans memory. Exit codes: 0 ok, 2 no game, 3 decode failed, 4 state invali
 `--target <mode>` renders into another output (HDR10: `a2b10-hdr`). The HDR modes also compare every case with SDR and
 check colours, backdrops and the white level. `present_gpu_test` runs the mod's own
 renderer build and submit on a real GPU, with offscreen images. `layer_test` checks what
-the layer passes to the mod:
+the layer passes to the mod, and that it forgets a destroyed swapchain and device:
 
 ```powershell
 cl /nologo /O2 /EHa /W3 /std:c++17 /DUNICODE /D_UNICODE /I src /I tools /I include tests\present_gpu_test.cpp src\rework\live_fog.cpp src\rework\live_map_markers.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\cave_worlds.cpp src\rework\map_layers.cpp src\rework\gpu_minimap.cpp src\rework\cave_detect.cpp src\rework\cave_map.cpp src\rework\cave_layout.cpp user32.lib /Fe:build\tests\present_gpu_test.exe

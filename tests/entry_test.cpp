@@ -127,7 +127,7 @@ namespace
         const Copy copy = LoadCopy(L"esl");
         Check(Variable() == L"C:\\one;" + before + L";" + copy.folder.wstring(), "the layer path is appended, a long list stays whole");
         for (const char* name : { "EslModOpen", "CreateModInstance", "EmbervaleMinimap_OnPresent", "EmbervaleMinimap_OnSwapchain",
-            "EmbervaleMinimap_OnSwapchainImages", "EmbervaleMinimap_OnDevice" })
+            "EmbervaleMinimap_OnSwapchainImages", "EmbervaleMinimap_OnDevice", "EmbervaleMinimap_OnDeviceDestroyed" })
             Check(GetProcAddress(copy.module, name) != nullptr, name);
 
         Host host(copy, L"esl");

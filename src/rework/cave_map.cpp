@@ -32,7 +32,7 @@ namespace MinimapCaveMap
         constexpr std::uint32_t kViewMaxStepMs = 250;      // one sample counts at most this long (pauses count nothing)
         constexpr std::uint32_t kSkyMs = 1300;             // + 100 ms sample + 500 ms Update period: at most 1.9 s
         constexpr std::uint32_t kSkyNearRockMs = 4000;     // maybe a lit gap in a cave
-        constexpr std::uint32_t kRestlessMs = 5000, kRestlessWindowMs = 30000;   // two view changes in the last 30 s
+        constexpr std::uint32_t kRestlessMs = 5000, kRestlessWindowMs = 30000;   // the same after two view changes in the last 30 s
         constexpr std::uint32_t kBandMs = 10000;           // neither sky nor rock (a gorge floor): only after a walk
         constexpr float kBandTravel = 15.0f;
         constexpr std::uint32_t kDeepMs = 6000;            // deep, but not in the plan (a dug cellar)
@@ -250,9 +250,9 @@ namespace MinimapCaveMap
             m_band.Add(dt, s.tick);
             m_bandTravel += moved;
         }
-        // The view flipped back a moment ago: hold longer.
+        // Near rock the sky proves less, and even less when the view flipped back a moment ago.
         const bool restless = m_changes == 2 && AgeMs(s.tick, m_changeTicks[1]) < kRestlessWindowMs;
-        const std::uint32_t need = (std::max)(nearRock ? kSkyNearRockMs : kSkyMs, restless ? kRestlessMs : 0u);
+        const std::uint32_t need = !nearRock ? kSkyMs : restless ? kRestlessMs : kSkyNearRockMs;
         if (m_sky.ms >= need)
             return Switch(nearRock ? "sky near rock" : "sky", m_sky.since, s.tick, change);
         return m_band.ms >= kBandMs && m_bandTravel >= kBandTravel && Switch("walked out", m_band.since, s.tick, change);

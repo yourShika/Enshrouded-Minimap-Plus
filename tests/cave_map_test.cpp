@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <new>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -274,9 +275,12 @@ namespace
             0, 0.0, "jump", 1);
         add("Hollow Hall -> cave by portal", Trace().Stay(5, kOpen).Jump(8000).Stay(40, kHallPlace), [](Trace& t) { t.Jump(8000).Stay(30, kDeep); },
             -1, 0, "", 0);
-        // re-entry: out for 20 s and in again; the exit after that is held longer (it flipped a moment ago)
+        // re-entry: out and in again. An exit to open ground is proven and takes no longer the second time
+        // (changed on purpose, it was held for 5 s); only next to mapped rock it is held longer then.
         add("re-entry after 20 s", Trace().Stay(20, kDeep).Stay(20, kOpen), [](Trace& t) { t.Stay(60, kDeep); }, 1, 1.4, "mapped 1.4s", 1);
-        add("exit 5 s after a re-entry", Trace().Stay(40, kDeep).Stay(10, kOpen).Stay(5, kDeep), [](Trace& t) { t.Stay(30, kOpen); }, 0, 4.9, "sky 4.9s", 1);
+        add("exit 5 s after a re-entry", Trace().Stay(40, kDeep).Stay(10, kOpen).Stay(5, kDeep), [](Trace& t) { t.Stay(30, kOpen); }, 0, 1.2, "sky 1.2s", 1);
+        add("lit gap 5 s after a re-entry", Trace().Stay(40, kDeep).Stay(10, kOpen).Stay(5, kDeep), [](Trace& t) { t.Stay(30, kLit); },
+            0, 4.9, "sky near rock 4.9s", 1);
         // without a floor plan nothing is known about rock: only the own ground proves the sky
         add("no plan: exit to open ground", Trace().Stay(20, kDeep), [](Trace& t) { t.Stay(30, kOpen); }, 0, 1.2, "sky 1.2s", 1, false);
         add("no plan: exit onto a roof", Trace().Stay(20, kDeep), [](Trace& t) { t.Stay(30, { -1, false, false, false, 1 }); }, 0, 3.9, "sky near rock 3.9s",
@@ -318,21 +322,36 @@ namespace
 
         // A proven exit as the player sees it: the sky is reached at any moment between two samples and
         // the view changes with the next Update (every 500 ms), at any phase of both.
-        double worst = 0;
-        for (std::uint32_t phase = 0; phase < 500; phase += 10)
+        // This holds for every exit of a player who goes in and out all the time.
+        std::mt19937 random(3);
+        Trace visits;
+        std::vector<std::uint32_t> exits;
+        for (int i = 0; i < 400; ++i)
         {
-            const Trace cave = Trace().Stay(20, kDeep);
-            Trace trace = cave;
-            trace.Stay(5, kOpen);
-            const std::vector<Switch> out = RunNew(trace.Steps());
-            const std::uint32_t left = cave.Now() - 99;     // just after the last sample underground
-            std::uint32_t update = left - 500 + phase;
-            while (static_cast<std::int32_t>(update - out.back().tick) < 0)
-                update += 500;
-            worst = (std::max)(worst, (update - left) / 1000.0);
+            visits.Stay(3 + random() % 25, kDeep);
+            exits.push_back(visits.Now() - 99);             // just after the last sample underground
+            visits.Stay(2 + random() % 25, kOpen);
         }
-        std::printf("view: a proven exit is drawn at most %.2f s after the last step in the cave (sample and Update period included)\n", worst);
-        Check(worst <= 2.0, "view: a proven exit takes at most 2.0 s with the sample and Update periods");
+        const std::vector<Switch> switches = RunNew(visits.Steps());
+        double worst = 0;
+        std::size_t late = 0;
+        for (const std::uint32_t left : exits)
+        {
+            const double evidence = Delay(switches, left, false);
+            double drawn = 0;
+            for (std::uint32_t phase = 0; phase < 500; phase += 10)
+            {
+                double update = phase / 1000.0;
+                while (update < evidence)
+                    update += 0.5;
+                drawn = (std::max)(drawn, update);
+            }
+            worst = (std::max)(worst, drawn);
+            late += evidence < 0 || drawn > 2.0 ? 1 : 0;
+        }
+        std::printf("view: a proven exit is drawn at most %.2f s after the last step in the cave (400 visits, sample and Update period included)\n", worst);
+        Check(late == 0 && switches.size() == 800, "view: a proven exit takes at most 2.0 s with the sample and Update periods, also after many visits (" +
+            std::to_string(late) + " later)");
     }
 
     std::vector<Switch> FeedView(CM::ViewController& view, const std::vector<Sample>& samples)
