@@ -570,7 +570,7 @@ namespace
             lastLogLines[0].find(" | config=0/0.00ms/0us") != std::string::npos,
             "the hook timing line ends with the config poll");
         Check(lastLogLines[1].find("[Minimap] minimap frames | window_s=15.0 | present_us=0/0 | frame_ms map_on=1/") == 0 &&
-            lastLogLines[1].find(" | drawn=2 | hidden=0 | cursor=0 | no_player=0 | busy=1 | not_ready=0 | stopped=0 | error=0") != std::string::npos,
+            lastLogLines[1].find(" | drawn=2 | hidden=0 | cursor=0 | background=0 | no_player=0 | busy=1 | not_ready=0 | stopped=0 | error=0") != std::string::npos,
             "the minimap frames line lists frame times and why frames had no minimap");
         Check(g_mapFrames[kMapDrawn].load() == 0 && g_mapFrames[kMapBusy].load() == 0 && g_timingSlots[kTimingFrameMapOn].calls.load() == 0,
             "the frame counters restart with the window");

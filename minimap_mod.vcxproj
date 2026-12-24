@@ -108,6 +108,7 @@
     <ClInclude Include="src\rework\output_color.h" />
     <ClInclude Include="src\rework\vk_min.h" />
     <ClInclude Include="src\rework\key_names.h" />
+    <ClInclude Include="src\rework\overlay_focus.h" />
     <ClInclude Include="src\rework\minimap_shaders_spv.h" />
     <ClInclude Include="src\rework\camera_iterators.h" />
     <ClInclude Include="src\rework\local_player_layout.h" />

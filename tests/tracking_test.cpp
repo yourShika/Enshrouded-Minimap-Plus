@@ -2,6 +2,7 @@
 #include "../src/dllmain.cpp"
 #include <iostream>
 #include <limits>
+#include <set>
 
 namespace
 {
@@ -49,6 +50,176 @@ namespace
         std::cout << "PASS: " << description << '\n';
     }
 
+    // The player types in another window from t = 5 s to 45 s. The pointer vanishes on a key
+    // press and returns on a mouse move. World paused: no new position. 60 frames per second.
+    int OverlayChanges(bool worldPaused, bool oldRule)
+    {
+        MinimapFocus::OverlayState state;
+        int changes = 0;
+        bool before = false;
+        for (int i = 0; i < 50 * 60; ++i)
+        {
+            const double t = i / 60.0;
+            const bool focused = t < 5.0 || t >= 45.0;
+            const bool cursor = !focused && static_cast<int>((t - 5.0) / 1.7) % 2 == 0;
+            const std::uint32_t age = focused || !worldPaused ? 0u : static_cast<std::uint32_t>((t - 5.0) * 1000.0);
+            state.nowMs = 0xFFFFE000u + static_cast<std::uint32_t>(t * 1000.0);   // GetTickCount wraps on the way
+            const bool draw = MinimapFocus::DecideOverlay(oldRule || focused, cursor, age, state) == MinimapFocus::Overlay::Draw;
+            changes += i != 0 && draw != before ? 1 : 0;
+            before = draw;
+        }
+        return changes;
+    }
+
+    void CheckOverlayDecision()
+    {
+        using MinimapFocus::Overlay;
+        // The old rule is the rule for the game in front, applied all the time.
+        const int oldPaused = OverlayChanges(true, true), oldRunning = OverlayChanges(false, true);
+        const int newPaused = OverlayChanges(true, false), newRunning = OverlayChanges(false, false);
+        std::cout << "overlay on/off changes | world paused old=" << oldPaused << " new=" << newPaused
+            << " | world runs on old=" << oldRunning << " new=" << newRunning << '\n';
+        Check(oldPaused == 10 && oldRunning == 24, "the trace shows the blinking of the old rule");
+        Check(newPaused == 0 && newRunning == 0, "typing in another window never switches the map");
+
+        MinimapFocus::OverlayState state;
+        const auto step = [&](std::uint32_t now, bool focused, bool cursor, std::uint32_t age = 0) {
+            state.nowMs = now;
+            return MinimapFocus::DecideOverlay(focused, cursor, age, state);
+        };
+        Check(step(1000, true, false) == Overlay::Draw && step(1016, true, true) == Overlay::Cursor &&
+            step(1032, true, false, 15000) == Overlay::Draw && step(1048, true, false, 15001) == Overlay::NoPosition &&
+            step(1064, true, false, MinimapFocus::kNoPosition) == Overlay::NoPosition, "in front: pointer and 15 s limit as before");
+
+        state = {};
+        Check(step(1000, false, false) == Overlay::Background, "never in front: nothing is drawn");
+        step(2000, true, false);
+        step(4800, true, true);                                                   // the game's own menu opens
+        step(5000, true, true);
+        Check(step(5016, false, true) == Overlay::Draw && step(90000, false, false, 85000) == Overlay::Draw,
+            "the pointer of the game menu just before the loss does not hide the map");
+        state = {};
+        step(2000, true, false);
+        step(4600, true, true);                                                   // the world map, open for 400 ms
+        step(5000, true, true);
+        Check(step(5016, false, false) == Overlay::Background && step(6000, false, false) == Overlay::Background,
+            "a map hidden in front stays hidden in the background");
+        state = {};
+        step(2000, true, false);
+        step(5000, true, false);
+        step(5016, false, true);
+        step(9000, true, true);                                                   // back for a moment, menu still open
+        Check(step(9100, false, true) == Overlay::Draw, "a short return keeps the held decision");
+        Check(step(9200, true, true) == Overlay::Cursor, "in front again the pointer counts at once");
+        state = {};
+        for (std::uint32_t i = 0; i < 100; ++i)
+            step(1000 + i, true, i % 2 != 0);
+        Check(state.count == MinimapFocus::OverlayState::kMaxChanges && step(1200, false, true) == Overlay::Draw, "many changes: the history stays bounded");
+
+        for (const bool inFront : { false, true })
+        {
+            state = {};
+            step(2000, true, false);
+            step(5000, true, false);
+            Check(step(5016, false, true) == Overlay::Draw, "held");
+            ++state.epoch;                                                        // session end, world change, renderer teardown
+            Check(inFront ? step(5032, true, true) == Overlay::Cursor && step(5048, false, true) == Overlay::Background :
+                step(5032, false, false) == Overlay::Background, inFront ? "a new epoch forgets the old decisions in front" : "a new epoch ends the held decision");
+        }
+    }
+
+    bool testInFront = true, testCursor = false;
+    std::set<int> testPressed;                                                    // "pressed since the last call"
+    int testKeyReads = 0;
+
+    SHORT WINAPI TestKeyState(int key)
+    {
+        ++testKeyReads;
+        return testPressed.erase(key) != 0 ? 1 : 0;
+    }
+
+    void CheckOverlayInTheMod()
+    {
+        g_desktop.inFront = []() { return testInFront; };
+        g_desktop.cursorVisible = []() { return testCursor; };
+        g_desktop.keyState = &TestKeyState;
+        const auto draws = []() { return DecideMinimapOverlay(testInFront) == MinimapFocus::Overlay::Draw; };
+        const auto setPosition = [](DWORD age) {
+            std::lock_guard<std::mutex> lock(g_playerPositionMutex);
+            g_playerPosition.valid = true;
+            g_playerPosition.lastUpdateTick = GetTickCount() - age;
+        };
+        g_overlayState = {};
+        setPosition(WORLD_DATA_STALE_MS - 200);
+        Check(draws(), "mod: in front with a position 14.8 s old: drawn");
+        testInFront = false;
+        testCursor = true;
+        Check(draws(), "mod: still drawn after the focus loss, whatever the pointer does");
+        Sleep(300);
+        CapturedPlayerPosition out{};
+        Check(draws() && TryGetPlayerPosition(out) && HasFreshPlayerPosition(), "mod: the position does not grow older in the background");
+        MinimapLive::Marker newer{};
+        newer.updated = GetTickCount() + 5;
+        g_remotePlayers = { newer };
+        std::vector<MinimapLive::Marker> players, pings;
+        CopyLiveMarkers(players, pings, DisplayTick());
+        Check(players.size() == 1, "mod: a player seen after the focus loss is not dropped");
+        g_remotePlayers.clear();
+
+        ClearLiveMarkers();
+        Check(!draws(), "mod: a session end or world change ends the held map");
+        testInFront = true;
+        testCursor = false;
+        setPosition(0);
+        Check(draws(), "mod: in front again");
+        testInFront = false;
+        Check(draws(), "mod: held again");
+        DestroyVulkanMinimapRendererLocked(false);
+        Check(!draws(), "mod: a renderer teardown ends the held map");
+        testInFront = true;
+        draws();
+
+        // Hotkeys: F10, F7, +, - and Num *.
+        const auto poll = [](std::initializer_list<int> pressed) {
+            testPressed = pressed;
+            UpdateMinimapHotkeys();
+        };
+        g_minimapToggleKey = VK_F10;
+        g_caveViewKey = VK_F7;
+        g_minimapVisible = true;
+        g_minimapZoomStep = 0;
+        MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Auto);
+        const auto untouched = []() {
+            return g_minimapVisible.load() && g_minimapZoomStep.load() == 0 && MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Auto;
+        };
+        poll({});
+        poll({ VK_ADD });
+        Check(g_minimapZoomStep.load() == 1, "keys: in front + zooms in");
+        poll({ VK_SUBTRACT });
+        Check(untouched(), "keys: in front - zooms out");
+        testInFront = false;
+        testKeyReads = 0;
+        for (int i = 0; i < 5; ++i)
+            poll({ VK_F10, VK_F7, VK_OEM_PLUS, VK_ADD, VK_OEM_MINUS, VK_MULTIPLY });
+        Check(untouched() && testKeyReads == 0, "keys: nothing is read or changed while another window is in front");
+        testInFront = true;
+        UpdateMinimapHotkeys();                                                   // the bits of the typing are still set
+        Check(untouched() && testPressed.empty(), "keys: back in front every old press is thrown away");
+        poll({});
+        Check(untouched(), "keys: and nothing happens afterwards");
+        poll({ VK_F10 });
+        Check(!g_minimapVisible.load(), "keys: the next real press counts");
+        poll({ VK_MULTIPLY });
+        Check(g_minimapVisible.load(), "keys: Num * too");
+
+        const std::uint32_t drawnBefore = g_sessionDrawnFrames.load(), busyBefore = g_sessionBusyFrames.load();
+        g_hookTimingEnabled = false;
+        CountMapFrame(kMapBusy);
+        CountMapFrame(kMapDrawn);
+        Check(g_sessionBusyFrames.load() == busyBefore + 1 && g_sessionDrawnFrames.load() == drawnBefore + 1 && g_mapFrames[kMapBusy].load() == 0,
+            "busy frames are counted without debug_logging");
+    }
+
     bool PublishTransforms()
     {
         return TryPublishLocalCameraTransform(reinterpret_cast<uintptr_t>(&playerTransform),
@@ -58,6 +229,9 @@ namespace
 
 int main()
 {
+    CheckOverlayDecision();
+    CheckOverlayInTheMod();
+    g_playerPosition = {};
     unsigned char image[0x400] = {};
     g_exeBase = reinterpret_cast<uintptr_t>(image);
     g_exeImageSize = sizeof(image);

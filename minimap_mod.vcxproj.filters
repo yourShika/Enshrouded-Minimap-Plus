@@ -113,6 +113,9 @@
     <ClInclude Include="src\rework\key_names.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>
+    <ClInclude Include="src\rework\overlay_focus.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
     <ClInclude Include="src\rework\minimap_shaders_spv.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>

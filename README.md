@@ -143,6 +143,9 @@ To uninstall, delete `mods\minimap_mod`. The mod never touches your save games.
 | `+` / `-` | Zoom in / out (main and numpad keys). In the cave view the zoom has its own steps. |
 | `F7` | Cave view: **Auto** -> always **Surface** -> always **Cave** -> Auto (`cave_view_key`) |
 
+The keys only count while the game is in front. If you switch to another window, the minimap stays
+as it was: it does not blink when the mouse pointer appears or disappears there.
+
 **Forced view badge.** While `F7` forces a view, a small badge sits on the rim opposite the
 `N`: a light badge with a chevron up means "Surface forced", a dark badge with a chevron down
 means "Cave forced". A forced view goes back to Auto by itself after fast travel, a portal, a
@@ -425,6 +428,8 @@ markierter Punkt, die Baubereiche deiner Flammenaltäre und eine Höhlenkarte mi
 
 - `F10`: Minimap ein/aus.
 - `+` / `-`: Zoom (im Höhlenmodus mit eigener Zoomstufe).
+- Die Tasten zählen nur, solange das Spiel im Vordergrund ist. In einem anderen Fenster bleibt die
+  Minimap so stehen, wie sie war.
 - `F7`: Höhlenansicht Auto / immer Oberfläche / immer Höhle. Ist eine Ansicht erzwungen, zeigt
   der Rand gegenüber dem N ein kleines Abzeichen (hell mit Pfeil nach oben = Oberfläche, dunkel
   mit Pfeil nach unten = Höhle). Nach Schnellreise, Portal oder beim Verlassen der Welt springt

@@ -24,8 +24,8 @@ namespace MinimapLive
 
     inline bool Fresh(const Marker& marker, std::uint32_t now, std::uint32_t lifetime)
     {
-        // Unsigned subtraction also handles GetTickCount wrapping.
-        return now - marker.updated < lifetime;
+        // Signed age: it handles GetTickCount wrapping, and a marker newer than `now` is fresh.
+        return static_cast<std::int32_t>(now - marker.updated) < static_cast<std::int32_t>(lifetime);
     }
 
     inline void Prune(std::vector<Marker>& markers, std::uint32_t now, std::uint32_t lifetime)

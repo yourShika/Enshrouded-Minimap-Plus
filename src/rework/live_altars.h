@@ -109,7 +109,7 @@ namespace MinimapAltars
     void SetFallbackEdge(float edge);                         // altar_zone_fallback (0 = off)
     void SetDebugLogging(bool enabled);
     void ResetSession();
-    // Call only after ShouldDrawMinimapInWorld(). Rate limited to kTickIntervalMs and serialized.
+    // Call only for frames that show the map, with the game in front. Rate limited to kTickIntervalMs and serialized.
     void Tick(std::uint32_t nowMs);
     bool CopySnapshot(Snapshot& out, std::uint32_t nowMs);
     bool IsReady();                                           // initialized, enabled, not disabled

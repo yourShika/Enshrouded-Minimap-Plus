@@ -30,7 +30,8 @@ files; no game memory is read for it and none is written.
 
 `cave_view_key` (default **F7**) cycles **Auto -> Surface -> Cave -> Auto**. The mode starts
 as Auto in every process and is not saved (the mod never writes `shroudtopia.json`). The key
-is polled with the other minimap keys (`GetAsyncKeyState(vk) & 1`) and ignored while `cave_map=false` and with `map_style=classic` (then one line per session
+is polled with the other minimap keys (`GetAsyncKeyState(vk) & 1`), only while the game is in front,
+and ignored while `cave_map=false` and with `map_style=classic` (then one line per session
 says why).
 
 A forced mode (Surface or Cave) holds while walking, also into and out of caves, but falls back

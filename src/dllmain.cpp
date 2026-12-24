@@ -14,6 +14,7 @@
 #include "rework/minimap_shaders_spv.h"
 #include "rework/output_color.h"
 #include "rework/key_names.h"
+#include "rework/overlay_focus.h"
 #include "rework/camera_iterators.h"
 #include "rework/local_player_layout.h"
 
@@ -66,7 +67,7 @@ namespace
     constexpr std::size_t VULKAN_TABLE_ACQUIRE_NEXT_IMAGE_OFFSET = 0x588;
     constexpr std::size_t VULKAN_TABLE_QUEUE_PRESENT_OFFSET = 0x590;
     constexpr std::size_t VULKAN_DEVICE_TABLE_SCAN_LIMIT = 0x900;
-    constexpr DWORD WORLD_DATA_STALE_MS = 15000;
+    constexpr DWORD WORLD_DATA_STALE_MS = MinimapFocus::kPositionMaxAgeMs;
     constexpr DWORD SESSION_LOG_POLL_MS = 1000;
     constexpr DWORD SESSION_LOG_TAIL_BYTES = 128 * 1024;
     constexpr DWORD MINIMAP_CONFIG_POLL_MS = 1000;
@@ -1503,6 +1504,7 @@ namespace
         kMapDrawn = 0,
         kMapHidden,                                           // toggle key
         kMapCursor,                                           // world map or another cursor UI
+        kMapBackground,                                       // another window in front, nothing drawn before
         kMapNoPlayer,
         kMapBusy,                                             // every frame slot still in flight on the GPU
         kMapNotReady,                                         // no renderer yet, or a present it does not handle
@@ -1512,16 +1514,23 @@ namespace
     };
 
     constexpr const char* kMapFrameResultNames[kMapFrameResultCount] = {
-        "drawn", "hidden", "cursor", "no_player", "busy", "not_ready", "stopped", "error"
+        "drawn", "hidden", "cursor", "background", "no_player", "busy", "not_ready", "stopped", "error"
     };
 
     std::atomic<std::uint32_t> g_mapFrames[kMapFrameResultCount];
     std::atomic<std::uint32_t> g_longFrames[2];               // [0] minimap drawn, [1] not drawn
     std::atomic<bool> g_lastFrameHadMap{ false };
+    // Per session, whatever debug_logging says: a busy frame shows no map for one frame.
+    std::atomic<std::uint32_t> g_sessionDrawnFrames{ 0 };
+    std::atomic<std::uint32_t> g_sessionBusyFrames{ 0 };
 
-    // Present thread; counts only while debug_logging is on.
+    // Present thread; the reasons are counted only while debug_logging is on.
     void CountMapFrame(MapFrameResult result)
     {
+        if (result == kMapDrawn)
+            g_sessionDrawnFrames.fetch_add(1, std::memory_order_relaxed);
+        else if (result == kMapBusy)
+            g_sessionBusyFrames.fetch_add(1, std::memory_order_relaxed);
         if (!g_hookTimingEnabled.load(std::memory_order_relaxed))
             return;
         g_mapFrames[result].fetch_add(1, std::memory_order_relaxed);
@@ -2672,23 +2681,71 @@ namespace
         return age > 0 ? static_cast<DWORD>(age) : 0;
     }
 
-    bool HasFreshPlayerPosition()
+    bool IsGameInFront()
     {
-        std::lock_guard<std::mutex> lock(g_playerPositionMutex);
-        return g_playerPosition.valid && TickAgeMs(GetTickCount(), g_playerPosition.lastUpdateTick) <= WORLD_DATA_STALE_MS;
+        DWORD process = 0;
+        const HWND window = GetForegroundWindow();
+        return window != nullptr && GetWindowThreadProcessId(window, &process) != 0 && process == GetCurrentProcessId();
     }
 
-    bool ShouldDrawMinimapInWorld()
+    bool IsCursorVisible()
     {
-        if (!g_minimapVisible.load())
-            return false;
+        CURSORINFO info{};
+        info.cbSize = sizeof(info);
+        return GetCursorInfo(&info) && (info.flags & CURSOR_SHOWING) != 0;
+    }
 
-        CURSORINFO cursorInfo{};
-        cursorInfo.cbSize = sizeof(cursorInfo);
-        if (GetCursorInfo(&cursorInfo) && (cursorInfo.flags & CURSOR_SHOWING) != 0)
-            return false;
+    // What the overlay and the hotkeys ask Windows. Tests replace them.
+    struct DesktopSource
+    {
+        bool (*inFront)() = &IsGameInFront;
+        bool (*cursorVisible)() = &IsCursorVisible;
+        SHORT(WINAPI* keyState)(int) = &GetAsyncKeyState;
+    };
+    DesktopSource g_desktop;
 
-        return HasFreshPlayerPosition() || g_debugForceFrame.load();
+    // The clock for the age of everything on the map. It stands still while another window is in
+    // front: a paused world sends nothing new, and the drawn map must stay complete.
+    std::atomic<bool> g_displayClockHeld{ false };
+    std::atomic<DWORD> g_displayClockTick{ 0 };
+
+    DWORD DisplayTick()
+    {
+        return g_displayClockHeld.load() ? g_displayClockTick.load() : GetTickCount();
+    }
+
+    // Present thread.
+    void UpdateDisplayClock(bool focused)
+    {
+        if (focused)
+            g_displayClockHeld.store(false);
+        else if (!g_displayClockHeld.load())
+        {
+            g_displayClockTick.store(GetTickCount());
+            g_displayClockHeld.store(true);
+        }
+    }
+
+    DWORD PlayerPositionAgeMs()
+    {
+        std::lock_guard<std::mutex> lock(g_playerPositionMutex);
+        return g_playerPosition.valid ? TickAgeMs(DisplayTick(), g_playerPosition.lastUpdateTick) : MinimapFocus::kNoPosition;
+    }
+
+    bool HasFreshPlayerPosition()
+    {
+        return PlayerPositionAgeMs() <= WORLD_DATA_STALE_MS;
+    }
+
+    MinimapFocus::OverlayState g_overlayState;                // present thread
+    std::atomic<std::uint64_t> g_rendererGeneration{ 0 };     // ++ at every renderer teardown
+
+    MinimapFocus::Overlay DecideMinimapOverlay(bool focused)
+    {
+        UpdateDisplayClock(focused);
+        g_overlayState.nowMs = GetTickCount();
+        g_overlayState.epoch = g_worldSessionGeneration.load() + g_rendererGeneration.load();
+        return MinimapFocus::DecideOverlay(focused, focused && g_desktop.cursorVisible(), g_debugForceFrame.load() ? 0 : PlayerPositionAgeMs(), g_overlayState);
     }
 
     std::string ResolveGameLogPath()
@@ -2984,6 +3041,13 @@ namespace
         }
     }
 
+    void LogSessionFrames()
+    {
+        const std::uint32_t drawn = g_sessionDrawnFrames.exchange(0), busy = g_sessionBusyFrames.exchange(0);
+        if (drawn != 0 || busy != 0)
+            Log("[Minimap] session frames | drawn=" + std::to_string(drawn) + " | busy=" + std::to_string(busy));
+    }
+
     void ResetWorldSessionFromLog()
     {
         const bool wasOnline = g_gameSessionOnline.exchange(false);
@@ -3003,7 +3067,10 @@ namespace
             g_visibleMapMarkers.clear();
         }
         if (wasOnline || wasReady)
+        {
             Log("[Minimap] world session closed | reason=game_session_log");
+            LogSessionFrames();
+        }
     }
 
     void PollGameSessionLog()
@@ -3225,7 +3292,7 @@ namespace
     bool TryGetPlayerPosition(CapturedPlayerPosition& outPosition)
     {
         std::lock_guard<std::mutex> lock(g_playerPositionMutex);
-        if (!g_playerPosition.valid || TickAgeMs(GetTickCount(), g_playerPosition.lastUpdateTick) > WORLD_DATA_STALE_MS)
+        if (!g_playerPosition.valid || TickAgeMs(DisplayTick(), g_playerPosition.lastUpdateTick) > WORLD_DATA_STALE_MS)
             return false;
 
         outPosition = g_playerPosition;
@@ -5241,6 +5308,7 @@ namespace
     // vkDeviceWaitIdle needs every queue of the game's device, not just the presenting one.
     void DestroyVulkanMinimapRendererLocked(bool waitForDeviceIdle = true)
     {
+        ++g_rendererGeneration;
         void* device = reinterpret_cast<void*>(g_renderer.device);
         const VulkanRendererFns fns = g_renderer.fns;
 
@@ -6281,7 +6349,7 @@ namespace
     {
         std::lock_guard<std::mutex> lock(g_waypointMutex);
         if (!g_showWaypoints.load() ||
-            (g_liveMarkerLayoutSupported && GetTickCount() - g_lastWaypointTick.load() >= MinimapLive::PlayerStaleMs))
+            (g_liveMarkerLayoutSupported && TickAgeMs(DisplayTick(), g_lastWaypointTick.load()) >= MinimapLive::PlayerStaleMs))
             return {};
         return g_waypoints;
     }
@@ -7857,7 +7925,7 @@ namespace
             const bool debugKeys = g_debugLoggingEnabled.load() && now - lastUnknownLog >= 15000;
             std::ostringstream unknownKeys;
             int unknownCount = 0;
-            for (const auto& marker : CopyWorldMapMarkers(now))
+            for (const auto& marker : CopyWorldMapMarkers(DisplayTick()))
             {
                 std::uint32_t known = 0;
                 const std::uint32_t kind = marker.custom ? 11 :
@@ -8775,7 +8843,7 @@ namespace
         float unitsPerPixel, float heading, int cx, int cy, int radius)
     {
         std::vector<MinimapLive::Marker> players, pings;
-        CopyLiveMarkers(players, pings, GetTickCount());
+        CopyLiveMarkers(players, pings, DisplayTick());
         auto project = [&](std::int64_t x, std::int64_t z, int& px, int& py)
         {
             bool clipped = false;
@@ -8791,7 +8859,7 @@ namespace
         }
         // Deaths bypass ordinary POI limits/deduplication and stay at the rim
         // when distant. Draw before the selected-waypoint outline.
-        for (const auto& death : CopyDeathMarkers(GetTickCount()))
+        for (const auto& death : CopyDeathMarkers(DisplayTick()))
         {
             int x, y;
             project(death.x, death.z, x, y);
@@ -8811,7 +8879,7 @@ namespace
             // Clear-rects cannot blend, so the pulse is a colour breathing.
             MinimapWaypoint::Waypoint marked{};
             const DWORD now = GetTickCount();
-            if (g_showWaypoints.load() && MinimapWaypoint::CopyWaypoint(marked, now))
+            if (g_showWaypoints.load() && MinimapWaypoint::CopyWaypoint(marked, DisplayTick()))
             {
                 int x = cx, y = cy;
                 bool clipped = false;
@@ -9017,7 +9085,7 @@ namespace
         if (!renderer.pergament || !renderer.pergamentReady)
             return false;
 
-        const DWORD now = GetTickCount();
+        const DWORD now = DisplayTick();
         const double frameMs = MonotonicMs();
         CapturedPlayerPosition playerPosition{};
         if (!TryGetPlayerPosition(playerPosition))
@@ -9044,7 +9112,7 @@ namespace
 
         const float playerX = FixedToWorld(playerPosition.x);
         const float playerZ = FixedToWorld(playerPosition.z);
-        MinimapFog::SetLocalPlayerPosition(playerX, playerZ, now);
+        MinimapFog::SetLocalPlayerPosition(playerX, playerZ, GetTickCount());
         const float heading = SmoothMapHeading(renderer, playerPosition.headingRadians, playerPosition.hasHeading, frameMs);
 
         std::vector<MinimapGpu::MarkerInput>& markers = renderer.markerScratch;
@@ -9420,17 +9488,12 @@ namespace
         if (!HasFreshPlayerPosition() && g_renderCameraFallbackEnabled.load())
             TryCapturePlayerCameraFromRenderRoots();
 
-        bool cursorVisible = false;
+        const bool focused = g_desktop.inFront();
+        const MinimapFocus::Overlay overlay = DecideMinimapOverlay(focused);
+        if (!g_minimapVisible.load() || overlay != MinimapFocus::Overlay::Draw)
         {
-            CURSORINFO cursorInfo{};
-            cursorInfo.cbSize = sizeof(cursorInfo);
-            cursorVisible = GetCursorInfo(&cursorInfo) && (cursorInfo.flags & CURSOR_SHOWING) != 0;
-        }
-        const bool hasPlayer = HasFreshPlayerPosition();
-        // Same decision as ShouldDrawMinimapInWorld, from the cursor and player state read above.
-        if (!g_minimapVisible.load() || cursorVisible || (!hasPlayer && !g_debugForceFrame.load()))
-        {
-            CountMapFrame(!g_minimapVisible.load() ? kMapHidden : cursorVisible ? kMapCursor : kMapNoPlayer);
+            CountMapFrame(!g_minimapVisible.load() ? kMapHidden : overlay == MinimapFocus::Overlay::Cursor ? kMapCursor :
+                overlay == MinimapFocus::Overlay::Background ? kMapBackground : kMapNoPlayer);
             return false;
         }
 
@@ -9464,8 +9527,10 @@ namespace
         }
 
         // Marked point (10 Hz) and altar zones (1 Hz): targeted reads of the UI state the marker
-        // capture resolved. Only here, behind ShouldDrawMinimapInWorld, so nothing runs while the
-        // world map or another cursor UI is open. Neither takes g_rendererMutex.
+        // capture resolved. Only here, behind the overlay decision, so nothing runs while the
+        // world map or another cursor UI is open. Not in front both keep their last state, like
+        // everything else on the map. Neither takes g_rendererMutex.
+        if (focused)
         {
             ScopedTiming timing(kTimingMarks);
             CapturedPlayerPosition position{};
@@ -9539,11 +9604,16 @@ namespace
 
     void UpdateMinimapZoomHotkeys()
     {
-        const bool plus = (GetAsyncKeyState(VK_ADD) & 0x0001) != 0 ||
-            (GetAsyncKeyState(VK_OEM_PLUS) & 0x0001) != 0;
-        const bool minus = (GetAsyncKeyState(VK_SUBTRACT) & 0x0001) != 0 ||
-            (GetAsyncKeyState(VK_OEM_MINUS) & 0x0001) != 0;
+        const bool plus = (g_desktop.keyState(VK_ADD) & 0x0001) != 0 ||
+            (g_desktop.keyState(VK_OEM_PLUS) & 0x0001) != 0;
+        const bool minus = (g_desktop.keyState(VK_SUBTRACT) & 0x0001) != 0 ||
+            (g_desktop.keyState(VK_OEM_MINUS) & 0x0001) != 0;
         ApplyMinimapZoomKeys(plus, minus);
+    }
+
+    void RefreshCaveViewShown()
+    {
+        g_caveViewShown.store(MinimapCaveMap::IsViewShown() && g_caveRendererState.load() == 1);
     }
 
     // cave_view_key (docs/cave-map.md 1.1): Auto -> Surface -> Cave -> Auto. The module says once
@@ -9551,23 +9621,21 @@ namespace
     void OnCaveViewKeyPressed()
     {
         MinimapCaveMap::OnViewKey(&CaveMapLogSink);
-        g_caveViewShown.store(MinimapCaveMap::IsViewShown() && g_caveRendererState.load() == 1);
+        RefreshCaveViewShown();
     }
 
     void UpdateCaveViewHotkey()
     {
         const UINT key = g_caveViewKey.load();
-        if (key != 0 && (GetAsyncKeyState(static_cast<int>(key)) & 0x0001) != 0)
+        if (key != 0 && (g_desktop.keyState(static_cast<int>(key)) & 0x0001) != 0)
             OnCaveViewKeyPressed();
-        else
-            g_caveViewShown.store(MinimapCaveMap::IsViewShown() && g_caveRendererState.load() == 1);
     }
 
     void UpdateMinimapVisibilityHotkey()
     {
         const int toggleKey = g_minimapToggleKey.load();
-        const bool configuredPressed = toggleKey != 0 && (GetAsyncKeyState(toggleKey) & 0x0001) != 0;
-        const bool legacyPressed = toggleKey != VK_MULTIPLY && (GetAsyncKeyState(VK_MULTIPLY) & 0x0001) != 0;
+        const bool configuredPressed = toggleKey != 0 && (g_desktop.keyState(toggleKey) & 0x0001) != 0;
+        const bool legacyPressed = toggleKey != VK_MULTIPLY && (g_desktop.keyState(VK_MULTIPLY) & 0x0001) != 0;
         if (!configuredPressed && !legacyPressed)
             return;
 
@@ -9591,12 +9659,38 @@ namespace
         RefreshMinimapConfig(modContext);
     }
 
+    std::mutex g_hotkeyMutex;
+    MinimapFocus::KeyGate g_keyGate;                          // under g_hotkeyMutex
+
+    // Reads every polled key once, so that a press in another window does nothing here.
+    void DiscardMinimapKeys()
+    {
+        for (const int key : { static_cast<int>(g_minimapToggleKey.load()), static_cast<int>(g_caveViewKey.load()), static_cast<int>(VK_MULTIPLY),
+            static_cast<int>(VK_ADD), static_cast<int>(VK_OEM_PLUS), static_cast<int>(VK_SUBTRACT), static_cast<int>(VK_OEM_MINUS) })
+            if (key != 0)
+                g_desktop.keyState(key);
+    }
+
     // Present and Update threads; Update alone (every updateDelay ms) would miss short key presses.
     void UpdateMinimapHotkeys()
     {
-        UpdateMinimapVisibilityHotkey();
-        UpdateCaveViewHotkey();
-        UpdateMinimapZoomHotkeys();
+        std::unique_lock<std::mutex> lock(g_hotkeyMutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return;                                           // the other thread is reading them
+        RefreshCaveViewShown();
+        switch (MinimapFocus::StepKeyGate(g_keyGate, g_desktop.inFront()))
+        {
+        case MinimapFocus::Keys::Ignore:
+            return;
+        case MinimapFocus::Keys::Discard:
+            DiscardMinimapKeys();
+            return;
+        case MinimapFocus::Keys::Read:
+            UpdateMinimapVisibilityHotkey();
+            UpdateCaveViewHotkey();
+            UpdateMinimapZoomHotkeys();
+            return;
+        }
     }
 
     void LogVulkanPresentInfo(void* queue, const void* presentInfo)
