@@ -9635,6 +9635,13 @@ namespace
         }
 
         std::lock_guard<std::mutex> lock(g_rendererMutex);
+        // Deactivate clears the flag before it takes this lock to destroy the renderer. Without this
+        // look a present that started earlier would build a new one after it.
+        if (!g_modActivated.load())
+        {
+            CountMapFrame(kMapNotReady);
+            return false;
+        }
         try
         {
             if (!BuildVulkanMinimapRendererLocked(snapshot))
@@ -10820,6 +10827,36 @@ extern "C" __declspec(dllexport) void EmbervaleMinimap_OnDevice(void* device, co
             << " | types=" << properties.memoryTypeCount << " | heaps=" << properties.memoryHeapCount
             << " | valid=" << (valid ? "yes" : "no");
         Log(oss.str());
+    }
+    catch (...) {}
+}
+
+// Optional (newer minimap_layer.dll): the game is about to destroy this device. Everything of the
+// mod on it goes first, and no record of it stays: the driver may reuse the handles.
+extern "C" __declspec(dllexport) void EmbervaleMinimap_OnDeviceDestroyed(void* device)
+{
+    const uintptr_t handle = reinterpret_cast<uintptr_t>(device);
+    if (handle == 0)
+        return;
+    try
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_rendererMutex);
+            if (g_renderer.device == handle)
+                DestroyVulkanMinimapRendererLocked();
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_swapchainMutex);
+            g_swapchains.erase(std::remove_if(g_swapchains.begin(), g_swapchains.end(),
+                [handle](const SwapchainRuntimeInfo& known) { return known.device == handle; }), g_swapchains.end());
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_layerMemoryMutex);
+            if (g_layerMemoryDevice == handle)
+                g_layerMemoryDevice = 0;
+        }
+        uintptr_t last = handle;
+        g_lastVulkanDevice.compare_exchange_strong(last, 0);
     }
     catch (...) {}
 }
