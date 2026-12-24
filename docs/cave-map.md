@@ -127,6 +127,10 @@ to a cave now show, two of them for only 2 to 3 s.
 
 ### 1.3 What the cave view shows
 
+<p align="center"><img src="images/surface_vs_cave.png" width="70%" alt="Left: the surface map. Right: the cave view with floor plan and walked path"></p>
+<p align="center"><sub>Drawn by the mod's own renderer outside the game, version 1.0.0 (as <code>cave_levels: "current"</code>). The picture with all
+levels is on the <a href="../README.md">project page</a>.</sub></p>
+
 Inside the same disc, rim, shadow, vignette, view cone and N badge as the surface map:
 - dark rock with low-contrast noise;
 - the floor plan (`cave_layout`, section 3.1): floors as a dim parchment, walls as a dark ink edge;
@@ -342,6 +346,9 @@ fades out (it does not end there, so it gets no ink), a floor next to plain rock
 (a drop to a lower level) fades into the rock, and the trail of other floors on the plan is
 darker ink; the walked trail, the tail, stairs, entrances and every marker stay on top. The
 Hollow Halls are in the plan too (floors there need a ceiling but not the terrain rule).
+
+<p align="center"><img src="images/cave_floor_plans.png" width="80%" alt="Floor plans of a Hollow Hall, a cave under a camp and a night temple"></p>
+<p align="center"><sub>Floor plans of the current level, drawn by the mod's own renderer outside the game, version 1.0.0.</sub></p>
 
 **Where it comes from.** `assets/embervale_caves.bin` (format EMCAVL01,
 `tools/cavegen/FORMAT.md`; 15,537,028 bytes, 38,897 chunks, 10,288,769 floor cells) is generated

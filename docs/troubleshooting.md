@@ -1,15 +1,122 @@
-# Troubleshooting: log lines
+# Troubleshooting
+
+[Documentation](README.md) · [Project page](../README.md)
+
+- [Where the log is](#where-the-log-is)
+- [Questions and answers](#questions-and-answers)
+- [Which files must be there](#which-files-must-be-there)
+- [A healthy start](#a-healthy-start)
+- [Lines that mean a feature switched itself off](#lines-that-mean-a-feature-switched-itself-off)
+- [Debug lines](#debug-lines)
+- [The cave view switches wrongly](#the-cave-view-switches-wrongly)
+- [Reporting a problem](#reporting-a-problem)
+
+## Where the log is
 
 The mod writes to the log of the loader that started it. Every line of this mod starts with
 `[Minimap]`.
 
+- Shroudtopia: `<Enshrouded folder>\shroudtopia.log`
 - Enshrouded Modloader: `<Enshrouded folder>\esl\logs\esl-client.log`, or the page *Protokoll* in the
   launcher.
-- Shroudtopia: `<Enshrouded folder>\shroudtopia.log`
 
-The addresses in the lines depend on the game build.
+The game folder: in Steam, right-click Enshrouded › Manage › Browse local files.
+
+## Questions and answers
+
+**The minimap does not show up.**
+
+- Did you hide it? Press `F10` or numpad `*`.
+- Are you in a world? In the main menu there is no minimap.
+- Are there `[Minimap]` lines in the log at all? If not, the loader did not load the mod. If Shroudtopia
+  says that `minimap_mod.dll` could not be loaded, install or repair the Microsoft Visual C++ 2015-2022
+  Redistributable (x64). You get it from Microsoft: search for "Latest supported Visual C++
+  Redistributable".
+- Are `minimap_layer.dll` and `minimap_layer.json` next to `minimap_mod.dll`? Without them the mod
+  cannot draw.
+- Does the log say `overlay off: unsupported swapchain output`? Then the game uses an HDR mode the mod
+  does not know. Only SDR and HDR10 work.
+- With both loaders installed, only one copy of the minimap runs
+  ([moving from Shroudtopia](compatibility.md#moving-from-shroudtopia-to-the-enshrouded-modloader)).
+
+**The whole map is smoke and there are no markers.** The log says `fog-of-war hook unavailable`,
+`live fog unavailable` or `world-map marker layout unavailable`. Usually a game update changed the code:
+wait for a new version of the mod. If it says `live hooks disabled by config`, set `live_hooks` back to
+`true` and restart the game.
+
+**There are no shroud clouds or contour lines.** `map layer unavailable` means that
+`embervale_shroud_1280.bin` or `embervale_height_1280.u16` is missing next to the DLL.
+
+**I do not see other players or pings.** They are not drawn on current game builds
+([why](configuration.md#markers)).
+
+**The cave view comes on in my basement.** A basement or a rock overhang can count as a cave. Press `F7`
+for the surface.
+
+**The cave view stays on outside.** Next to a cave mouth it takes about 4 to 5 seconds. In gorges and in
+ruins without a roof that lie lower than the land around them it takes about 10 seconds and 15 m of
+walking. `F7` switches at once.
+
+**The view switches at a wrong place.** See [below](#the-cave-view-switches-wrongly).
+
+**There is no floor plan in the cave view.** `cave layout unavailable` in the log means that
+`embervale_caves.bin` is missing or was made for another build. Your paths still work. Some caves are
+not in the plan, for example those you reach only by a long drop or with the grappling hook.
+
+**All servers share one cave map.** That is the default. Give a server a name of its own with
+`cave_world`. `cave_world_profiles` does it by itself but has not been tested in the game yet
+([settings](configuration.md#cave-map)).
+
+**How do I reset the cave map of a world?** Close the game and delete the file of the world in
+`mods\minimap_mod\cave_trails`, or in `esl\data\minimap_mod\cave_trails` with the Enshrouded Modloader.
+
+**The game stutters.** Set `live_hooks` to `false`, restart the game and compare. The minimap then shows
+only smoke and no markers, so set it back afterwards. `debug_logging` writes the frame times with and
+without the minimap into the log ([debug lines](#debug-lines)).
+
+**How do I turn the drawing off without removing the mod?** Hide the minimap with `F10`, or start the game with
+the environment variable `DISABLE_EMBERVALE_MINIMAP_LAYER=1`.
+
+**How do I go back to 1.0.0?** [Like this](compatibility.md#going-back-to-100).
+
+## Which files must be there
+
+With Shroudtopia:
+
+```text
+<Enshrouded folder>
+├── enshrouded.exe
+├── winmm.dll, shroudtopia.dll      Shroudtopia
+├── shroudtopia.json                its settings, also those of the minimap
+├── shroudtopia.log                 the log
+└── mods
+    └── minimap_mod
+        ├── minimap_mod.dll         the mod
+        ├── mod.json                mod info and default settings
+        ├── minimap_layer.dll       Vulkan layer (required)
+        ├── minimap_layer.json      its manifest (required)
+        ├── embervale_realmap_512.rgba / _1024.rgba / _1280.rgba   map textures
+        ├── embervale_minimap_icons.bin    marker icons
+        ├── embervale_player_arrow.rgba    player arrow
+        ├── embervale_minimap_frame.rgba, .vert.spv, .frag.spv   classic frame
+        ├── embervale_pois.bin             fixed list of places (classic look only)
+        ├── embervale_shroud_1280.bin      shroud zones
+        ├── embervale_height_1280.u16      terrain height (contours, cave detection)
+        ├── embervale_caves.bin            cave floor plans
+        ├── embervale_mapdata.json         where the data comes from (not read by the mod)
+        ├── src\mod.lua                    does nothing, for setups with EML
+        └── cave_trails\                   made by the mod: your cave paths per world
+```
+
+The files `Enshrouded-Minimap-Plus-*` from the zip (license, notices, guides) are not needed by the game.
+Keep or delete them.
+
+With the Enshrouded Modloader the mod is in `esl\mods`, its settings in `esl\config` and your cave paths
+in `esl\data\minimap_mod\cave_trails`. The launcher checks the files.
 
 ## A healthy start
+
+The addresses in the lines depend on the game build.
 
 - `[Minimap] named camera lookup | function=0x... | ... | tracking=enabled`
 - `[Minimap] world-map marker layout | clear=0x... | ... | custom_available=1`
@@ -74,6 +181,14 @@ names or ids.
 
 ## Reporting a problem
 
-Please include the game build (Steam > Enshrouded > Properties > Updates), the mod version
-(`mod.json`), what you did, and the `[Minimap]` lines of the log. Check the log for
-personal data (user names in paths, server names) and remove it before posting.
+[Open an issue](https://github.com/yourShika/Enshrouded-Minimap-Plus/issues/new/choose), in English or
+German. Please include:
+
+- the game build (Steam › Enshrouded › Properties › Updates),
+- the version of the mod (`mod.json`) and the loader with its version,
+- whether you played alone, as host or on a server,
+- what you did and what happened,
+- the `[Minimap]` lines of the log.
+
+**Remove personal data from the log first:** your Windows user name in paths, names of servers and
+players, addresses. Please do not report problems that happen with mods to Keen Games.

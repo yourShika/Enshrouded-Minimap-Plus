@@ -1,0 +1,80 @@
+name: Bug report
+description: Something in Minimap Plus doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting, in English or German. Please look at [Troubleshooting](https://github.com/yourShika/Enshrouded-Minimap-Plus/blob/main/docs/troubleshooting.md) and the open issues first.
+        This is an unofficial fan project. Please don't report problems with mods to Keen Games.
+  - type: input
+    id: version
+    attributes:
+      label: Version of Minimap Plus
+      description: In `mod.json` in the folder `minimap_mod`, or in the launcher.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: loader
+    attributes:
+      label: Loader
+      options:
+        - Shroudtopia
+        - Enshrouded Modloader
+        - Both installed
+        - Something else, or not sure
+    validations:
+      required: true
+  - type: input
+    id: loader-version
+    attributes:
+      label: Version of the loader
+      placeholder: Shroudtopia 0.1.1
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Enshrouded build number
+      description: "Steam: right-click Enshrouded › Properties › Updates."
+      placeholder: "27410447"
+    validations:
+      required: true
+  - type: dropdown
+    id: world
+    attributes:
+      label: How you played
+      options:
+        - Single player
+        - I hosted the world
+        - Guest in another player's world
+        - On a dedicated server
+        - The game didn't get that far
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: A screenshot helps when something looks wrong. Other mods you use are worth a line, too.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the game with …
+        2. Go to …
+        3. See …
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines
+      description: |
+        The lines with `[Minimap]` from `shroudtopia.log` or `esl\logs\esl-client.log` in the game folder ([where the log is](https://github.com/yourShika/Enshrouded-Minimap-Plus/blob/main/docs/troubleshooting.md#where-the-log-is)).
+        **Remove personal data first:** your Windows user name in paths (`C:\Users\...`), names of servers and players, addresses and ids.
+      render: text

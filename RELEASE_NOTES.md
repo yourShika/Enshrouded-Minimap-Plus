@@ -4,7 +4,7 @@ An update of the in-game minimap. It runs with the
 [Shroudtopia mod loader](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 as before, and now also
 with the Enshrouded Modloader.
 
-**Not tested in the game yet.** The offline tests pass; the points marked "live test open" still need
+**Not tested in a world yet.** The offline tests pass, and the game starts with it up to the main menu; the points marked "live test open" still need
 a session in the game.
 
 ## What is new

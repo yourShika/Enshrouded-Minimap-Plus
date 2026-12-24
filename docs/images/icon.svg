@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b4642"/><stop offset=".5" stop-color="#15211f"/><stop offset="1" stop-color="#0b100f"/></linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".46" r=".5"><stop offset="0" stop-color="#e2b768" stop-opacity=".30"/><stop offset="1" stop-color="#e2b768" stop-opacity="0"/></radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6dfa6"/><stop offset=".5" stop-color="#d09c4e"/><stop offset="1" stop-color="#8c5c28"/></linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#efe0b4"/><stop offset="1" stop-color="#c2a76f"/></linearGradient>
+    <clipPath id="disc"><circle cx="256" cy="256" r="166"/></clipPath><linearGradient id="arrow" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe9ae"/><stop offset="1" stop-color="#c8741f"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="112" fill="url(#glow)"/>
+  <rect x="5" y="5" width="502" height="502" rx="107" fill="none" stroke="url(#gold)" stroke-opacity=".5" stroke-width="4"/>
+  <circle cx="256" cy="256" r="172" fill="#0c0f0e"/>
+  <g clip-path="url(#disc)">
+    <path d="M60 60 H470 V250 C420 262 412 306 372 322 C330 338 318 392 268 402 C214 412 196 366 150 372 C116 376 96 350 60 356 Z" fill="url(#paper)"/>
+    <g fill="none" stroke="#8a6c3c" stroke-width="5" stroke-opacity=".55"><path d="M80 150 C150 120 190 180 250 150 S360 110 440 150"/><path d="M80 196 C160 166 200 226 268 192 S380 160 440 196"/><path d="M80 312 C130 290 170 330 220 316"/></g>
+    <path d="M282 440 C286 392 330 388 344 350 C358 312 392 312 398 276 C404 246 436 246 470 226 V470 H282 Z" fill="#5b93a3"/>
+  </g>
+  <circle cx="256" cy="256" r="172" fill="none" stroke="url(#gold)" stroke-width="16"/>
+  <path d="M256 172 L312 326 L256 292 L200 326 Z" fill="url(#arrow)" stroke="#1c4a48" stroke-width="9" stroke-linejoin="round"/>
+  <circle cx="256" cy="84" r="31" fill="#3b2a18" stroke="url(#gold)" stroke-width="7"/>
+  <path d="M246 97 V71 L266 97 V71" fill="none" stroke="#f3dfae" stroke-width="6.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
