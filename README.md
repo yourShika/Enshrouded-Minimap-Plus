@@ -351,7 +351,8 @@ Repository layout:
 
 ## FAQ and troubleshooting
 
-**Where is the log?** `<Enshrouded folder>\shroudtopia.log`. All lines of this mod start with
+**Where is the log?** With the Enshrouded Modloader `<Enshrouded folder>\esl\logs\esl-client.log`,
+with Shroudtopia `<Enshrouded folder>\shroudtopia.log`. All lines of this mod start with
 `[Minimap]`. A healthy start contains `load complete`, `loaded map layers | shroud=ok | height=ok`
 and `Vulkan minimap renderer ready`.
 
@@ -391,7 +392,7 @@ More log lines and what they mean: [docs/troubleshooting.md](docs/troubleshootin
 
 **Reporting a problem.** Open an issue with the game build (Steam > Enshrouded > Properties >
 Updates shows the build ID), the mod version, what you did and the `[Minimap]` lines of
-`shroudtopia.log`. Remove anything personal from the log before you post it.
+the log. Remove anything personal from the log before you post it.
 
 ## Credits
 
@@ -483,7 +484,8 @@ ist implementiert, der Test im Spiel ist aber noch offen, deshalb ist es normale
 **Einstellungen** stehen in `<Spielordner>\shroudtopia.json` unter `mods.minimap_mod` (Tabellen
 oben unter [Configuration](#configuration)). Die Datei wird jede Sekunde neu gelesen.
 
-**Probleme?** Das Protokoll ist `<Spielordner>\shroudtopia.log` (Zeilen mit `[Minimap]`). Nach
+**Probleme?** Das Protokoll ist mit dem Enshrouded Modloader `<Spielordner>\esl\logs\esl-client.log`,
+mit Shroudtopia `<Spielordner>\shroudtopia.log` (Zeilen mit `[Minimap]`). Nach
 einem Spiel-Update schalten sich nicht passende Teile selbst ab, das Spiel läuft weiter.
 
 **Hinweis.** Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Die Kartendaten stammen aus

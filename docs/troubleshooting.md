@@ -1,7 +1,13 @@
 # Troubleshooting: log lines
 
-The mod writes to Shroudtopia's log, `<Enshrouded folder>\shroudtopia.log`. Every line of this
-mod starts with `[Minimap]`. The addresses in the lines depend on the game build.
+The mod writes to the log of the loader that started it. Every line of this mod starts with
+`[Minimap]`.
+
+- Enshrouded Modloader: `<Enshrouded folder>\esl\logs\esl-client.log`, or the page *Protokoll* in the
+  launcher.
+- Shroudtopia: `<Enshrouded folder>\shroudtopia.log`
+
+The addresses in the lines depend on the game build.
 
 ## A healthy start
 
@@ -29,7 +35,7 @@ The game keeps running in every case.
 | `world-map marker layout unavailable: <reason>` or `world-map marker capture disabled: <reason>` | No markers, marked point or altar zones. |
 | `Pergament renderer unavailable; using classic widget \| reason=...` | The classic look is drawn instead. |
 | `exception on the present path; frame presented unchanged \| stage=...` | An exception on the render thread was caught; that frame has no minimap. |
-| `overlay off: unsupported swapchain output \| ...` | The game's output format is not SDR or HDR10; nothing is drawn and F9 does not open. |
+| `overlay off: unsupported swapchain output \| ...` | The game's output format is not SDR or HDR10; nothing is drawn. |
 | `map layer unavailable \| file=... \| reason=...` | No shroud clouds or no contour lines (file missing next to the DLL). |
 | `live hooks disabled by config (live_hooks=false)` | `live_hooks` is off: smoke only, no markers. |
 | `waypoint feed unavailable: <reason>` / `waypoint feed disabled: <reason>` | No marked point (the rest works). |
@@ -69,5 +75,5 @@ names or ids.
 ## Reporting a problem
 
 Please include the game build (Steam > Enshrouded > Properties > Updates), the mod version
-(`mod.json`), what you did, and the `[Minimap]` lines of `shroudtopia.log`. Check the log for
+(`mod.json`), what you did, and the `[Minimap]` lines of the log. Check the log for
 personal data (user names in paths, server names) and remove it before posting.
