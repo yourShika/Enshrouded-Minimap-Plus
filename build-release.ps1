@@ -11,8 +11,9 @@
     build\layer\minimap_layer.dll
 
   Checks: the frozen files in sdk\ before the build; after it the version in the DLLs, the entry
-  points under both loaders (tests\entry_test.cpp), and that the DLLs hold no local path and
-  nothing of the menu that left this mod in 2.0.0.
+  points under both loaders (tests\entry_test.cpp), that the DLLs hold no local path and
+  nothing of the menu that left this mod in 2.0.0, and that minimap_mod.dll starts with an
+  older Visual C++ runtime.
 
   -Package      also runs package-release.ps1 and writes both release zips to dist\
   -LowPriority  one compiler process at idle priority (for building while a game runs)
@@ -62,6 +63,11 @@ foreach ($name in "build\$Platform\$Configuration\mods\minimap_mod.dll", "build\
   $text = $latin1.GetString([System.IO.File]::ReadAllBytes($dll)).Replace("`0", "")
   foreach ($word in "loot", "beute", ":\users\", $root) {
     if ($text.IndexOf($word, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$name contains '$word'" }
+  }
+  # Only the std::mutex that also works with an older Visual C++ runtime imports this function.
+  # entry_test cannot see the difference: it runs with the current runtime of this PC.
+  if ($name -like "*minimap_mod.dll" -and $text.IndexOf("_Mtx_init_in_situ", [StringComparison]::Ordinal) -lt 0) {
+    throw "$name was built without _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR and crashes with a Visual C++ runtime older than 14.38"
   }
 }
 if ($Configuration -eq "Release") {

@@ -242,7 +242,7 @@ finite, yLow <= yHigh, kind <= 1.
 - Before the first version 2 file of a world, its version 1 file (`<key>.bin`, or `<key>.bak` when the
   `.bin` was damaged) is copied to `cave_trails\v1\<key>.bin`. That copy is never overwritten. When it
   cannot be written, the save fails like any other and is tried again. To go back to 1.0.0, copy the
-  file one folder up.
+  file one folder up; it replaces the version 2 file there, so save that one first.
 - Save (I/O worker, which also serialises a copy of the trail): `<key>.bin.tmp`, `FlushFileBuffers`, `ReplaceFileW` (keeps `<key>.bak`) or
   `MoveFileExW` for the first file. If `ReplaceFileW` fails and `<key>.bin` is gone (error
   1177 and similar), the temp file is moved into place (counts as saved); otherwise `<key>.bak`

@@ -81,9 +81,10 @@ Going back to 1.0.0
 -------------------
 Close Enshrouded. Extract the zip of 1.0.0 from the project page (Releases) into
 the Enshrouded game folder and replace the files. cave_trails stays.
-2.0.0 saves cave trails with very many parts in a new format. The last file in
-the old format is then in mods\minimap_mod\cave_trails\v1. Copy it one folder up
-for 1.0.0.
+2.0.0 saves cave trails with very many parts in a new format. The file from
+before that is then in mods\minimap_mod\cave_trails\v1. Copy it one folder up
+for 1.0.0. It replaces the newer map there: copy the cave_trails folder first if
+you want to keep that one.
 
 Not affiliated with Keen Games. Use at your own risk. The map data files are
 derived from Enshrouded's game files and belong to Keen Games (see

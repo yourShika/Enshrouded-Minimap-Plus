@@ -36,7 +36,8 @@ a session in the game.
 
 Extract the zip of 1.0.0 into the game folder and replace the files; `cave_trails` stays. 1.0.0
 leaves trail files of version 2 alone and starts with an empty cave map. To get the old map back,
-copy the file from `cave_trails\v1` one folder up.
+copy the file from `cave_trails\v1` one folder up. It replaces the newer map there: copy the
+`cave_trails` folder first if you want to keep that one.
 
 ## Known limits
 

@@ -53,8 +53,9 @@ Enshrouded beenden. Die Zip-Datei von 1.0.0 von der Projektseite (Releases) in
 den Spielordner entpacken und vorhandene Dateien ersetzen. cave_trails bleibt
 erhalten.
 Höhlenwege mit sehr vielen Teilen speichert 2.0.0 in einem neuen Format. Die
-letzte Datei im alten Format liegt dann in mods\minimap_mod\cave_trails\v1.
-Kopiere sie für 1.0.0 einen Ordner höher.
+Datei von davor liegt dann in mods\minimap_mod\cave_trails\v1. Kopiere sie für
+1.0.0 einen Ordner höher. Sie ersetzt dort die neuere Karte. Willst du die
+behalten, kopiere vorher den Ordner cave_trails.
 
 Probleme
 Protokoll: shroudtopia.log im Spielordner, Zeilen mit [Minimap].
