@@ -1,5 +1,18 @@
 # Regression tests
 
+`run-tests.ps1` builds and runs every offline test below, one compiler process at a time:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -LowPriority
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -LowPriority -Only cave_map_test,tracking_test
+```
+
+Without `-Exe <copies of enshrouded.exe>` the fog, markers and marks tests run with `--no-exe`.
+The GPU tests are only built, and only when `-Only` names them.
+
+`entry_test` loads the built `minimap_mod.dll` the way both loaders do: exports, version, layer path,
+settings file, claim, second copies and pin. `build-release.ps1` runs it, too.
+
 ## Pergament rework modules (no game needed)
 
 From a Visual Studio x64 Native Tools prompt at the repository root:
@@ -8,17 +21,19 @@ From a Visual Studio x64 Native Tools prompt at the repository root:
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_fog_test.cpp src\rework\live_fog.cpp /Fe:build\tests\rework_fog_test.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_markers_test.cpp src\rework\live_map_markers.cpp /Fe:build\tests\rework_markers_test.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_layers_test.cpp src\rework\map_layers.cpp /Fe:build\tests\rework_layers_test.exe
-.\build\tests\rework_fog_test.exe <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
-.\build\tests\rework_markers_test.exe <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
+.\build\tests\rework_fog_test.exe <exe copy of build 27410447> <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
+.\build\tests\rework_markers_test.exe <exe copy of build 27410447> <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
 .\build\tests\rework_layers_test.exe .
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_marks_test.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\live_map_markers.cpp /Fe:build\tests\rework_marks_test.exe
-.\build\tests\rework_marks_test.exe <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
+.\build\tests\rework_marks_test.exe <exe copy of build 27410447> <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_detect_test.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_detect_test.exe
 .\build\tests\cave_detect_test.exe .
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
 .\build\tests\cave_map_test.exe . build\cave_map_test
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
 .\build\tests\cave_layout_test.exe .
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_worlds_test.cpp src\rework\cave_worlds.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_worlds_test.exe
+.\build\tests\cave_worlds_test.exe build\cave_worlds_test
 node tools\mapdata\verify_mapdata.js --assets assets --out build\mapdata_preview
 ```
 
@@ -32,8 +47,10 @@ It prints the lines of a short walk on the real layer and fails if it can't find
 `assets\embervale_height_1280.u16` and `assets\embervale_shroud_1280.bin` under the folder
 it is given. It takes under a second.
 
-`cave_map_test` covers the cave map (`docs/cave-map.md`): the auto view rules and a replay
-of the in-game log of 2026-12-05 (14 switches), the key rules, the trail store (cells, bands,
+`cave_map_test` covers the cave map (`docs/cave-map.md`): the auto view rules on made-up traces (open exit,
+pauses, shallow caves, lit gaps, gorges, teleports; a table prints the times of the 1.0.0 rule next to
+the new ones, a proven exit must be drawn within 2 s), a replay of the in-game log of 2026-12-05
+(22 switches), the trace file, the key rules, the trail store (cells, bands,
 chunk keys, the fixed index, eviction, merge), recording and polyline breaks, floors, stairs
 and entrances, the raster (texel layout, dilation, floors, border, underlay hook), sprites,
 the file format (round trip, every invalid case, `.bad`/`.bak`, a newer version), the world
@@ -45,9 +62,12 @@ line byte for byte. Since the review of 2026-12-06 it also replays the core over
 entrance candidate (pending until the view enters, dropped on a jump or a short spell), the
 save fallbacks (`ReplaceFileW` error 1177, `.bak` restored), `cave_map_save` / `cave_map` /
 `cave_world` changed during a session, the read retry and the session-end lines, the world
-key fallback after 60 s, the serialize time (median < 1.5 ms on a full store) and
+key fallback after 60 s, the time to copy a full store for a save (median < 1.5 ms) and
 `bad_alloc` inside `Update`, `Serialize` and the I/O worker (no deadlock, cave map off, the
-process lives on). It takes about 10 s. Since the floor plan it also checks that
+process lives on). It takes about 10 s. It also covers both
+file versions with the frozen 1.0.0 parser (`trail_parser_1_0_0.h`): 4096, 4097 and 16384 chunks, and
+the copy in `cave_trails\v1`. `run-tests.ps1 -Trails <folder>` adds real trail files (only read).
+Since the floor plan it also checks that
 `FillWithTrail` gets the raster's current floor (R) and the ready line's `layout=` field.
 Since the F7 report of 2026-12-06 it checks the forced view: a replay of 08:56 to 09:17:30Z
 (forced Cave in the Hollow Hall, the jump home) ends in Auto with the surface view and no cells
@@ -78,6 +98,19 @@ must take under 0.5 ms, the whole raster
 and nothing may allocate. It fails if it can't find `assets\embervale_caves.bin` under the
 folder it is given. It takes about 3 seconds.
 
+`cave_levels_test` covers the levels (`docs/cave-map.md` 3.2) on the real plan: the brightness curve and
+its steepest step, the two layers of the raster against a plain reference, stairs and rings of other
+levels, the height follower (stairs, falls), and at the 24 densest windows that every floor of the
+current level has full weight, that all others are darker, that climbing 240 steps of 0.1 m changes no
+texel by more than 0.05, and the median time of a rebuild (under 2 ms). It writes the picture
+`build\cave_levels_test\levels.ppm` with a CPU copy of the shader (`cave_shade.h`). `-Trails` adds a
+real trail to it.
+
+`cave_worlds_test` covers the world profiles (2.8): the list file and damaged ones, the altar matching,
+the server id in a game log (made-up ids), whole sessions of every case in the table of 2.8 with the
+files they leave, that no id is in `worlds.json` or in a log line, and a merge through the runtime of
+`cave_map`.
+
 `rework_marks_test` covers the marked-point feed and the altar zones
 and takes about 12 s.
 
@@ -89,7 +122,8 @@ and starting and stopping it. It takes a few seconds.
 The markers test takes about 14 s (it waits out 100 rate-limit windows) and a few seconds
 for each exe. The fog, markers and marks tests check the plans and changed images (drift)
 for every exe copy on the command line. **For the full check give them a copy of every build in
-`tools\common\exe_builds.h`** (26430625, 27054636, 27063612 and 27093864; your own copies of `enshrouded.exe`, they are not in the repository): each value must match its
+`tools\common\exe_builds.h`** (26430625, 27054636, 27063612, 27093864 and
+27410447; your own copies of `enshrouded.exe`, they are not in the repository): each value must match its
 build, an unknown build fails, and so does a run without a copy of each build. Only
 `--no-exe` (alone) runs them without any copy; that run prints `SKIP (--no-exe)` and is not
 enough for a release. Their runtime checks fail (instead of being skipped) if the fake
@@ -105,12 +139,15 @@ and the Pergament marker mapping with a substitute snapshot source;
 the classic widget keeps submitting. `map_features_test` also checks the custom-pin
 flags, the `altar_zone_fallback` rounding, the hook timing slots, the minimap frames
 line, the single read of the config file per poll, an even map rotation at 40..144 fps
-and that the marked-point and altar feeds draw nothing without a decoded layout. It also
-checks the cave map keys (`cave_map`, `cave_view_key`, `cave_world`, `cave_map_save`,
-`cave_layout`: defaults, file values, the config line), the floor plan service (`off` loads
+and that the marked-point and altar feeds draw nothing without a decoded layout. The real
+Pergament renderer runs there on a device that draws nothing: the cave view without a raster is an
+empty disc, never the surface map. It also checks the cave map keys (`cave_map`, `cave_view_key`,
+`cave_world`, `cave_map_save`,
+`cave_layout`, `cave_levels`, `cave_world_profiles`, `cave_trace`: defaults, file values, the config
+line), the world key with the profiles off (as in 1.0.0, one line per session) and on, the floor plan service (`off` loads
 nothing, a missing file logs one `cave layout unavailable` line, the shipped file copied to a
 temporary mod folder logs `cave layout ready` and switches to `near`), that `cave_detect_log=false` keeps the detector stepping for
-the cave map, the view key cycle (ignored while the loot menu is open) and the cave zoom.
+the cave map, the view key cycle and the cave zoom.
 The fake device fails the whole Pergament renderer, so a failure of only the cave pipeline is
 covered on the GPU by `gpu_offscreen_test --cave-fail`, `--cave-fail-late` and
 `--cave-fail-helper`.
@@ -122,7 +159,7 @@ Read-only validators against the running game (they open it with
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_fog.cpp src\rework\live_fog.cpp /Fe:build\tools\validate_fog.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_markers.cpp src\rework\live_map_markers.cpp /Fe:build\tools\validate_markers.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_marks.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\live_map_markers.cpp /Fe:build\tools\validate_marks.exe
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp src\rework\map_layers.cpp src\rework\gpu_menu.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp src\rework\game_input.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp user32.lib gdi32.lib /Fe:build\tools\gpu_offscreen_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp src\rework\map_layers.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp /Fe:build\tools\gpu_offscreen_test.exe
 ```
 
 `--exe <enshrouded.exe>` checks the file only; the comment at the top of each tool lists its options.
@@ -140,7 +177,7 @@ renderer build and submit on a real GPU, with offscreen images. `layer_test` che
 the layer passes to the mod:
 
 ```powershell
-cl /nologo /O2 /EHa /W3 /std:c++17 /DUNICODE /D_UNICODE /I src /I tools /I include tests\present_gpu_test.cpp src\rework\live_fog.cpp src\rework\live_map_markers.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\map_layers.cpp src\rework\gpu_minimap.cpp src\rework\game_input.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp src\rework\gpu_menu.cpp src\rework\cave_detect.cpp src\rework\cave_map.cpp src\rework\cave_layout.cpp user32.lib gdi32.lib /Fe:build\tests\present_gpu_test.exe
+cl /nologo /O2 /EHa /W3 /std:c++17 /DUNICODE /D_UNICODE /I src /I tools /I include tests\present_gpu_test.cpp src\rework\live_fog.cpp src\rework\live_map_markers.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\cave_worlds.cpp src\rework\map_layers.cpp src\rework\gpu_minimap.cpp src\rework\cave_detect.cpp src\rework\cave_map.cpp src\rework\cave_layout.cpp user32.lib /Fe:build\tests\present_gpu_test.exe
 .\build\tests\present_gpu_test.exe assets build\present_gpu
 cl /nologo /EHsc /W4 /std:c++17 /LD /DLAYER_TEST_MOD tests\layer_test.cpp /Fe:build\layer_test\minimap_mod.dll
 cl /nologo /EHsc /W4 /std:c++17 tests\layer_test.cpp /Fe:build\layer_test\layer_test.exe
@@ -190,35 +227,9 @@ the map turns. Where a 1 m texel covers at least 3 px (`_3x`, zoom 9) none are a
 5 and 6 in `_1x` a one-texel island of the real plan and the trail's ink edge are single pixels
 themselves, so the count is only printed.
 
-`--menu` adds the loot menu cases (17 states at 1080p,
-1440p and 2160p) in `<outdir>\menu` (`--menu-outdir` changes it); `--menu-only`
-skips every minimap case before them. Start it at below-normal priority.
-
-## Loot menu (no game needed)
-
-```powershell
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include tests\loot_menu_test.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp src\rework\game_input.cpp user32.lib gdi32.lib /Fe:build\tests\loot_menu_test.exe
-.\build\tests\loot_menu_test.exe
-```
-
-`loot_menu_test` covers which rows can be switched (every reason), the width of every hint,
-`PublishWorld` (sample time, verified samples only), the key filter and swallow policy, the menu
-state machine against the shared block (pending, locks, heartbeat), the layout at three
-resolutions and the German labels (GDI bake, glyph coverage). Its toggle publish-order stress
-test runs the loot mod's own `PublishState`, which lives in the separate
-[Enshrouded-Loot-Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet) repository: build
-with `/DLOOT_MENU_TEST_WITH_LOOT_SETTINGS`, `/I <Loot Magnet>\src` and
-`<Loot Magnet>\src\loot\loot_settings.cpp` to include it; otherwise it prints `SKIP`. The loot
-mod's own tests live in that repository.
-
-The MSBuild tests (`map_features_test`, `markers_test`, `renderer_test`,
-`tracking_test`) include `src\dllmain.cpp` and therefore also compile
-the loot menu sources (`src\rework\game_input.cpp`, `loot_menu.cpp`,
-`menu_labels.cpp`, `gpu_menu.cpp`). `map_features_test` also checks
-`loot_menu_key` (F8 accepted; F1, F12, the minimap toggle key, Numpad * and
-unknown names fall back to F9) and that the menu panel stays on screen and clear
-of the minimap for every `position`, `minimap_size` 70/100/160, both map styles
-and four resolutions. MSBuild's incremental check does not always see changes in
+The MSBuild tests (`map_features_test`, `markers_test`, `renderer_test`, `tracking_test`) include
+`src\dllmain.cpp`. `map_features_test` also checks the key names and that the `loot_menu_key` of an
+old 1.0.0 config changes nothing. MSBuild's incremental check does not always see changes in
 `src\dllmain.cpp` through the test's `#include`; use `/t:Rebuild` after editing it.
 
 # Camera tracking regression tests

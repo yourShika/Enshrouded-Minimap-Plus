@@ -1,7 +1,6 @@
 #pragma once
 
-// How player_camera_transform picks the local player. Pure, so
-// tests/loot_core_test.cpp checks it against the exe copy.
+// How player_camera_transform picks the local player. Pure: it only reads the image it is given.
 //
 // LocalPlayerData is a world resource: every record of that system points at the same one. The
 // game loops over all networked players and keeps the one whose entity id equals

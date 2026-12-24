@@ -1,0 +1,478 @@
+{
+  "schema": 1,
+  "fields": [
+    {
+      "file": "settings.json",
+      "key": "position",
+      "type": "enum",
+      "label": {
+        "de": "Platz auf dem Bildschirm"
+      },
+      "default": "bottom-right",
+      "values": [
+        "top-right",
+        "middle-right",
+        "bottom-right"
+      ],
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "toggle_key",
+      "type": "key",
+      "label": {
+        "de": "Taste: Minimap ein und aus"
+      },
+      "help": {
+        "de": "Die Taste * auf dem Ziffernblock geht immer."
+      },
+      "default": "F10",
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "map_style",
+      "type": "enum",
+      "label": {
+        "de": "Aussehen"
+      },
+      "help": {
+        "de": "pergament = Karte auf Pergament, classic = einfaches altes Aussehen ohne Höhlenansicht."
+      },
+      "default": "pergament",
+      "values": [
+        "pergament",
+        "classic"
+      ],
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "minimap_size",
+      "type": "int",
+      "label": {
+        "de": "Größe (Prozent)"
+      },
+      "default": 100,
+      "min": 70,
+      "max": 160,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "flame_level",
+      "type": "int",
+      "label": {
+        "de": "Stufe deiner Flamme"
+      },
+      "help": {
+        "de": "Schleier über dieser Stufe wird lila gezeigt. 0 = aller Schleier ist blau."
+      },
+      "default": 0,
+      "min": 0,
+      "max": 10,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "hdr_white_nits",
+      "type": "int",
+      "label": {
+        "de": "Helligkeit bei HDR"
+      },
+      "help": {
+        "de": "Wirkt nur, wenn das Spiel in HDR läuft."
+      },
+      "default": 250,
+      "min": 80,
+      "max": 400,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "animate_fog",
+      "type": "bool",
+      "label": {
+        "de": "Rauch und Wolken bewegen sich"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_world_markers",
+      "type": "bool",
+      "label": {
+        "de": "Orte, Altäre, Personen und eigene Pins zeigen"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_hint_markers",
+      "type": "bool",
+      "label": {
+        "de": "Hinweise auf unentdeckte Orte zeigen"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_death_markers",
+      "type": "bool",
+      "label": {
+        "de": "Grabsteine zeigen"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_waypoints",
+      "type": "bool",
+      "label": {
+        "de": "Markierten Punkt zeigen"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_pin_highlight",
+      "type": "bool",
+      "label": {
+        "de": "Markierter Punkt leuchtet sanft auf"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "pin_rim_clamp",
+      "type": "bool",
+      "label": {
+        "de": "Markierten Punkt am Rand festhalten"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "pin_rim_ticks",
+      "type": "int",
+      "label": {
+        "de": "Anzahl entfernter Pins am Rand"
+      },
+      "default": 3,
+      "min": 0,
+      "max": 8,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_altar_zones",
+      "type": "bool",
+      "label": {
+        "de": "Baubereich der Flammenaltäre zeigen"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_other_players",
+      "type": "bool",
+      "label": {
+        "de": "Mitspieler zeigen"
+      },
+      "help": {
+        "de": "Geht mit der aktuellen Spielversion noch nicht."
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "show_pings",
+      "type": "bool",
+      "label": {
+        "de": "Pings zeigen"
+      },
+      "help": {
+        "de": "Geht mit der aktuellen Spielversion noch nicht."
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_map",
+      "type": "bool",
+      "label": {
+        "de": "Höhlenansicht"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_view_key",
+      "type": "key",
+      "label": {
+        "de": "Taste: Höhlenansicht umschalten"
+      },
+      "help": {
+        "de": "Automatik, immer Oberfläche, immer Höhle."
+      },
+      "default": "F7",
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_layout",
+      "type": "enum",
+      "label": {
+        "de": "Grundriss der Höhle"
+      },
+      "help": {
+        "de": "full = ganze Etage, near = nur um deine Wege, off = nur deine Wege."
+      },
+      "default": "full",
+      "values": [
+        "full",
+        "near",
+        "off"
+      ],
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_levels",
+      "type": "enum",
+      "label": {
+        "de": "Etagen der Höhle"
+      },
+      "help": {
+        "de": "all = alle Etagen, deine ist hell, die anderen sind dunkler. current = nur deine Etage."
+      },
+      "default": "all",
+      "values": [
+        "all",
+        "current"
+      ],
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_map_save",
+      "type": "bool",
+      "label": {
+        "de": "Wege in Höhlen speichern"
+      },
+      "default": true,
+      "live": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_world",
+      "type": "text",
+      "label": {
+        "de": "Name der Höhlenkarte"
+      },
+      "help": {
+        "de": "Leer lassen für die Automatik."
+      },
+      "default": "",
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_world_profiles",
+      "type": "bool",
+      "label": {
+        "de": "Eigene Höhlenkarte je Server"
+      },
+      "help": {
+        "de": "Noch in Erprobung. Erkennt eine Welt an deinen Flammenaltären. Gilt ab dem nächsten Betreten einer Welt."
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_trace",
+      "type": "bool",
+      "label": {
+        "de": "Aufzeichnung für die Fehlersuche"
+      },
+      "help": {
+        "de": "Schreibt höchstens 20 Minuten lang auf, wann die Höhlenansicht umschaltet. Ohne Namen und ohne deine echten Koordinaten."
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "heading_smoothing_ms",
+      "type": "int",
+      "label": {
+        "de": "Drehung glätten (Millisekunden)"
+      },
+      "default": 55,
+      "min": 0,
+      "max": 250,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "max_icons",
+      "type": "int",
+      "label": {
+        "de": "Höchstzahl der Symbole"
+      },
+      "default": 64,
+      "min": 8,
+      "max": 128,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "altar_zone_fallback",
+      "type": "int",
+      "label": {
+        "de": "Baubereich bei unbekannter Altarstufe (Meter)"
+      },
+      "help": {
+        "de": "0 = nicht zeichnen. Erlaubt sind 40, 80, 120 und 160."
+      },
+      "default": 0,
+      "min": 0,
+      "max": 160,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "icon_style",
+      "type": "enum",
+      "label": {
+        "de": "Symbole im alten Aussehen"
+      },
+      "default": "original",
+      "values": [
+        "original",
+        "world-map"
+      ],
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "map_light",
+      "type": "int",
+      "label": {
+        "de": "Helligkeit im alten Aussehen"
+      },
+      "default": 55,
+      "min": 0,
+      "max": 100,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "map_sample_step",
+      "type": "int",
+      "label": {
+        "de": "Feinheit im alten Aussehen"
+      },
+      "help": {
+        "de": "1 = fein, 4 = grob."
+      },
+      "default": 2,
+      "min": 1,
+      "max": 4,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "allow_static_poi_fallback",
+      "type": "bool",
+      "label": {
+        "de": "Feste Ortsliste als Ersatz (altes Aussehen)"
+      },
+      "help": {
+        "de": "Zeigt auch Orte, die du noch nicht gefunden hast."
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "render_camera_fallback",
+      "type": "bool",
+      "label": {
+        "de": "Position ersatzweise aus dem Bild lesen"
+      },
+      "default": true,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "live_hooks",
+      "type": "bool",
+      "label": {
+        "de": "Nebel und Symbole live aus dem Spiel lesen"
+      },
+      "help": {
+        "de": "Wirkt erst nach einem Neustart des Spiels."
+      },
+      "default": true,
+      "live": false,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "cave_detect_log",
+      "type": "bool",
+      "label": {
+        "de": "Höhlenerkennung ins Protokoll schreiben"
+      },
+      "default": true,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "debug_logging",
+      "type": "bool",
+      "label": {
+        "de": "Ausführliches Protokoll"
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
+      "key": "debug_reveal_map",
+      "type": "bool",
+      "label": {
+        "de": "Zum Testen: ganze Karte aufdecken"
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 // Production readers and drawing commands, without hooking or modifying a game.
 #include "../src/dllmain.cpp"
+#include <filesystem>
 #include <iostream>
+#include <map>
 
 namespace
 {
@@ -207,14 +209,22 @@ namespace
         Check(g_caveLayoutMode == static_cast<int>(MinimapCaveLayout::Mode::Full) &&
             logged("[Minimap] config", " | cave_layout=full (unknown value, full used)"), "an unknown cave_layout is full, and the line says so");
 
+        // cave_levels: all by default, current; unknown values are all.
+        Check(g_caveLevelsAll && logged("[Minimap] config", " | cave_levels=all"), "cave_levels defaults to all; in the config line");
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41, \"cave_levels\": \"current\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(!g_caveLevelsAll && logged("[Minimap] config", " | cave_levels=current"), "cave_levels current; a change alone logs the config line");
+        caveLogLines.clear();
+        write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 41, \"cave_levels\": \"both\" } } }");
+        RefreshMinimapConfig(&config);
+        Check(g_caveLevelsAll && logged("[Minimap] config", " | cave_levels=all (unknown value, all used)"), "an unknown cave_levels is all, and the line says so");
+
         caveLogLines.clear();
         write("{ \"mods\": { \"minimap_mod\": { \"cave_view_key\": \"F1\" } } }");
         RefreshMinimapConfig(&config);
         Check(g_caveViewKey == VK_F7 && logged("[Minimap] cave view key", "cave_view_key \"F1\" rejected") &&
             logged("[Minimap] config", " | cave_view_key=F7"), "cave_view_key F1 is rejected with one line (F7)");
-        write("{ \"mods\": { \"minimap_mod\": { \"cave_view_key\": \"F9\" } } }");
-        RefreshMinimapConfig(&config);
-        Check(g_caveViewKey == VK_F7, "cave_view_key cannot take the loot menu key");
 
         caveLogLines.clear();
         write("{ \"mods\": { \"minimap_mod\": { \"cave_detect_log\": false } } }");
@@ -229,7 +239,7 @@ namespace
         Check(!MinimapCaveMap::IsActive() && logged("[Minimap] config", " | cave_map=on (pergament only)"),
             "map_style=classic: the cave map is inactive and the config line says why");
 
-        // The view key: Auto -> Surface -> Cave -> Auto, ignored while the loot menu is open.
+        // The view key: Auto -> Surface -> Cave -> Auto.
         caveLogLines.clear();
         write("{ \"mods\": { \"minimap_mod\": { \"map_light\": 40 } } }");
         RefreshMinimapConfig(&config);
@@ -239,10 +249,8 @@ namespace
         const bool surface = MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Surface && !g_caveViewShown;
         OnCaveViewKeyPressed();
         const bool cave = MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Cave && g_caveViewShown;
-        MinimapCaveMap::OnViewKey(true, &CaveMapLogSink);
-        const bool kept = MinimapCaveMap::Mode() == MinimapCaveMap::ViewMode::Cave;
-        Check(surface && cave && kept && logged("[Minimap] cave view mode=surface", "key=F7") && logged("[Minimap] cave view mode=cave", "key=F7"),
-            "the view key cycles Auto -> Surface -> Cave and is ignored while the loot menu is open");
+        Check(surface && cave && logged("[Minimap] cave view mode=surface", "key=F7") && logged("[Minimap] cave view mode=cave", "key=F7"),
+            "the view key cycles Auto -> Surface -> Cave");
 
         // +/- change the cave zoom (5..9) while the cave view is shown, the surface zoom otherwise.
         const int surfaceStep = g_minimapZoomStep.load();
@@ -347,89 +355,328 @@ namespace
         g_modContext = previousContext;
     }
 
-    // Loot menu integration: loot_menu_key and the panel
-    // placement against the minimap rectangle the present path computes.
-    std::string testLootMenuKey;
-    std::string testToggleKey;
-    void CheckLootMenuIntegration()
+    // cave_world_profiles: off, a server is "online" as in 1.0.0 and one line per session counts the
+    // altars; on, the trail gets its key from cave_worlds (cave_worlds_test).
+    void CheckCaveWorldKey()
     {
+        static std::vector<std::string> lines;
         ModContext config{};
-        config.config.GetString = [](const char*, const char* key, std::string fallback) {
-            if (std::strcmp(key, "toggle_key") == 0 && !testToggleKey.empty())
-                return testToggleKey;
-            return std::strcmp(key, "loot_menu_key") == 0 ? testLootMenuKey : fallback;
-        };
-        testLootMenuKey = "F8";
-        RefreshMinimapConfig(&config);
-        Check(g_lootMenuKey == VK_F8, "loot_menu_key F8 is used");
-        for (const char* rejected : { "F1", "F12", "F10", "NumpadMultiply", "nonsense", "" })
-        {
-            testLootMenuKey = rejected;
-            RefreshMinimapConfig(&config);
-            if (g_lootMenuKey != VK_F9)
+        config.Log = [](const char* message) { lines.emplace_back(message); };
+        ModContext* const previousContext = g_modContext;
+        g_modContext = &config;
+        const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("cave_worlds_" + std::to_string(GetCurrentProcessId()));
+        std::filesystem::remove_all(folder);
+        MinimapCaveMap::SetStorageDirectory(folder.wstring());
+        std::string tail = "[online] Added peer 0(1) (12345)\n[Session] finished transition from 'Lobby' to 'Client_Online' (current='Client_Online')!\n";
+        // One session of 195 s, a poll per second. drawn(now): the map is drawn, so the altars are read.
+        std::size_t linesBeforeEnd = 0;
+        MinimapAltars::Snapshot altars;
+        const auto session = [&](bool profiles, const auto& drawn) {
+            g_caveWorldProfiles.store(profiles);
+            lines.clear();
+            int polls = 0;
+            for (DWORD now = 5000; now <= 200000; now += 1000)
             {
-                std::cerr << "loot_menu_key " << rejected << " -> " << g_lootMenuKey << '\n';
-                Check(false, "loot_menu_key rejects F1, F12, the toggle key, Numpad * and unknown names");
+                if (drawn(now))
+                {
+                    altars.tick = now;
+                    MinimapAltars::PublishForTest(&altars);
+                }
+                ServiceCaveWorldKey(tail, now);
+                polls += MinimapCaveMap::HasWorldKey() ? 1 : 0;
             }
-        }
-        Check(true, "loot_menu_key rejects F1, F12, the toggle key, Numpad * and unknown names (F9)");
-        // toggle_key F9: the default loot_menu_key F9 must not become the toggle key too.
-        testToggleKey = "F9";
-        bool distinct = true;
-        for (const char* value : { "F9", "", "nonsense", "NumpadMultiply" })
+            linesBeforeEnd = lines.size();
+            ClearLiveMarkers();
+            return polls;
+        };
+        const auto never = [](DWORD) { return false; };
+        const auto always = [](DWORD) { return true; };
+        ClearLiveMarkers();
+        const auto count = [&](const char* text) {
+            return std::count_if(lines.begin(), lines.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+        };
+        const char* const unread = "[Minimap] cave worlds | profiles=off | flame altars seen=not read";
+        Check(session(false, never) == 196 && lines.size() == 1 && linesBeforeEnd == 0 && count(unread) == 1 && !std::filesystem::exists(folder),
+            "cave_world_profiles off: the key at the first poll, no file; altars that were never read are no zero, one line at the session end");
+        altars.valid = true;
+        Check(session(false, always) == 196 && lines.size() == 1 && linesBeforeEnd == 1 && count("flame altars seen=0") == 1, "a list without altars is a real zero");
+        altars.zones.resize(3);
+        for (std::size_t i = 0; i < altars.zones.size(); ++i)
+            altars.zones[i].x = 100.0f * static_cast<float>(i + 1);
+        Check(session(false, [](DWORD now) { return now <= 40000 || now >= 90000; }) == 196 && lines.size() == 1 && linesBeforeEnd == 1 &&
+            count("flame altars seen=3") == 1, "the map hidden after 60 s: the altars are counted when it is drawn again");
+        Check(session(false, [](DWORD now) { return now <= 40000; }) == 196 && lines.size() == 1 && count(unread) == 1,
+            "and not at all when it stays hidden");
+        MinimapAltars::PublishForTest(nullptr);
+        Check(session(true, never) == 136 && lines.size() == 1 && count("profile=online-1 | reason=new, no altars yet") == 1 && count("12345") == 0,
+            "cave_world_profiles on: a server without altars gets its profile after 60 s, the id is not in the log");
+        Check(session(true, never) == 196 && count("profile=online-1 | reason=known server") == 1, "and is known at once in the next session");
+        // another server: its altars were read at the start, then the map was hidden
+        tail.replace(tail.find("12345"), 5, "67890");
+        session(true, [](DWORD now) { return now <= 10000; });
+        Check(count("profile=online-2 | reason=new, other altars | altars=3") == 1, "altars read earlier in the session still tell the world");
+        MinimapAltars::PublishForTest(nullptr);
+        g_caveWorldProfiles.store(false);
+        MinimapCaveMap::Shutdown(1000);
+        std::filesystem::remove_all(folder);
+        g_modContext = previousContext;
+    }
+
+    // A device for the Pergament renderer that draws nothing: its memory is plain memory, every other
+    // object only a number.
+    namespace FakeVulkan
+    {
+        void* NewHandle()
         {
-            testLootMenuKey = value;
-            RefreshMinimapConfig(&config);
-            distinct = distinct && g_lootMenuKey == VK_F8;
+            static std::uintptr_t next = 0x1000;
+            return reinterpret_cast<void*>(++next);
         }
-        Check(distinct, "toggle_key F9: the loot menu falls back to F8, never the toggle key");
-        testToggleKey.clear();
-        RefreshMinimapConfig(nullptr);
-        Check(g_lootMenuKey == VK_F9, "loot_menu_key defaults to F9");
+        std::vector<std::unique_ptr<std::uint8_t[]>> memory;
+        std::map<void*, std::uint64_t> bufferSizes;
+        std::int32_t __fastcall Create(void*, const void*, const void*, void** out) { *out = NewHandle(); return 0; }
+        std::int32_t __fastcall CreateBuffer(void*, const MinimapVk::VkBufferCreateInfo* info, const void*, void** out)
+        {
+            *out = NewHandle();
+            bufferSizes[*out] = info->size;
+            return 0;
+        }
+        std::int32_t __fastcall CreatePipelines(void*, void*, std::uint32_t, const void*, const void*, void** out) { *out = NewHandle(); return 0; }
+        std::int32_t __fastcall AllocateSets(void*, const MinimapVk::VkDescriptorSetAllocateInfo* info, void** out)
+        {
+            for (std::uint32_t i = 0; i < info->descriptorSetCount; ++i)
+                out[i] = NewHandle();
+            return 0;
+        }
+        void __fastcall BufferRequirements(void*, void* buffer, MinimapVk::VkMemoryRequirements* out)
+        {
+            *out = {};
+            out->size = bufferSizes[buffer];
+            out->alignment = 16;
+            out->memoryTypeBits = 1;
+        }
+        void __fastcall ImageRequirements(void*, void*, MinimapVk::VkMemoryRequirements* out)
+        {
+            *out = {};
+            out->size = out->alignment = 16;
+            out->memoryTypeBits = 1;
+        }
+        std::int32_t __fastcall Allocate(void*, const MinimapVk::VkMemoryAllocateInfo* info, const void*, void** out)
+        {
+            memory.push_back(std::make_unique<std::uint8_t[]>(static_cast<std::size_t>(info->allocationSize)));
+            *out = memory.back().get();
+            return 0;
+        }
+        std::int32_t __fastcall Map(void*, void* block, std::uint64_t offset, std::uint64_t, std::uint32_t, void** out)
+        {
+            *out = static_cast<std::uint8_t*>(block) + offset;
+            return 0;
+        }
+        std::int64_t __fastcall Nothing() { return 0; }
+        void* __fastcall Get(void*, const char* name)
+        {
+            const std::string fn = name;
+            if (fn == "vkCreateBuffer") return reinterpret_cast<void*>(&CreateBuffer);
+            if (fn == "vkCreateGraphicsPipelines") return reinterpret_cast<void*>(&CreatePipelines);
+            if (fn.rfind("vkCreate", 0) == 0) return reinterpret_cast<void*>(&Create);
+            if (fn == "vkAllocateDescriptorSets") return reinterpret_cast<void*>(&AllocateSets);
+            if (fn == "vkAllocateMemory") return reinterpret_cast<void*>(&Allocate);
+            if (fn == "vkGetBufferMemoryRequirements") return reinterpret_cast<void*>(&BufferRequirements);
+            if (fn == "vkGetImageMemoryRequirements") return reinterpret_cast<void*>(&ImageRequirements);
+            if (fn == "vkMapMemory") return reinterpret_cast<void*>(&Map);
+            return reinterpret_cast<void*>(&Nothing);
+        }
+    }
 
-        // Closed and uninitialized: the present-path calls do nothing.
-        PublishLootWorldState(1000, false, false);
-        PumpLootMenu(1000, false, true);
-        Check(!LootMenu::IsOpen(), "the menu stays closed before LootMenu::Initialize");
+    // The cave view is on, but this session has no raster yet: an empty dark disc, never the surface map.
+    // Also with a renderer that was made while a raster was there already.
+    void CheckCaveDiscWithoutRaster()
+    {
+        const auto quiet = [](const char*) {};
+        MinimapCaveMap::Config cave;
+        cave.save = false;
+        cave.pergament = true;
+        MinimapCaveMap::SetConfig(cave);
+        MinimapCaveMap::UpdateContext context;
+        context.renderer = "cave";
+        std::uint32_t tick = 1000;
+        const auto walk = [&](bool levels) {
+            context.levels = levels;
+            for (int i = 0; i < 80; ++i, tick += 100)
+            {
+                MinimapCave::Sample sample;
+                sample.x = 1000.0f + static_cast<float>(i % 2);
+                sample.y = 500.0f;
+                sample.z = 1000.0f;
+                sample.tick = tick;
+                sample.state = MinimapCave::State::Underground;
+                sample.depth = 30.0f;
+                sample.ground = 530.0f;
+                sample.flags = MinimapCave::SampleFresh;
+                MinimapCaveMap::InjectForTest(&sample, 1);
+                MinimapCaveMap::Update(tick, context, quiet);
+            }
+        };
+        const auto nextSession = [&] {
+            MinimapCaveMap::ResetSession(0, quiet);
+            MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Cave);
+            MinimapCaveMap::Update(tick += 500, context, quiet);
+        };
 
-        const std::uint32_t sizes[][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 }, { 1280, 720 } };
-        const int placements[] = { static_cast<int>(MinimapPlacement::BottomRight), static_cast<int>(MinimapPlacement::MiddleRight),
-            static_cast<int>(MinimapPlacement::TopRight) };
-        const int minimapSizes[] = { 70, 100, 160 };
-        bool allOk = true;
-        for (const auto& size : sizes)
-            for (int placement : placements)
-                for (int minimapSize : minimapSizes)
-                    for (int pergament = 0; pergament < 2; ++pergament)
-                    {
-                        g_minimapPlacement = placement;
-                        g_minimapSizePercent = minimapSize;
-                        VulkanMinimapRenderer target{};
-                        target.width = size[0];
-                        target.height = size[1];
-                        LootMenu::MenuViewport vp;
-                        vp.width = size[0];
-                        vp.height = size[1];
-                        vp.minimapVisible = true;
-                        ComputeMinimapScreenRect(target, pergament != 0, vp.mapX0, vp.mapY0, vp.mapX1, vp.mapY1);
-                        vp.placeRight = true;
-                        vp.placeBottom = placement == static_cast<int>(MinimapPlacement::BottomRight);
-                        float scale = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-                        LootMenu::PanelPlacement(vp, scale, x0, y0, x1, y1);
-                        const bool onScreen = x0 >= 0 && y0 >= 0 && x1 <= size[0] && y1 <= size[1];
-                        const bool mapOnScreen = vp.mapX0 >= 0 && vp.mapY0 >= 0 && vp.mapX1 <= size[0] && vp.mapY1 <= size[1];
-                        const bool apart = x0 >= vp.mapX1 || x1 <= vp.mapX0 || y0 >= vp.mapY1 || y1 <= vp.mapY0;
-                        if (!onScreen || !mapOnScreen || !apart)
-                        {
-                            allOk = false;
-                            std::cerr << size[0] << "x" << size[1] << " placement=" << placement << " size=" << minimapSize
-                                << " pergament=" << pergament << " map=" << vp.mapX0 << "," << vp.mapY0 << "-" << vp.mapX1 << "," << vp.mapY1
-                                << " panel=" << x0 << "," << y0 << "-" << x1 << "," << y1 << '\n';
-                        }
-                    }
-        g_minimapPlacement = static_cast<int>(MinimapPlacement::BottomRight);
-        g_minimapSizePercent = 100;
-        Check(allOk, "the menu panel stays on screen and clear of the minimap (3 placements, 3 sizes, both styles, 4 resolutions)");
+        const std::vector<std::uint8_t> map(64 * 64 * 4, 200);
+        MinimapGpu::StaticData data;
+        data.mapRgba = map.data();
+        data.mapSize = 64;
+        MinimapGpu::TargetInfo target;
+        target.device = target.renderPass = reinterpret_cast<void*>(0x1);
+        target.width = 1920;
+        target.height = 1080;
+        target.imageCount = 2;
+        MinimapGpu::DeviceApi api;
+        Check(MinimapGpu::LoadDeviceApi(api, target.device, &FakeVulkan::Get), "a renderer on a device that draws nothing");
+        g_playerPosition = {};
+        g_playerPosition.valid = true;
+        g_playerPosition.lastUpdateTick = DisplayTick();
+        const auto make = [&](VulkanMinimapRenderer& renderer, bool levels) {
+            renderer.width = target.width;
+            renderer.height = target.height;
+            renderer.pergament = std::make_unique<MinimapGpu::Renderer>();
+            MinimapGpu::Renderer::SetCaveFailForTest(levels ? MinimapGpu::Renderer::kCaveFailOff : MinimapGpu::Renderer::kCaveFailLevels);
+            renderer.pergamentReady = renderer.pergament->Create(api, target, data, quiet);
+            MinimapGpu::Renderer::SetCaveFailForTest(MinimapGpu::Renderer::kCaveFailOff);
+            return renderer.pergamentReady && renderer.pergament->HasCave() && renderer.pergament->HasCaveLevels() == levels;
+        };
+        const auto drawsCave = [&](VulkanMinimapRenderer& renderer) {
+            void* const commands = reinterpret_cast<void*>(0x2);
+            return RecordPergamentUploadsLocked(renderer, commands, 0) && DrawMinimapWidgetPergament(renderer, commands, 0) &&
+                renderer.pergament->LastCaveDrawn();
+        };
+
+        MinimapCaveMap::ResetSession(0, quiet);
+        MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Cave);
+        walk(true);
+        {
+            VulkanMinimapRenderer renderer;
+            Check(make(renderer, true) && drawsCave(renderer) && renderer.caveLevels, "a renderer made while a raster is there draws all levels");
+            nextSession();
+            Check(drawsCave(renderer), "and in the next session an empty dark disc before the first raster");
+            walk(false);
+            Check(drawsCave(renderer) && !renderer.caveLevels, "the current level only");
+            nextSession();
+            Check(drawsCave(renderer), "an empty disc after that too");
+            renderer.pergament->Destroy();
+        }
+        walk(true);
+        {
+            VulkanMinimapRenderer renderer;
+            Check(make(renderer, false) && drawsCave(renderer), "a renderer that cannot draw the levels: an empty disc until the raster of the current level comes");
+            renderer.pergament->Destroy();
+        }
+        g_playerPosition = {};
+        g_caveViewShown.store(false);
+        MinimapCaveMap::ResetSession(0, quiet);
+        MinimapCaveMap::Shutdown(1000);
+        FakeVulkan::memory.clear();
+    }
+
+    // shroudtopia.json with the block and the own loader's flat settings.json give the same settings.
+    // The config line lists every one of them; only the names of the sources differ.
+    void CheckFlatSettings()
+    {
+        static std::vector<std::string> lines;
+        const std::string settings = "{ \"position\": \"top-right\", \"toggle_key\": \"insert\", \"render_camera_fallback\": false, \"debug_logging\": true, "
+            "\"map_sample_step\": 3, \"max_icons\": 77, \"show_other_players\": false, \"show_pings\": false, \"show_waypoints\": false, "
+            "\"show_death_markers\": false, \"show_world_markers\": false, \"map_light\": 12, \"icon_style\": \"world-map\", \"heading_smoothing_ms\": 99, "
+            "\"map_style\": \"classic\", \"flame_level\": 6, \"allow_static_poi_fallback\": true, \"show_hint_markers\": false, \"animate_fog\": false, "
+            "\"minimap_size\": 130, \"hdr_white_nits\": 300, \"legacy_render_hooks\": true, \"show_pin_highlight\": false, \"pin_rim_clamp\": false, "
+            "\"pin_rim_ticks\": 7, \"show_altar_zones\": false, \"altar_zone_fallback\": 80, \"live_hooks\": false, \"debug_reveal_map\": true, "
+            "\"cave_detect_log\": false, \"cave_map\": false, \"cave_view_key\": \"home\", \"cave_world\": \"test-1\", \"cave_map_save\": false, "
+            "\"cave_layout\": \"near\", \"cave_levels\": \"current\", \"cave_trace\": true, \"cave_world_profiles\": true, \"loot_menu_key\": \"F7\" }";
+        char folder[MAX_PATH] = {}, path[MAX_PATH] = {};
+        if (GetTempPathA(MAX_PATH, folder) == 0 || GetTempFileNameA(folder, "emc", 0, path) == 0)
+            Check(false, "temporary config file");
+        ModContext config{};
+        config.shroudtopia.config_file = path;
+        config.Log = [](const char* message) { lines.emplace_back(message); };
+        ModContext* const previousContext = g_modContext;
+        const std::string previousPath = g_shroudtopiaConfigPath;
+        g_modContext = &config;
+        g_shroudtopiaConfigPath.clear();
+        static EslHost host{};
+        const auto read = [&](const std::string& text, bool ownLoader) {
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+            lines.clear();
+            EslShim::GetState().host = ownLoader ? &host : nullptr;
+            RefreshMinimapConfig(&config, true);
+            EslShim::GetState().host = nullptr;
+            std::string line = lines.empty() ? "" : lines.back();
+            for (const char* source : { "=shroudtopia.json", "=settings.json" })
+                for (std::size_t at = line.find(source); at != std::string::npos; at = line.find(source, at))
+                    line.replace(at, std::strlen(source), "=file");
+            return line;
+        };
+        const std::string block = read("{ \"active\": true, \"mods\": { \"other\": { \"map_light\": 1 }, \"minimap_mod\": " + settings + " } }", false);
+        const std::string flat = read(settings, true);
+        const std::string withBom = read("\xEF\xBB\xBF" + settings, true);
+        std::string withoutOld = settings;
+        withoutOld.erase(withoutOld.find(", \"loot_menu_key\": \"F7\""), std::strlen(", \"loot_menu_key\": \"F7\""));
+        const std::string clean = read(withoutOld, true);
+        const std::string defaults = read("{}", true);
+        std::remove(path);
+        const std::string missing = [&]() {
+            lines.clear();
+            EslShim::GetState().host = &host;
+            RefreshMinimapConfig(&config, true);
+            EslShim::GetState().host = nullptr;
+            return lines.empty() ? std::string() : lines.back();
+        }();
+        std::cout << flat << '\n';
+        Check(flat.find("[Minimap] config | position=top-right") == 0 && flat.find("position_source=file") != std::string::npos &&
+            flat.find("cave_layout=near") != std::string::npos &&
+            flat.find("cave_levels=current | cave_trace=on | cave_world_profiles=on") != std::string::npos && block == flat && withBom == flat, "shroudtopia.json and the flat settings.json give the same settings");
+        Check(clean == flat, "without the old loot_menu_key the settings are the same");
+        Check(!defaults.empty() && defaults != flat && missing == defaults && defaults.find("position_source=default") != std::string::npos,
+            "an empty and a missing settings.json give the defaults");
+        g_shroudtopiaConfigPath = previousPath;
+        g_modContext = nullptr;
+        RefreshMinimapConfig(nullptr);                                            // back to the defaults
+        g_modContext = previousContext;
+    }
+
+    void CheckKeyNames()
+    {
+        const std::pair<const char*, std::uint32_t> names[] = { { "F1", VK_F1 }, { " f7 ", VK_F7 }, { "F24", VK_F24 }, { "F0", 0 }, { "F25", 0 },
+            { "F1x", 0 }, { "Numpad *", 0 }, { "Numpad_Multiply", VK_MULTIPLY }, { "star", VK_MULTIPLY }, { "Page Up", VK_PRIOR }, { "pgdn", VK_NEXT },
+            { "Ins", VK_INSERT }, { "delete", VK_DELETE }, { "Home", VK_HOME }, { "End", VK_END }, { "Backspace", VK_BACK }, { "nonsense", 0 }, { "", 0 } };
+        bool ok = KeyNames::Parse(nullptr) == 0;
+        for (const auto& name : names)
+            ok = ok && KeyNames::Parse(name.first) == name.second;
+        Check(ok, "key names: F1..F24, the named keys with their short forms, anything else is unknown");
+    }
+
+    // The key loot_menu_key of 1.0.0 may still be in a config: it changes nothing and no line names it.
+    void CheckOldMenuKey()
+    {
+        static std::string oldKey;
+        static std::vector<std::string> lines;
+        ModContext config{};
+        config.Log = [](const char* message) { lines.emplace_back(message); };
+        config.config.GetString = [](const char*, const char* key, std::string fallback) {
+            return !oldKey.empty() && std::strcmp(key, "loot_menu_key") == 0 ? oldKey : fallback;
+        };
+        ModContext* const previousContext = g_modContext;
+        g_modContext = &config;
+        RefreshMinimapConfig(&config, true);
+        const std::vector<std::string> without = lines;
+        bool same = !without.empty();
+        for (const char* value : { "F9", "F7", "F10", "nonsense" })
+        {
+            oldKey = value;
+            lines.clear();
+            RefreshMinimapConfig(&config, true);
+            same = same && lines == without && g_minimapToggleKey == VK_F10 && g_caveViewKey == VK_F7;
+        }
+        g_modContext = previousContext;
+        Check(same, "an old loot_menu_key (F9, F7, F10, unknown) changes no key and no config line");
     }
 
     struct Pixel { float r = 0, g = 0, b = 0; } pixels[320][512];
@@ -623,7 +870,7 @@ namespace
             lastLogLines[0].find(" | config=0/0.00ms/0us") != std::string::npos,
             "the hook timing line ends with the config poll");
         Check(lastLogLines[1].find("[Minimap] minimap frames | window_s=15.0 | present_us=0/0 | frame_ms map_on=1/") == 0 &&
-            lastLogLines[1].find(" | drawn=2 | hidden=0 | cursor=0 | no_player=0 | busy=1 | not_ready=0 | stopped=0 | error=0") != std::string::npos,
+            lastLogLines[1].find(" | drawn=2 | hidden=0 | cursor=0 | background=0 | no_player=0 | busy=1 | not_ready=0 | stopped=0 | error=0") != std::string::npos,
             "the minimap frames line lists frame times and why frames had no minimap");
         Check(g_mapFrames[kMapDrawn].load() == 0 && g_mapFrames[kMapBusy].load() == 0 && g_timingSlots[kTimingFrameMapOn].calls.load() == 0,
             "the frame counters restart with the window");
@@ -777,7 +1024,11 @@ int main(int argc, char** argv)
     RefreshMinimapConfig(&config);
     Check(g_mapStylePergament && g_flameLevel == 0 && g_minimapSizePercent == 100 && !g_allowStaticPoiFallback &&
         g_showHintMarkers && g_animateFog && !g_debugRevealMap, "Pergament defaults: pergament style, all shroud blue, no static POIs");
-    CheckLootMenuIntegration();
+    CheckKeyNames();
+    CheckOldMenuKey();
+    CheckFlatSettings();
+    CheckCaveWorldKey();
+    CheckCaveDiscWithoutRaster();
     CheckConfigFile();
     CheckCaveMapConfig();
     CheckCaveLayoutService();

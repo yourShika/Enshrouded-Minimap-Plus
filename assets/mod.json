@@ -1,9 +1,8 @@
 {
   "id": "minimap_mod",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "name": "Enshrouded Minimap Plus",
-  "description": "In-game minimap for Enshrouded with live markers, Pergament map style and cave map. Native Shroudtopia mod, no external overlay window.",
-  "author": "elxokker, Nick Herks, yourShika",
+  "description": "In-game minimap for Enshrouded with live markers, Pergament map style and cave map. No external overlay window.",
   "authors": [
     "elxokker",
     "Nick Herks",
@@ -15,7 +14,6 @@
       "active": true,
       "position": "bottom-right",
       "toggle_key": "F10",
-      "loot_menu_key": "F9",
       "render_camera_fallback": true,
       "debug_logging": false,
       "show_other_players": true,
@@ -48,7 +46,10 @@
       "cave_view_key": "F7",
       "cave_world": "",
       "cave_map_save": true,
-      "cave_layout": "full"
+      "cave_layout": "full",
+      "cave_levels": "all",
+      "cave_world_profiles": false,
+      "cave_trace": false
     }
   }
 }

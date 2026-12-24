@@ -38,6 +38,10 @@ The game keeps running in every case.
 | `Pergament renderer: no device memory properties from minimap_layer.dll; trying memory types in order` | An old `minimap_layer.dll` is installed; replace it with the one from the zip. |
 | `cave layout unavailable \| ...` | `embervale_caves.bin` is missing or made for another build: the cave view shows the trail only. |
 | `cave view unavailable \| ...` | The cave view could not be created on this GPU; the surface map stays. |
+| `Pergament cave levels unavailable \| ...` | Only the current cave level is drawn, as with `cave_levels: "current"`. |
+| `cave worlds \| worlds.json was damaged ...` | The list of worlds starts again (`cave_world_profiles`). The old list is kept as `worlds.json.bad`, the trail files stay. |
+| `cave worlds \| ... \| worlds.json could not be written` | The mod may not find a world's trail again next time. Is the folder `cave_trails` write-protected? |
+| `cave trace off \| reason=no file in the data folder` | `cave_trace` could not create its file, or there are 99 already. |
 
 ## Debug lines
 
@@ -53,6 +57,14 @@ With `debug_logging: true` (applies live) the mod adds status lines every 15 s:
 The cave detector and the cave map write their own lines (`[Minimap] cave ...`) unless
 `cave_detect_log` is `false`; [cave-detect.md](cave-detect.md) and [cave-map.md](cave-map.md)
 explain them.
+
+## The cave view switches wrongly
+
+The line `[Minimap] cave view=... | reason=...` says why it switched: `sky` or `sky near rock` (open
+sky), `walked out` (neither rock nor sky for a while), `mapped` (a cave of the floor plan), `deep` (deep
+under the terrain), `hall`, `jump` (fast travel, portal). For a report set `cave_trace` to `true`,
+go there again and attach `cave_trace-<n>.csv` (next to the folder `cave_trails`). It holds no real places,
+names or ids.
 
 ## Reporting a problem
 

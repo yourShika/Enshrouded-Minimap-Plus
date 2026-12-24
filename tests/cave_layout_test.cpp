@@ -4,7 +4,7 @@
 // a per-cell reference, the near mask, the config value, the load line, the provider and its kept
 // plan, and the time of Fill and of the whole raster at the densest windows of the file.
 // Build (developer prompt, repo root):
-//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
+//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
 // Usage: cave_layout_test.exe <repo root>
 // Reads only; writes nothing.
 
@@ -378,6 +378,19 @@ namespace
         Check(reader.CellEntries(100, 200, e, 1) == 2 && reader.CellEntries(100, 200, nullptr, 0) == 2, "entries: the count when max is too small");
         Check(reader.CellEntries(-1, 5, e, 8) == 0 && reader.CellEntries(10240, 5, e, 8) == 0 && reader.CellEntries(50, 50, e, 8) == 0,
             "entries: outside the world and empty cells");
+
+        // the view's evidence for a place (Probe): the room at 20 m starts at 100/200
+        const auto probe = [&](float x, float y, float z) {
+            const MinimapCaveMap::PlanEvidence p = reader.Probe(x, y, z);
+            return std::string(p.known ? "k" : "-") + (p.mapped ? "m" : "-") + (p.nearRock ? "n" : "-");
+        };
+        Check(probe(105.5f, 20.0f, 203.5f) == "kmn" && probe(105.5f, 21.5f, 203.5f) == "kmn" && probe(105.5f, 18.5f, 203.5f) == "kmn",
+            "probe: on the floor (up to 1.5 m off): mapped");
+        Check(probe(105.5f, 22.9f, 203.5f) == "k-n" && probe(105.5f, 23.6f, 203.5f) == "k--", "probe: up to 3 m above the floor is only near rock");
+        Check(probe(100.5f, 20.0f, 200.5f) == "kmn" && probe(98.5f, 20.0f, 202.5f) == "k-n" && probe(97.5f, 20.0f, 202.5f) == "k-n" &&
+            probe(96.5f, 20.0f, 202.5f) == "k--", "probe: the corner has 4 floor cells of 9; near rock ends 3 cells away");
+        Check(probe(-1.0f, 20.0f, -50.0f) == "k--" && probe(1e9f, 20.0f, 0.0f) == "---" && probe(std::nanf(""), 20.0f, 0.0f) == "---",
+            "probe: outside the world there is no rock, nonsense is not known");
 
         CL::Reader closed;
         Check(!closed.Fill(0, 256, 256, 20.0f, 3.5f, plane.data()) && closed.Chunk(3, 6) == nullptr && closed.CellEntries(100, 200, e, 8) == 0,
@@ -955,6 +968,45 @@ namespace
             for (std::uint32_t i = 0; i < n && i < 64; ++i)
                 found = found || CL::EntryHeight(e[i]) == H(s.y);
             Check(found, std::string("shipped: a floor at ") + s.name);
+        }
+
+        // Probe equals its definition cell by cell (CellEntries) at 4000 places around the spots, and is
+        // cheap enough for every sample.
+        {
+            std::uint32_t seed = 99;
+            const auto rnd = [&](std::uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+            int same = 0, mapped = 0, nearRock = 0;
+            double ms = 0;
+            constexpr int kPlaces = 4000;
+            for (int i = 0; i < kPlaces; ++i)
+            {
+                const Spot& s = kSpots[i % 4];
+                const std::int32_t x = s.x - 60 + static_cast<std::int32_t>(rnd(120)), z = s.z - 60 + static_cast<std::int32_t>(rnd(120));
+                const float y = s.y - 8.0f + 0.25f * static_cast<float>(rnd(64));
+                int stands = 0;
+                bool rock = false;
+                for (std::int32_t dz = -3; dz <= 3; ++dz)
+                    for (std::int32_t dx = -3; dx <= 3; ++dx)
+                    {
+                        const std::uint32_t n = reader.CellEntries(x + dx, z + dz, e, 64);
+                        bool here = false;
+                        for (std::uint32_t k = 0; k < n; ++k)
+                        {
+                            const float dy = std::fabs(static_cast<float>(CL::EntryHeight(e[k])) * 0.5f - y);
+                            here = here || dy <= 1.5f;
+                            rock = rock || (dy <= 3.0f && dx * dx + dz * dz <= 9);
+                        }
+                        stands += here && std::abs(dx) <= 1 && std::abs(dz) <= 1 ? 1 : 0;
+                    }
+                const auto t0 = std::chrono::steady_clock::now();
+                const MinimapCaveMap::PlanEvidence p = reader.Probe(static_cast<float>(x) + 0.5f, y, static_cast<float>(z) + 0.5f);
+                ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                same += p.known && p.mapped == (stands >= 3) && p.nearRock == rock ? 1 : 0;
+                mapped += p.mapped ? 1 : 0;
+                nearRock += p.nearRock ? 1 : 0;
+            }
+            std::printf("shipped: %d places probed: %d mapped, %d near rock, %.4f ms each\n", kPlaces, mapped, nearRock, ms / kPlaces);
+            Check(same == kPlaces && mapped > 0 && nearRock > mapped, "shipped: Probe equals its definition at every place");
         }
 
         // Floors per cell: no cap of 6 any more (cavegen kept the lowest 6 of a cell and cut holes into

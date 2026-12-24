@@ -1,87 +1,124 @@
 <#
 .SYNOPSIS
-  Packs the built mod into dist\Enshrouded-Minimap-Plus-v<version>.zip.
+  Packs the built mod into two zips in dist\, one per loader.
 
 .DESCRIPTION
-  Run build-release.ps1 first (or build-release.ps1 -Package). The version comes from
-  assets\mod.json. The zip contains:
+  Run build-release.ps1 -Package; it builds and checks the DLLs first. The version comes from
+  assets\mod.json.
 
-    mods\minimap_mod\minimap_mod.dll, minimap_layer.dll, minimap_layer.json, mod.json,
-                     every runtime file from assets\ (map textures, icons, layers,
-                     cave floor plans) and src\mod.lua
-    Enshrouded-Minimap-Plus-LICENSE.txt, Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md,
-    Enshrouded-Minimap-Plus-INSTALL.txt (prefixed, so they do not collide with the files of
-    other mods extracted into the same game folder)
+    Enshrouded-Minimap-Plus-v<version>-shroudtopia.zip   mods/minimap_mod/... for the game folder
+    Enshrouded-Minimap-Plus-v<version>-esl.zip           esl.mod.json in the root, for the Enshrouded
+                                                         Modloader. The manifest is made from
+                                                         packaging\esl.mod.template.json, the
+                                                         version and the hashes of all files.
 
-  Entries use forward slashes and a fixed timestamp, so the same inputs give the same zip.
-  The SHA256 of the zip and of both DLLs is printed and written next to the zip.
+  Both hold the same DLL bytes. Text files get LF line ends, entries have forward slashes and a
+  fixed time stamp, so the same inputs give the same zips. The SHA-256 of each zip and of both DLLs
+  is printed and written next to the zip.
 #>
 param(
   [string]$Configuration = "Release",
-  [string]$Platform = "x64",
-  [string]$OutDir = ""
+  [string]$Platform = "x64"
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not $OutDir) { $OutDir = Join-Path $root "dist" }
+$outDir = Join-Path $root "dist"
+$utf8 = New-Object System.Text.UTF8Encoding($false)
 
-$modJson = Get-Content -LiteralPath (Join-Path $root "assets\mod.json") -Raw | ConvertFrom-Json
+$modJson = [System.IO.File]::ReadAllText((Join-Path $root "assets\mod.json"), $utf8) | ConvertFrom-Json
 $version = $modJson.version
-if (-not $version) { throw "assets\mod.json has no version" }
-$name = "Enshrouded-Minimap-Plus-v$version"
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "assets\mod.json has no version of the form x.y.z" }
 
-$files = [ordered]@{}
-$modDir = "mods/minimap_mod"
-$files["$modDir/minimap_mod.dll"] = Join-Path $root "build\$Platform\$Configuration\mods\minimap_mod.dll"
-$files["$modDir/minimap_layer.dll"] = Join-Path $root "build\layer\minimap_layer.dll"
-$files["$modDir/minimap_layer.json"] = Join-Path $root "src\vk_layer\minimap_layer.json"
-Get-ChildItem -LiteralPath (Join-Path $root "assets") -File | Sort-Object Name | ForEach-Object {
-  $files["$modDir/$($_.Name)"] = $_.FullName
-}
-$files["$modDir/src/mod.lua"] = Join-Path $root "assets\src\mod.lua"
-$files["Enshrouded-Minimap-Plus-LICENSE.txt"] = Join-Path $root "LICENSE"
-$files["Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md"] = Join-Path $root "THIRD-PARTY-NOTICES.md"
-$files["Enshrouded-Minimap-Plus-INSTALL.txt"] = Join-Path $root "INSTALL.txt"
-
-foreach ($entry in $files.GetEnumerator()) {
-  if (-not (Test-Path -LiteralPath $entry.Value)) { throw "Missing file for $($entry.Key): $($entry.Value)" }
+function Get-Sha256([byte[]]$Bytes) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { return -join ($sha.ComputeHash($Bytes) | ForEach-Object { $_.ToString("x2") }) } finally { $sha.Dispose() }
 }
 
-New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-$zipPath = Join-Path $OutDir "$name.zip"
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+function Read-PackageFile([string]$RelativePath) {
+  $path = Join-Path $root $RelativePath
+  if (-not (Test-Path -LiteralPath $path)) { throw "Missing file: $RelativePath" }
+  if ($path -notmatch '\.(txt|md|json|lua)$' -and (Split-Path -Leaf $path) -ne "LICENSE") {
+    return ,[System.IO.File]::ReadAllBytes($path)
+  }
+  $text = [System.IO.File]::ReadAllText($path, $utf8).Replace("`r`n", "`n").Replace("@VERSION@", $version)
+  return ,$utf8.GetBytes($text)
+}
+
+# The settings page must offer the defaults of mod.json. "active" belongs to Shroudtopia,
+# "legacy_render_hooks" has no effect.
+function Test-Settings {
+  $fields = ([System.IO.File]::ReadAllText((Join-Path $root "packaging\esl.settings.json"), $utf8) | ConvertFrom-Json).fields
+  $defaults = $modJson.shroudtopia.default
+  $wanted = @($defaults.PSObject.Properties.Name | Where-Object { $_ -notin "active", "legacy_render_hooks" } | Sort-Object)
+  $offered = @($fields | ForEach-Object { $_.key } | Sort-Object)
+  if (Compare-Object $wanted $offered) { throw "esl.settings.json and mod.json have different keys" }
+  foreach ($field in $fields) {
+    if (-not $field.default.Equals($defaults.($field.key))) { throw "esl.settings.json: other default for $($field.key)" }
+  }
+}
+
+function Write-Zip([string]$Name, $Files) {
+  New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+  $zipPath = Join-Path $outDir "$Name.zip"
+  $stamp = [DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+  $stream = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::Create)
+  try {
+    $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+      foreach ($entry in $Files.GetEnumerator()) {
+        $zipEntry = $zip.CreateEntry($entry.Key, [System.IO.Compression.CompressionLevel]::Optimal)
+        $zipEntry.LastWriteTime = $stamp
+        $out = $zipEntry.Open()
+        try { $out.Write($entry.Value, 0, $entry.Value.Length) } finally { $out.Dispose() }
+      }
+    } finally { $zip.Dispose() }
+  } finally { $stream.Dispose() }
+
+  $lines = @("$(Get-Sha256 ([System.IO.File]::ReadAllBytes($zipPath)))  $Name.zip")
+  $lines += "$(Get-Sha256 $mod)  minimap_mod.dll"
+  $lines += "$(Get-Sha256 $layer)  minimap_layer.dll"
+  [System.IO.File]::WriteAllText((Join-Path $outDir "$Name.sha256.txt"), ($lines -join "`n") + "`n", $utf8)
+  Write-Host "Zip: dist\$Name.zip"
+  $lines | ForEach-Object { Write-Host "  $_" }
+}
 
 Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$stamp = [DateTimeOffset]::new(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
-$stream = [System.IO.File]::Open($zipPath, [System.IO.FileMode]::CreateNew)
-try {
-  $zip = New-Object System.IO.Compression.ZipArchive($stream, [System.IO.Compression.ZipArchiveMode]::Create)
-  try {
-    foreach ($entry in $files.GetEnumerator()) {
-      $zipEntry = $zip.CreateEntry($entry.Key, [System.IO.Compression.CompressionLevel]::Optimal)
-      $zipEntry.LastWriteTime = $stamp
-      $out = $zipEntry.Open()
-      try {
-        $bytes = [System.IO.File]::ReadAllBytes($entry.Value)
-        $out.Write($bytes, 0, $bytes.Length)
-      } finally {
-        $out.Dispose()
-      }
-    }
-  } finally {
-    $zip.Dispose()
-  }
-} finally {
-  $stream.Dispose()
+Test-Settings
+$mod = Read-PackageFile "build\$Platform\$Configuration\mods\minimap_mod.dll"
+$layer = Read-PackageFile "build\layer\minimap_layer.dll"
+$runtime = [ordered]@{
+  "minimap_mod.dll" = $mod
+  "minimap_layer.dll" = $layer
+  "minimap_layer.json" = Read-PackageFile "src\vk_layer\minimap_layer.json"
+}
+Get-ChildItem -LiteralPath (Join-Path $root "assets") -File | Where-Object { $_.Name -ne "mod.json" } | Sort-Object Name | ForEach-Object {
+  $runtime[$_.Name] = Read-PackageFile "assets\$($_.Name)"
 }
 
-$lines = @()
-foreach ($path in @($zipPath, $files["$modDir/minimap_mod.dll"], $files["$modDir/minimap_layer.dll"])) {
-  $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-  $lines += "$hash  $(Split-Path -Leaf $path)"
-}
-$lines | Set-Content -LiteralPath (Join-Path $OutDir "$name.sha256.txt") -Encoding ascii
-Write-Host "Release zip: $zipPath"
-$lines | ForEach-Object { Write-Host $_ }
+# Shroudtopia: the documents have a prefix, because other mods use the same folder.
+$files = [ordered]@{}
+foreach ($entry in $runtime.GetEnumerator()) { $files["mods/minimap_mod/$($entry.Key)"] = $entry.Value }
+$files["mods/minimap_mod/mod.json"] = Read-PackageFile "assets\mod.json"
+$files["mods/minimap_mod/src/mod.lua"] = Read-PackageFile "assets\src\mod.lua"
+$files["Enshrouded-Minimap-Plus-LICENSE.txt"] = Read-PackageFile "LICENSE"
+$files["Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md"] = Read-PackageFile "THIRD-PARTY-NOTICES.md"
+$files["Enshrouded-Minimap-Plus-ANLEITUNG.txt"] = Read-PackageFile "packaging\ANLEITUNG-shroudtopia.txt"
+$files["Enshrouded-Minimap-Plus-INSTALL.txt"] = Read-PackageFile "INSTALL.txt"
+Write-Zip "Enshrouded-Minimap-Plus-v$version-shroudtopia" $files
+
+# Enshrouded Modloader
+$package = [ordered]@{}
+foreach ($entry in $runtime.GetEnumerator()) { $package[$entry.Key] = $entry.Value }
+$package["esl.settings.json"] = Read-PackageFile "packaging\esl.settings.json"
+$package["LICENSE.txt"] = Read-PackageFile "LICENSE"
+$package["THIRD-PARTY-NOTICES.md"] = Read-PackageFile "THIRD-PARTY-NOTICES.md"
+$package["ANLEITUNG.txt"] = Read-PackageFile "packaging\ANLEITUNG-esl.txt"
+$hashes = @($package.GetEnumerator() | ForEach-Object { "    `"$($_.Key)`": `"$(Get-Sha256 $_.Value)`"" })
+$template = $utf8.GetString((Read-PackageFile "packaging\esl.mod.template.json"))
+$manifest = $template.Replace('"files": {}', "`"files`": {`n" + ($hashes -join ",`n") + "`n  }")
+$parsed = $manifest | ConvertFrom-Json
+if ($parsed.version -ne $version -or @($parsed.files.PSObject.Properties).Count -ne $package.Count) { throw "esl.mod.json does not fit the package" }
+$files = [ordered]@{ "esl.mod.json" = $utf8.GetBytes($manifest) }
+foreach ($entry in $package.GetEnumerator()) { $files[$entry.Key] = $entry.Value }
+Write-Zip "Enshrouded-Minimap-Plus-v$version-esl" $files

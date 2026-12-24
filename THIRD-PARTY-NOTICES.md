@@ -82,6 +82,4 @@ The layer in `src/vk_layer/` is written for this project. `src/rework/vk_min.h` 
 Vulkan types inside `src/dllmain.cpp`) declare the Vulkan structs and entry points the mod uses,
 with the same names, values and layouts as the Khronos header `vulkan_core.h`
 (Copyright The Khronos Group Inc., Apache-2.0 OR MIT); they are written for API
-interoperability and contain no other code from the Vulkan SDK. The loot menu draws its text with fonts installed in Windows; no font is shipped.
-The F9 menu only exchanges state with the separate Enshrouded Loot Magnet mod through shared
-memory; no code of that mod (or of AutolootCoop or Auto Loot Plus) is part of Minimap Plus.
+interoperability and contain no other code from the Vulkan SDK.

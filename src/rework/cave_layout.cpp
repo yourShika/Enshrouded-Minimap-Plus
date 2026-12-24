@@ -1,10 +1,13 @@
 #include "pch.h"
 #include "cave_layout.h"
 
+#include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <utility>
 
@@ -211,6 +214,150 @@ namespace MinimapCaveLayout
             ++n;
         });
         return n;
+    }
+
+    MinimapCaveMap::PlanEvidence Reader::Probe(float x, float y, float z) const
+    {
+        MinimapCaveMap::PlanEvidence out;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || std::fabs(x) > 65536.0f || std::fabs(z) > 65536.0f)
+            return out;
+        out.known = true;
+        constexpr std::int32_t kReach = 3;
+        const std::int32_t px = static_cast<std::int32_t>(std::floor(x)), pz = static_cast<std::int32_t>(std::floor(z));
+        bool stands[3][3] = {};
+        for (std::int32_t cz = pz - kReach; cz <= pz + kReach; ++cz)
+        {
+            if (cz < 0)
+                continue;
+            for (std::int32_t chunkX = (std::max)(px - kReach, 0) >> 5; chunkX <= (px + kReach) >> 5; ++chunkX)
+            {
+                const std::uint8_t* c = Chunk(chunkX, cz >> 5);
+                if (c == nullptr)
+                    continue;
+                ForRow(c, static_cast<std::uint32_t>(cz & 31), [&](std::uint32_t lx, std::uint32_t h, bool) {
+                    const std::int32_t dx = chunkX * 32 + static_cast<std::int32_t>(lx) - px, dz = cz - pz;
+                    if (dx * dx + dz * dz > kReach * kReach)
+                        return;
+                    const float dy = std::fabs(static_cast<float>(h) * 0.5f - y);
+                    out.nearRock = out.nearRock || dy <= 3.0f;
+                    if (dy <= 1.5f && std::abs(dx) <= 1 && std::abs(dz) <= 1)
+                        stands[dz + 1][dx + 1] = true;
+                });
+            }
+        }
+        int cells = 0;
+        for (const auto& row : stands)
+            for (const bool cell : row)
+                cells += cell ? 1 : 0;
+        out.mapped = cells >= 3;
+        return out;
+    }
+
+    namespace
+    {
+        // The heights + 1 of eight neighbouring cells of a strand. nibbles: their 4-bit steps, the first one
+        // leads from `before` to the first cell.
+        inline __m128i EightValues(std::uint32_t nibbles, std::int32_t before)
+        {
+            const __m128i bytes = _mm_cvtsi32_si128(static_cast<int>(nibbles)), low = _mm_set1_epi8(15);
+            const __m128i steps = _mm_unpacklo_epi8(_mm_and_si128(bytes, low), _mm_and_si128(_mm_srli_epi16(bytes, 4), low));
+            __m128i sum = _mm_srai_epi16(_mm_unpacklo_epi8(_mm_setzero_si128(), _mm_slli_epi16(steps, 4)), 12);   // with sign
+            sum = _mm_add_epi16(sum, _mm_slli_si128(sum, 2));
+            sum = _mm_add_epi16(sum, _mm_slli_si128(sum, 4));
+            sum = _mm_add_epi16(sum, _mm_slli_si128(sum, 8));
+            return _mm_add_epi16(sum, _mm_set1_epi16(static_cast<short>(before + 1)));
+        }
+
+        // One row of LevelPlanes with room for a whole chunk on both sides of the window.
+        struct LevelRow
+        {
+            static constexpr std::int64_t kMargin = 40;     // a strand is at most 32 cells, written in eights
+            std::uint16_t floor[2][kMaxLevelWindow + 2 * kMargin];
+            std::uint16_t wall[2][kMaxLevelWindow + 2 * kMargin];
+        };
+    }
+
+    bool Reader::FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::LevelPlanes& planes,
+        const std::uint64_t* nearTiles) const
+    {
+        const std::int64_t size = window.size;
+        if (window.size == 0 || window.size > kMaxLevelWindow || !std::isfinite(window.floorY) ||
+            (nearTiles != nullptr && window.size > kNearTiles * kNearTile))
+            return false;
+        using MinimapCaveMap::LevelPlanes;
+        // The planes hold height + 1; `last` is the highest value at or below the reference.
+        const __m128i last = _mm_set1_epi16(static_cast<short>((std::min)((std::max)(std::floor(window.floorY * 2.0f), -1.0f), 8191.0f) + 1.0f));
+        const __m128i lanes = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7), edgeBits = _mm_setr_epi16(1, 2, 4, 8, 16, 32, 64, 128);
+        const __m128i noneAbove = _mm_set1_epi16(static_cast<short>(LevelPlanes::kNone[1]));
+        static_assert(LevelPlanes::kNone[0] == 0, "a masked value is no floor below");
+        // Floors are below band 2048: beyond that every one is in the first or the last band anyway.
+        const std::int32_t firstBand = (std::min)((std::max)(NearFirstBand(window.floorY), -4096), 4096);
+        const std::int64_t west = window.westX;
+        bool any = false;
+        LevelRow line;
+        for (std::int64_t row = 0; row < size; ++row)
+        {
+            for (int side = 0; side < 2; ++side)
+            {
+                std::fill(line.floor[side], line.floor[side] + size + 2 * LevelRow::kMargin, LevelPlanes::kNone[side]);
+                std::fill(line.wall[side], line.wall[side] + size + 2 * LevelRow::kMargin, LevelPlanes::kNone[side]);
+            }
+            const std::uint64_t* const tiles = nearTiles != nullptr ? nearTiles + (row / kNearTile) * kNearTiles : nullptr;
+            const std::int64_t z = static_cast<std::int64_t>(window.northZ) - 1 - row;
+            for (std::int64_t cx = west >> 5; cx <= (west + size - 1) >> 5; ++cx)
+            {
+                const std::uint8_t* const c = Chunk(static_cast<std::int32_t>(cx), static_cast<std::int32_t>(z >> 5));
+                if (c == nullptr)
+                    continue;
+                const std::uint8_t* const rows = c + 8 + 2 * (z & 31);
+                const std::uint8_t* const end = c + kChunkHeadBytes + Rd16(rows + 2);
+                Strand s;
+                for (const std::uint8_t* p = c + kChunkHeadBytes + Rd16(rows); p < end && ParseStrand(p, end, s); p += s.bytes)
+                {
+                    std::uint8_t steps[20] = {};            // one byte of 0 steps, then the strand's: nibble k + 1 leads to cell k
+                    std::memcpy(steps + 1, s.deltas, s.len / 2);
+                    std::int32_t before = static_cast<std::int32_t>(s.h0);
+                    for (std::uint32_t k = 0; k < s.len; k += 8)
+                    {
+                        const std::uint32_t nibbles = (Rd32(steps + k / 2) >> 4) | (static_cast<std::uint32_t>(steps[k / 2 + 4]) << 28);
+                        const __m128i values = EightValues(nibbles, before);
+                        before = _mm_extract_epi16(values, 7) - 1;
+                        const std::int64_t col = (cx << 5) - west + s.x0 + k;
+                        __m128i shown = _mm_cmplt_epi16(lanes, _mm_set1_epi16(static_cast<short>(s.len - k)));
+                        if (tiles != nullptr)
+                        {
+                            // the band of every cell, as MarkNearTiles counts them
+                            const __m128i bands = _mm_sub_epi16(_mm_srli_epi16(_mm_sub_epi16(values, _mm_set1_epi16(1)), 2), _mm_set1_epi16(static_cast<short>(firstBand)));
+                            alignas(16) std::uint16_t band[8], isNear[8] = {};
+                            _mm_store_si128(reinterpret_cast<__m128i*>(band), _mm_min_epi16(_mm_max_epi16(bands, _mm_setzero_si128()), _mm_set1_epi16(63)));
+                            const int first = static_cast<int>((std::max)(-col, std::int64_t{ 0 })), count = static_cast<int>((std::min)(size - col, std::int64_t{ 8 }));
+                            for (int i = first; i < count; ++i)
+                                isNear[i] = static_cast<std::uint16_t>(0u - ((tiles[(col + i) / kNearTile] >> band[i]) & 1u));
+                            shown = _mm_and_si128(shown, _mm_load_si128(reinterpret_cast<const __m128i*>(isNear)));
+                        }
+                        const __m128i over = _mm_cmpgt_epi16(values, last);
+                        const auto merge = [&](std::uint16_t (&target)[2][kMaxLevelWindow + 2 * LevelRow::kMargin], __m128i cells) {
+                            __m128i* const low = reinterpret_cast<__m128i*>(target[0] + LevelRow::kMargin + col);
+                            __m128i* const high = reinterpret_cast<__m128i*>(target[1] + LevelRow::kMargin + col);
+                            const __m128i below = _mm_andnot_si128(over, cells), above = _mm_and_si128(over, cells);
+                            _mm_storeu_si128(low, _mm_max_epi16(_mm_loadu_si128(low), _mm_and_si128(below, values)));
+                            _mm_storeu_si128(high, _mm_min_epi16(_mm_loadu_si128(high), _mm_or_si128(_mm_and_si128(above, values), _mm_andnot_si128(above, noneAbove))));
+                        };
+                        merge(line.floor, shown);
+                        if (s.edges != nullptr)
+                            merge(line.wall, _mm_and_si128(shown, _mm_cmpeq_epi16(_mm_and_si128(_mm_set1_epi16(s.edges[k / 8]), edgeBits), edgeBits)));
+                    }
+                }
+            }
+            for (int side = 0; side < 2; ++side)
+            {
+                const std::uint16_t* const floor = line.floor[side] + LevelRow::kMargin;
+                any = any || std::any_of(floor, floor + size, [side](std::uint16_t v) { return v != LevelPlanes::kNone[side]; });
+                std::copy(floor, floor + size, planes.floor[side] + row * size);
+                std::copy(line.wall[side] + LevelRow::kMargin, line.wall[side] + LevelRow::kMargin + size, planes.wall[side] + row * size);
+            }
+        }
+        return any;
     }
 
     bool BandUnits(float floorY, float floorHalf, std::int32_t& lo, std::int32_t& hi)
@@ -778,6 +925,53 @@ namespace MinimapCaveLayout
             kind, result.reason.c_str(), result.file.c_str(), ModeName(mode));
     }
 
+    std::int32_t NearFirstBand(float floorY)
+    {
+        return MinimapCaveMap::BandOf(floorY) - 32;
+    }
+
+    void MarkNearTiles(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::TrailStore& trail, std::uint64_t* tiles)
+    {
+        constexpr int kTile = static_cast<int>(kNearTile), kTiles = static_cast<int>(kNearTiles);
+        constexpr int kReach = static_cast<int>(kNearRadius) / kTile, kWide = kTiles + 2 * kReach;
+        static_assert(kNearScratch == static_cast<std::uint32_t>(kTiles * kTiles + kWide * kWide), "tiles");
+        std::uint64_t* const walked = tiles + kTiles * kTiles;   // the window's tiles and kReach more on every side
+        std::fill(tiles, tiles + kNearScratch, std::uint64_t{ 0 });
+        const int firstBand = NearFirstBand(window.floorY);
+        for (const MinimapCaveMap::Chunk& chunk : trail.chunks())
+        {
+            // the texel of cell 0, counted from the first tile of `walked`; rows go down
+            const int col0 = chunk.cx * 32 - window.westX + kReach * kTile, row0 = window.northZ - 1 - chunk.cz * 32 + kReach * kTile;
+            if (col0 + 31 < 0 || col0 >= kWide * kTile || row0 < 0 || row0 - 31 >= kWide * kTile)
+                continue;
+            const std::uint64_t band = std::uint64_t{ 1 } << (std::min)((std::max)(chunk.band - firstBand, 0), 63);
+            for (int z = 0; z < 32; ++z)
+            {
+                const int row = row0 - z;
+                if (row < 0 || row >= kWide * kTile)
+                    continue;
+                std::uint32_t cells = static_cast<std::uint32_t>(chunk.bits[z >> 1] >> ((z & 1) * 32));
+                for (int col = col0; cells != 0; ++col, cells >>= 1)
+                    if ((cells & 1u) != 0 && col >= 0 && col < kWide * kTile)
+                        walked[(row / kTile) * kWide + col / kTile] |= band | (band << 1) | (band >> 1);
+            }
+        }
+        for (int row = 0; row < kWide; ++row)
+            for (int col = 0; col < kWide; ++col)
+            {
+                const std::uint64_t bands = walked[row * kWide + col];
+                if (bands == 0)
+                    continue;
+                for (int r = (std::max)(row - 2 * kReach, 0); r <= (std::min)(row, kTiles - 1); ++r)
+                    for (int c = (std::max)(col - 2 * kReach, 0); c <= (std::min)(col, kTiles - 1); ++c)
+                    {
+                        const int dr = r + kReach - row, dc = c + kReach - col;
+                        if (dr * dr + dc * dc <= kReach * kReach)
+                            tiles[r * kTiles + c] |= bands;
+                    }
+            }
+    }
+
     // ================================================================== provider
 
     Provider::Provider() = default;
@@ -837,6 +1031,25 @@ namespace MinimapCaveLayout
         return FillPlan(window, plane);
     }
 
+    bool Provider::FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::TrailStore& trail,
+        const MinimapCaveMap::LevelPlanes& planes)
+    {
+        const Mode mode = GetMode();
+        if (mode == Mode::Off || GetState() != State::Ready)
+            return false;
+        if (mode != Mode::Near)
+            return m_reader.FillLevels(window, planes);
+        if (m_tiles.empty() || window.size > kNearTiles * kNearTile)
+            return false;
+        MarkNearTiles(window, trail, m_tiles.data());
+        return m_reader.FillLevels(window, planes, m_tiles.data());
+    }
+
+    MinimapCaveMap::PlanEvidence Provider::Probe(float x, float y, float z) const
+    {
+        return GetMode() != Mode::Off && GetState() == State::Ready ? m_reader.Probe(x, y, z) : MinimapCaveMap::PlanEvidence{};
+    }
+
     void Provider::AllocateBuffers()
     {
         // Update thread, before the loader starts (or the test adopts a file): Fill never allocates.
@@ -845,6 +1058,7 @@ namespace MinimapCaveLayout
             m_dist.assign(texels, 0);
         if (m_plan.size() < texels)
             m_plan.assign(texels, 0);
+        m_tiles.assign(kNearScratch, 0);
         DropPlan();
     }
 
@@ -993,6 +1207,7 @@ namespace MinimapCaveLayout
         std::vector<std::uint8_t>().swap(m_bytes);
         std::vector<std::uint8_t>().swap(m_dist);
         std::vector<std::uint8_t>().swap(m_plan);
+        std::vector<std::uint64_t>().swap(m_tiles);
         DropPlan();
         m_lineReady.store(false);
         return true;

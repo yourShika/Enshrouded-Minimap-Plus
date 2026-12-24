@@ -5,12 +5,13 @@
 //
 // On top of the step-1 detector (cave_detect.h): the detector's accepted samples (no new game
 // read, no hook, no write to the game) feed
-//   - a view controller (Auto: underground held >= 6 s, a hall at once; back after 10 s on the
-//     surface; a jump switches at once), overridden by the cave_view_key mode until the next
-//     jump or session end (then Auto again),
+//   - a view controller (Auto: evidence for sky or rock adds up until the view switches, see
+//     ViewController; a hall or a jump switches at once), overridden by the cave_view_key mode
+//     until the next jump or session end (then Auto again),
 //   - a recorder: 1 m cells in 2 m height bands, sparse 32x32-cell chunks, bounded (4096 chunks),
 //   - stairs (steeper than ~45 degrees) and entrances, a floor reference with a dead band,
-//   - a 256x256 RGBA8 raster around the player (R current floor, G other floors, B underlay),
+//   - a raster around the player: all levels at once (cave_levels.h, 256x512 RGBA8) or the current
+//     floor only (256x256 RGBA8: R current floor, G other floors, B underlay),
 //   - a per-world trail file (cave_trails/<world>.bin, CRC, atomic replace, .bak/.bad).
 // Threads: the game thread only steps the detector; the Update thread runs everything here
 // except CopyPresentFrame / CopyRasterIfNewer (present thread, TryAcquire, no allocation) and
@@ -29,7 +30,7 @@ namespace MinimapCaveMap
     using MinimapCave::State;
 
     constexpr std::uint32_t kRasterSize = 256;              // texels = metres
-    constexpr std::size_t kMaxChunks = 4096;
+    constexpr std::size_t kMaxChunks = 16384;
     constexpr std::size_t kMaxStairs = 512;
     constexpr std::size_t kMaxExits = 256;
     constexpr std::size_t kHistorySize = 256;               // ~25 s of samples for the entrance search
@@ -45,41 +46,58 @@ namespace MinimapCaveMap
     const char* ViewModeName(ViewMode mode);                // "auto", "surface", "cave"
     ViewMode NextViewMode(ViewMode mode);                   // Auto -> Surface -> Cave -> Auto
 
-    struct ViewParams
+    // What the floor plan says about the player's place (CaveUnderlay::Probe). It is only used as
+    // evidence for rock: the plan is not complete, so "not in the plan" never means "surface".
+    struct PlanEvidence
     {
-        std::uint32_t enterMs = 6000;                       // underground held this long: cave view
-        std::uint32_t leaveMs = 10000;                      // surface held this long: surface view
-        std::uint32_t maxGapMs = 1000;                      // a larger gap restarts the hold timer
+        bool known = false;                                 // a plan is loaded; without one the other two mean nothing
+        bool mapped = false;                                // the player stands on a mapped cave floor
+        bool nearRock = false;                              // a mapped cave floor is close by
     };
 
     struct ViewChange
     {
         bool cave = false;
-        std::uint32_t heldMs = 0;
-        char reason[32] = {};                               // "hall", "jump", "underground 6.0s", "surface 10.0s"
+        std::uint32_t heldMs = 0;                           // since the first evidence for this switch (pauses included)
+        char reason[32] = {};                               // "sky 1.2s", "sky near rock 3.9s", "walked out 9.9s",
+                                                            // "mapped 1.4s", "deep 5.9s", "hall 0.0s", "jump 0.0s"
     };
 
-    // Pure. Ticks are wrap-safe (int32(now - then)).
+    // Pure. Every sample is evidence for open sky, for rock, or for neither ("band"); the time adds
+    // up and the view switches when there is enough of it. Band samples let the other two fade slowly, so
+    // short spells minutes apart never add up. A pause of the position feed adds nothing and restarts
+    // nothing; a jump, or more than 15 m moved over a pause, is judged at once.
+    // Ticks are wrap-safe (int32(now - then)).
     class ViewController
     {
     public:
-        explicit ViewController(const ViewParams& params = ViewParams{});
-        void Reset();                                       // surface, timers cleared
-        bool Feed(const Sample& sample, ViewChange& change); // true: the auto view switched
+        void Reset();                                       // surface, evidence cleared
+        bool Feed(const Sample& sample, const PlanEvidence& plan, ViewChange& change); // true: the auto view switched
         bool Cave() const { return m_cave; }
-        const ViewParams& params() const { return m_params; }
 
     private:
-        ViewParams m_params;
+        struct Evidence                                     // time counted so far and when it began
+        {
+            std::uint32_t ms = 0, since = 0;
+            void Add(std::uint32_t dt, std::uint32_t tick);
+            void Sub(std::uint32_t dt) { ms = ms > dt ? ms - dt : 0; }
+        };
+        void ClearEvidence();
+        bool Switch(const char* reason, std::uint32_t since, std::uint32_t tick, ViewChange& change);
+
         bool m_cave = false, m_have = false;
-        std::uint32_t m_lastTick = 0, m_since = 0;
-        State m_state = State::Unknown;
+        std::uint32_t m_lastTick = 0;
+        float m_x = 0.0f, m_y = 0.0f, m_z = 0.0f;
+        Evidence m_sky, m_rock, m_band;
+        float m_bandTravel = 0.0f;                          // m walked in the band
+        std::uint32_t m_changes = 0;                        // view changes so far (0..2 is all that matters)
+        std::uint32_t m_changeTicks[2] = {};                // the last two, newest first
     };
 
-    // cave_view_key (1.1): parsedVk from LootMenu::ParseKeyName. 0, F1, F12, Numpad *, the minimap
-    // toggle key and the effective loot menu key are rejected; the fallback is F7, or F6 when F7
-    // is one of the two. fellBack is set when the result is the fallback for a rejected key.
-    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, std::uint32_t lootVk, bool* fellBack);
+    // cave_view_key (1.1): parsedVk from KeyNames::Parse. 0, F1, F12, Numpad * and the minimap
+    // toggle key are rejected; the fallback is F7, or F6 when F7 is the toggle key. fellBack is
+    // set when the result is the fallback for a rejected key.
+    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, bool* fellBack);
     const char* KeyName(std::uint32_t vk);                  // "F7", "Insert", ... "?" when unknown
 
     // ------------------------------------------------------------------ trail store (2.3)
@@ -139,7 +157,7 @@ namespace MinimapCaveMap
         void BumpIfInWindow(float x, float z);
         void BumpIfChunkInWindow(int cx, int cz);
         // Open-addressing chunk index (linear probing, 2 x kMaxChunks slots of chunk index + 1,
-        // 0 = empty): 32 KB, no allocation after the first use, backward-shift deletion.
+        // 0 = empty): 128 KB, no allocation after the first use, backward-shift deletion.
         std::size_t SlotOf(std::uint64_t key) const;        // the slot holding key, or kIndexSlots
         void IndexInsert(std::uint64_t key, std::uint32_t chunk);
         void IndexErase(std::uint64_t key);
@@ -186,7 +204,7 @@ namespace MinimapCaveMap
         // changes it.
         ViewMode Mode() const { return m_mode; }
         // Writes 0..kMaxNotes notes and returns how many (more are dropped).
-        int Feed(const Sample& sample, Note* notes, int maxNotes);
+        int Feed(const Sample& sample, Note* notes, int maxNotes, const PlanEvidence& plan = PlanEvidence{});
         // Re-evaluates the shown view (after a mode change); sets floorY when it becomes shown.
         void Refresh();
 
@@ -195,6 +213,7 @@ namespace MinimapCaveMap
         bool HaveFloor() const { return m_haveFloor; }
         float FloorY() const { return m_floorY; }
         std::uint32_t FloorSerial() const { return m_floorSerial; }
+        float LevelY() const { return m_levelY; }           // the player's height, held while airborne (all levels)
         bool HaveSample() const { return m_haveLast; }
         const Sample& LastSample() const { return m_last; }
         bool TailActive() const { return m_line.active && m_lastRecorded; }
@@ -217,6 +236,7 @@ namespace MinimapCaveMap
         void UpdateFloor(const Sample& s, bool airborne, Note* notes, int maxNotes, int& count);
         void UpdateStairs(const Sample& s, bool broke, Note* notes, int maxNotes, int& count);
         void AddExitNote(float x, float y, float z, std::uint8_t kind, Note* notes, int maxNotes, int& count);
+        bool FindMouth(const Sample& s);
         void CommitMouth(Note* notes, int maxNotes, int& count);
         void ApplyShown(float y);
 
@@ -237,6 +257,7 @@ namespace MinimapCaveMap
         std::size_t m_stairCount = 0;
         bool m_haveFloor = false;
         float m_floorY = 0.0f;
+        float m_levelY = 0.0f;
         bool m_haveRecorded = false;                        // the previous recorded sample (vertical speed)
         float m_recordedY = 0.0f;
         std::uint32_t m_recordedTick = 0;
@@ -265,6 +286,16 @@ namespace MinimapCaveMap
         float floorY = 0.0f, floorHalf = 3.5f;
     };
 
+    // Of every cell of a window the nearest floor at or below a reference height ([0], 0 = none) and
+    // the nearest one above it ([1], 0x7FFF = none), as height in 0.5 m units + 1. The floors at a rock
+    // wall once more by themselves: a wall must not vanish because its floor is not the nearest one.
+    struct LevelPlanes
+    {
+        static constexpr std::uint16_t kNone[2] = { 0, 0x7FFF };   // farther away than any floor, also signed
+        std::uint16_t* floor[2] = {};                       // size * size values each
+        std::uint16_t* wall[2] = {};
+    };
+
     class CaveUnderlay
     {
     public:
@@ -282,6 +313,20 @@ namespace MinimapCaveMap
             (void)trailRgba;
             return Fill(window, plane);
         }
+        // Update thread, inside RasterizeLevels: every plane, around window.floorY. trail: what was
+        // walked, for a provider that shows only the plan near it. Return false to draw the trail alone.
+        // Must not allocate.
+        virtual bool FillLevels(const RasterWindow& window, const TrailStore& trail, const LevelPlanes& planes)
+        {
+            (void)window; (void)trail; (void)planes;
+            return false;
+        }
+        // Update thread, once per sample: what the plan says about the player's place. Must not allocate.
+        virtual PlanEvidence Probe(float x, float y, float z) const
+        {
+            (void)x; (void)y; (void)z;
+            return PlanEvidence{};
+        }
         // True when the underlay changed and the raster must be rebuilt.
         virtual bool Changed() { return false; }
         // Short state for the ready line (" | layout=<status>"); static text.
@@ -298,7 +343,7 @@ namespace MinimapCaveMap
     // ------------------------------------------------------------------ sprites (1.3)
 
     enum SpriteKind : std::uint8_t { SpriteUp = 0, SpriteDown = 1, SpriteExit = 2, SpritePortal = 3 };
-    struct Sprite { float x = 0.0f, z = 0.0f; std::uint8_t kind = 0; };
+    struct Sprite { float x = 0.0f, z = 0.0f; std::uint8_t kind = 0; float yLow = 0.0f, yHigh = 0.0f; };   // yLow = yHigh for an exit
     // A stair that touches the floor: "up" when |yLow - floorY| <= 3.5 and yHigh > floorY + 3.5,
     // "down" when |yHigh - floorY| <= 3.5 and yLow < floorY - 3.5; otherwise -1 (hidden).
     int ClassifyStair(const Stair& stair, float floorY);
@@ -307,14 +352,17 @@ namespace MinimapCaveMap
 
     // ------------------------------------------------------------------ file format (2.6)
 
-    constexpr std::uint32_t kFileVersion = 1;
+    // Version 2 has the layout of version 1, only more chunks. A trail that fits is still written as
+    // version 1, which 1.0.0 reads; 1.0.0 reports version 2 as a newer mod and leaves the file alone.
+    constexpr std::uint32_t kFileVersion = 2;
+    constexpr std::size_t kMaxChunksV1 = 4096;
     constexpr std::uint32_t kHeaderSize = 64;
     constexpr std::uint32_t kChunkRecord = 136, kStairRecord = 16, kExitRecord = 16;
-    constexpr std::size_t kMaxFileBytes = 2u * 1024u * 1024u;
+    constexpr std::size_t kMaxFileBytes = 4u * 1024u * 1024u;
     std::size_t FileSize(std::size_t chunks, std::size_t stairs, std::size_t exits);
     void Serialize(const TrailStore& store, const std::string& key, std::vector<std::uint8_t>& out);
     enum class ParseStatus : std::uint8_t { Ok, Invalid, Newer };
-    // error: "crc mismatch (stored 0x.., computed 0x..)", "size 1234 (want 5678)", "version 2 (newer mod)", ...
+    // error: "crc mismatch (stored 0x.., computed 0x..)", "size 1234 (want 5678)", "version 3 (newer mod)", ...
     ParseStatus Parse(const std::uint8_t* data, std::size_t size, const std::string& key, TrailStore& out, std::string& error);
 
     // Folder operations (I/O worker; tests call them directly). dir: the cave_trails folder.
@@ -329,6 +377,8 @@ namespace MinimapCaveMap
         TrailStore store;
     };
     void LoadWorld(const std::wstring& dir, const std::string& key, LoadOutcome& out);
+    // Before the first version 2 file of a world: copies its version 1 file to v1\<key>.bin, which is
+    // never overwritten; without that copy nothing is saved.
     // Writes <key>.bin.tmp, flushes, ReplaceFileW (keeps .bak) or MoveFileExW. Creates the folder.
     // When ReplaceFileW fails after it moved <key>.bin to <key>.bak (error 1177), the .tmp is moved
     // to <key>.bin (success), else the .bak back to <key>.bin: a <key>.bin always exists afterwards.
@@ -404,6 +454,8 @@ namespace MinimapCaveMap
         bool enabled = true;                                // cave_map
         bool pergament = true;                              // map_style (classic: no cave view)
         bool save = true;                                   // cave_map_save
+        bool allLevels = true;                              // cave_levels: all (true) or current
+        bool trace = false;                                 // cave_trace (cave_trace.h)
         bool log = true;                                    // cave_detect_log (floor/stair/exit/summary lines)
         bool debug = false;                                 // debug_logging (later saves)
         std::string world;                                  // sanitised cave_world ("" = automatic)
@@ -414,21 +466,24 @@ namespace MinimapCaveMap
     bool IsActive();                                        // enabled, pergament, not broken
 
     // Present and Update threads: one cave_view_key press. Ignored (one line per session and
-    // reason) while the map is off or classic; ignored silently while the loot menu is open.
+    // reason) while the map is off or classic.
     // A forced mode falls back to Auto by itself at the next jump (Update) and at every session
     // end (ResetSession, a world change, a detector session reset), with one line each.
-    void OnViewKey(bool lootMenuOpen, LogSink sink);
+    void OnViewKey(LogSink sink);
     ViewMode Mode();
     bool IsViewShown();                                     // active and (mode Cave or (Auto and the auto view))
 
     // Update thread (PollGameSessionLog): the world key from the game log or the fallback.
     void NoteWorldKey(const std::string& key, KeySource source);
+    // The same world has another key (cave_worlds.h): the trail so far goes into that one.
+    void MergeIntoWorld(const std::string& key);
     bool HasWorldKey();
 
     struct UpdateContext
     {
         int zoomStep = kDefaultZoom;
         const char* renderer = "pending";                   // "cave", "unavailable", "classic", "pending"
+        bool levels = false;                                // the renderer can draw all levels (cave_levels.h)
     };
     // Update thread, every Update (500 ms). Throws only std::bad_alloc and similar (the caller turns
     // the map off with SetBroken). Every lock is scoped and nothing allocates while the publish or
@@ -458,22 +513,30 @@ namespace MinimapCaveMap
         bool tail = false;
         float tailX = 0.0f, tailZ = 0.0f;
         bool underlay = false;
-        float floorY = 0.0f;
         std::uint32_t spriteCount = 0;
         Sprite sprites[kMaxSprites];
     };
     bool CopyPresentFrame(PresentFrame& out);
-    // Calls sink(ctx, rgba, size, version, westX, northZ) once when the published raster is newer
-    // than `version` (then version = the published one). The sink runs under the shared publish
-    // lock and must copy.
-    using RasterSink = void (*)(void* ctx, const std::uint8_t* rgba, std::uint32_t size, std::uint64_t version,
-        std::int32_t westX, std::int32_t northZ);
+    struct PublishedRaster
+    {
+        const std::uint8_t* rgba = nullptr;
+        std::uint32_t size = 0;                             // texels per side of one layer
+        bool levels = false;                                // two layers on top of each other (cave_levels.h)
+        std::uint64_t version = 0;
+        std::int32_t westX = 0, northZ = 0;
+        float floorY = 0.0f;                                // the current floor, or the reference height of the levels
+    };
+    // Calls sink(ctx, raster) once when the published raster is newer than `version` (then version =
+    // the published one). The sink runs under the shared publish lock and must copy.
+    using RasterSink = void (*)(void* ctx, const PublishedRaster& raster);
     bool CopyRasterIfNewer(std::uint64_t& version, RasterSink sink, void* ctx);
     void NoteUpload();                                      // summary counter (present thread)
 
+    // The cave_trails folder itself. Without a call: next to the DLL. Before the first Update.
+    void SetStorageDirectory(const std::wstring& dir);
+
     // Tests.
-    void SetStorageDirectoryForTest(const std::wstring& dir);  // the cave_trails folder itself
-    std::wstring StorageDirectory();                         // "" until resolved
+    std::wstring StorageDirectory();                         // "" when it cannot be found
     void InjectForTest(const Sample* samples, std::size_t count);   // bypasses the detector ring
     void SetViewModeForTest(ViewMode mode);
     void ResetBrokenForTest();                              // undoes SetBroken (tests run several runtime cases)

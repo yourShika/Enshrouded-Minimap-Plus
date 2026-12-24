@@ -13,14 +13,19 @@ struct Received
     unsigned char info[0x68] = {};
 };
 static Received g_received;
+static void (*g_onCall)() = nullptr;             // runs inside every callback
+static void Called() { if (g_onCall != nullptr) g_onCall(); }
 
 extern "C" __declspec(dllexport) Received* TestReceived() { return &g_received; }
+extern "C" __declspec(dllexport) void TestOnCall(void (*hook)()) { g_onCall = hook; }
+extern "C" __declspec(dllexport) void EmbervaleMinimap_OnDevice(void*, const void*, std::uint32_t) { Called(); }
 extern "C" __declspec(dllexport) std::int32_t EmbervaleMinimap_OnPresent(void*, std::uint32_t, void*, const void*, void*) { return 42; }
 extern "C" __declspec(dllexport) void EmbervaleMinimap_OnSwapchain(void*, const void* createInfo, void* swapchain)
 {
     ++g_received.calls;
     g_received.swapchain = swapchain;
     std::memcpy(g_received.info, createInfo, sizeof(g_received.info));
+    Called();
 }
 extern "C" __declspec(dllexport) void EmbervaleMinimap_OnSwapchainImages(void*, void*, std::uint32_t*, void*, std::int32_t) {}
 #else
@@ -30,6 +35,7 @@ extern "C" __declspec(dllexport) void EmbervaleMinimap_OnSwapchainImages(void*, 
 #include LAYER_SOURCE
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 namespace
 {
@@ -48,6 +54,21 @@ namespace
         return nextResult;
     }
     VkResult FakePresent(void*, const void*) { return 7; }
+
+    int hookCalls = 0;
+    int hookBlocked = 0;
+
+    // Inside a callback of the mod: can another thread of the game still use the layer?
+    void OtherThreadUsesTheLayer()
+    {
+        ++hookCalls;
+        std::thread([] {
+            if (g_mutex.try_lock())
+                g_mutex.unlock();
+            else
+                ++hookBlocked;
+        }).join();
+    }
 
     void Check(bool ok, const char* text)
     {
@@ -85,6 +106,7 @@ int main()
     data.device = device;
     data.nextCreateSwapchain = &FakeCreateSwapchain;
     data.nextQueuePresent = &FakePresent;
+    data.hasMemoryProperties = true;
     g_devices[DispatchKey(device)] = data;
 
     unsigned char first[0x68], second[0x68];
@@ -98,9 +120,11 @@ int main()
     auto* getReceived = mod != nullptr ? reinterpret_cast<Received* (*)()>(GetProcAddress(mod, "TestReceived")) : nullptr;
     Check(getReceived != nullptr, "the stub mod is next to the test (never the real mod)");
     const Received& received = *getReceived();
+    reinterpret_cast<void (*)(void (*)())>(GetProcAddress(mod, "TestOnCall"))(&OtherThreadUsesTheLayer);
     g_lastModLookupTick = 0;
     Check(LayerQueuePresent(device, nullptr) == 42 && received.calls == 1 && Matches(received, first),
         "a mod that loads later gets the whole earlier create info (format 64, HDR10)");
+    Check(hookCalls == 2 && hookBlocked == 0, "the earlier device and swapchain are handed over without the lock of the layer");
     Check(LayerCreateSwapchain(device, second, nullptr, &swapchain) == 0 && received.calls == 2 && Matches(received, second),
         "a new creation on the same handle is passed on at once (format 64, sRGB)");
     nextResult = -1;

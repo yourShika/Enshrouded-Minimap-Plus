@@ -1,4 +1,4 @@
-Enshrouded Minimap Plus 1.0.0
+Enshrouded Minimap Plus 2.0.0
 =============================
 
 In-game minimap for Enshrouded: parchment map with live fog of war, world-map
@@ -35,10 +35,8 @@ The folder must look like this:
       embervale_*.rgba / .bin / .u16 / .spv / .json   (map data)
       src\mod.lua
 
-Enshrouded-Minimap-Plus-LICENSE.txt,
-Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md and this
-Enshrouded-Minimap-Plus-INSTALL.txt are not needed by the game; keep or delete
-them.
+The files Enshrouded-Minimap-Plus-* (this guide, the German guide ANLEITUNG,
+license and notices) are not needed by the game; keep or delete them.
 
 Keys
 ----
@@ -46,8 +44,6 @@ Keys
   + / -    zoom (the cave view has its own zoom)
   F7       cave view: Auto -> Surface -> Cave -> Auto
            (a badge on the rim opposite the N shows a forced view)
-  F9       loot menu (needs the separate mod Enshrouded Loot Magnet;
-           without it the menu says "Beute-Mod nicht geladen")
 
 Settings
 --------
@@ -59,7 +55,8 @@ mods\minimap_mod\mod.json under "shroudtopia" > "default". Examples:
      "position": "bottom-right",
      "toggle_key": "F10",
      "minimap_size": 100,
-     "cave_layout": "full"
+     "cave_layout": "full",
+     "cave_levels": "all"
    }
 
 All keys are explained in the README on the project page.

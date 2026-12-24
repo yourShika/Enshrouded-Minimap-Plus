@@ -12,7 +12,7 @@
 //   mode 6  soft ring: uv.x = radius px, uv.y = width px (radius 0 = soft glow)
 //   mode 7  chevron pointing along local +x: uv.x = arm px, uv.y = stroke px, uv.z = underlay
 //           extra width px; color = stroke, color2 = underlay rgb/alpha
-//   mode 8  rounded box (loot menu panel, row band, divider, badge):
+//   mode 8  rounded box (panel, row band, divider, badge):
 //           uv = half width px, half height px, corner radius px, border width px (inside the
 //           edge); color = fill rgb/alpha; color2 = border rgb/alpha; misc2.z = drop-shadow size
 //           px (0 = none), misc2.w = shadow alpha; misc2.x = parchment grain 0..1 (edge tint,

@@ -1,25 +1,28 @@
 # Cave map ("Höhlenmodus"), step 2
 
 Underground and in Hollow Halls the Pergament minimap switches to a cave view: a dark disc
-with the paths the player has walked, drawn as light parchment trails. The current floor is
-strong, other floors are faint, gold chevrons mark steep ways up or down and a ring marks
-where the player came in. The trail is recorded by the mod itself from the player position it
+with the paths the player has walked, drawn as light parchment trails. All levels show at once:
+the current one is bright, the others are darker (section 3.2), gold chevrons mark steep ways up
+or down and a ring marks where the player came in. The trail is recorded by the mod itself from the player position it
 already has; it is saved per world next to the DLL. Under the trail a **floor plan** (section
 3.1, config `cave_layout`) shows the floors and walls of the caves around the player. It comes
 from `assets/embervale_caves.bin`, which `tools/cavegen` generates offline from the local game
 files; no game memory is read for it and none is written.
 
 - Code: `src/rework/cave_map.h/.cpp` (namespace `MinimapCaveMap`), the cave pipeline in
-  `src/rework/gpu_minimap.h/.cpp`, the shader `shaders/pergament_cave.hlsl` (two SPIR-V arrays
+  `src/rework/gpu_minimap.h/.cpp`, the shader `shaders/pergament_cave.hlsl` (four SPIR-V arrays
   in `src/rework/minimap_shaders_spv.h`), the integration in `src/dllmain.cpp`
   (`ServiceCaveMap`, `RecordPergamentUploadsLocked`, `DrawMinimapWidgetPergament`,
   `UpdateCaveViewHotkey`, `ApplyMinimapZoomKeys`).
 - Floor plan: `src/rework/cave_layout.h/.cpp` (namespace `MinimapCaveLayout`: reader, near
   mask, the underlay provider), `ServiceCaveLayout` in `src/dllmain.cpp`, the generator and the
   format in `tools/cavegen/` (`README.md`, `FORMAT.md`), the data in `assets/embervale_caves.bin`.
+- Levels: `src/rework/cave_levels.h/.cpp` (the raster of all levels, pure). World profiles:
+  `src/rework/cave_worlds.h/.cpp` (section 2.8). Trace: `src/rework/cave_trace.h` (section 5.3).
 - Signal: the step-1 detector (`docs/cave-detect.md`), unchanged, plus a 64-entry sample ring
   it fills for the map.
-- Tests: `tests/cave_map_test.cpp` and `tests/cave_layout_test.cpp` (no game, no GPU), the cave cases of
+- Tests: `tests/cave_map_test.cpp`, `cave_layout_test.cpp`, `cave_levels_test.cpp` and
+  `cave_worlds_test.cpp` (no game, no GPU), the cave cases of
   `tools/gpu_offscreen_test.cpp` and `tests/present_gpu_test.cpp`, the config checks of
   `tests/map_features_test.cpp` (see `tests/README.md`).
 - Pergament only. `map_style=classic` keeps the surface widget and records nothing.
@@ -30,8 +33,8 @@ files; no game memory is read for it and none is written.
 
 `cave_view_key` (default **F7**) cycles **Auto -> Surface -> Cave -> Auto**. The mode starts
 as Auto in every process and is not saved (the mod never writes `shroudtopia.json`). The key
-is polled with the other minimap keys (`GetAsyncKeyState(vk) & 1`) and ignored while the loot
-menu is open, while `cave_map=false` and with `map_style=classic` (then one line per session
+is polled with the other minimap keys (`GetAsyncKeyState(vk) & 1`), only while the game is in front,
+and ignored while `cave_map=false` and with `map_style=classic` (then one line per session
 says why).
 
 A forced mode (Surface or Cave) holds while walking, also into and out of caves, but falls back
@@ -53,8 +56,8 @@ gold rim of the N badge (`FrameParams::forcedView`, drawn from the dot and chevr
 modes, no new shader or font). Rim pins keep clear of it as of the N badge. In Auto nothing is
 drawn and every frame is byte-identical to before.
 
-Key rules (`ResolveViewKey`): 0, F1, F12, Numpad *, `toggle_key` and the effective
-`loot_menu_key` are rejected; the fallback is F7, or F6 when F7 is one of the two. A rejected
+Key rules (`ResolveViewKey`): 0, F1, F12, Numpad * and `toggle_key` are
+rejected; the fallback is F7, or F6 when F7 is the toggle key. A rejected
 value writes one `cave view key` line.
 
 +/- change the cave view's own zoom step (5..9, default 6; disc radius about 101/77/58/44/33 m)
@@ -63,37 +66,68 @@ cave view.
 
 ### 1.2 Auto view
 
-`MinimapCaveMap::ViewController` (pure) on every detector sample:
+`MinimapCaveMap::ViewController` (pure) takes every detector sample as evidence for open sky, for
+rock or for neither. The time adds up, and the view switches when there is enough of it. Two
+sources count: the depth under the lowest terrain around (detector) and whether the player stands
+on a mapped cave floor (`Reader::Probe`, the floor plan). The plan is not complete, so "not in the
+plan" is never evidence for the surface.
 
-| Current | Condition | Result | reason= |
+| Evidence | Condition |
+|---|---|
+| sky | depth <= 1 m, and not on a mapped cave floor or at terrain height (not more than 1 m under it) |
+| rock | on a mapped cave floor under the terrain, or deeper than 8 m, or in a Hollow Hall |
+| neither | the rest: a cave at -2 m that is not in the plan, a gorge floor, an overhang |
+
+| Current | Enough evidence | Result | reason= |
 |---|---|---|---|
-| surface view | detector `hall` | cave at once | `hall` |
-| surface view | a jump (teleport) that lands `underground` or `hall` | cave at once | `jump` |
-| surface view | `underground` held >= 6 s | cave | `underground 6.0s` |
-| cave view | a jump that lands on the surface | surface at once | `jump` |
-| cave view | `surface` held >= 10 s | surface | `surface 10.0s` |
-| any | `unknown`; no samples (menus, position lost) | no change | - |
-| any | gap between samples > 1 s | the running hold restarts | - |
-| any | session end (world change, Deactivate, Unload) | surface, timers cleared | - |
+| surface view | in a Hollow Hall | cave at once | `hall` |
+| surface view | 6 s deeper than 8 m; on a mapped cave floor each second counts fourfold (1.5 s). Sky takes it away twice as fast | cave | `deep`, `mapped` |
+| cave view | 1.3 s of sky. Rock takes it away twice as fast | surface | `sky` |
+| cave view | 4 s of sky under terrain height with a mapped cave floor within 3 m (or without a plan): maybe a lit gap in a cave | surface | `sky near rock` |
+| cave view | 10 s of "neither" and 15 m walked, no rock in between | surface | `walked out` |
+| any | a jump (teleport), or more than 15 m moved between two samples: judged by the landing place alone | at once: from the surface view to the cave when it is deeper than 20 m, on a mapped floor or a hall; from the cave view to the surface when it is sky, or neither sky nor rock and not within 3 m of a mapped cave floor (a dug base) | `jump` |
+| any | two switches in the last 30 s | the next exit needs 5 s of sky | - |
+| any | samples that are neither sky nor rock | take a fifth of their time off the collected evidence, so short spells minutes apart never add up | - |
+| any | a pause (menu, position lost), no terrain | adds nothing and restarts nothing | - |
+| any | session end (world change, Deactivate, Unload) | surface, evidence cleared | - |
 | forced Surface/Cave | a jump; a session end | mode Auto (the auto view is shown) | `mode=auto` line |
 
-The 6 s / 10 s come from the in-game log of 2026-12-05: a 4 s false alarm at a cliff foot is
-not entered, surface spells of 5 s and 8 s inside one cave visit do not leave. A replay of that
-log is a unit test (14 switches). The constants live in `ViewParams`. The holds count from the
-detector's state, which itself follows the player with a delay of about 2-3 s, so in the game
-the view switches about 8 s after walking in and about 13 s after walking out.
+A sample counts at most 250 ms. The constants are at the top of `cave_map.cpp`. A real exit is drawn
+at most 1.9 s after the last step in the cave: 1.3 s of evidence, one sample (0.1 s) and one Update
+(0.5 s). Before 2.0.0 two timers ran on top of the detector's own delays, and every pause started
+them again. `cave_map_test` runs both rules over the same traces (seconds until the view follows):
+
+| Trace | 1.0.0 | 2.0.0 |
+|---|---|---|
+| out into the open | 13.0 | 1.2 |
+| out through a mouth that is in the plan (3 s of walking) | 13.0 | 4.2 |
+| out, with a menu of 60 s in between | 71.0 | 61.1 |
+| out, with three short pauses | 37.0 | 9.1 |
+| into a cave of the plan | 8.0 | 1.4 |
+| into a dug cellar, not in the plan | 8.0 | 5.9 |
+| teleport in or out | 0 | 0 |
+| teleport out to a dug base, 5 m deep | never | 0 |
+| a cave 2 m under the terrain | flips to the surface | stays |
+| a gorge floor after a cave | never | 9.9 |
+| a lit gap in a cave, 3 s | stays | stays |
+| standing in a lit gap in a cave, 8 s | stays | flips after 3.9 |
+| 2 s in the open, 2 s deep, again and again | stays | 4 flips, then stays |
+
+The last two lines are the price of the short exit; two flips within 30 s raise the hold to 5 s. A
+replay of the in-game log of 2026-12-05 is a unit test too: 22 switches instead of 14, as short visits
+to a cave now show, two of them for only 2 to 3 s.
 
 ### 1.3 What the cave view shows
 
 Inside the same disc, rim, shadow, vignette, view cone and N badge as the surface map:
 - dark rock with low-contrast noise;
-- the floor plan (`cave_layout`, section 3.1): the floors of the current level as a dim
-  parchment, walls as a dark ink edge;
-- the current floor's trail as light parchment paths (about 3 m wide) with a thin ink edge;
-- other floors' trail in a faint mid tone underneath;
+- the floor plan (`cave_layout`, section 3.1): floors as a dim parchment, walls as a dark ink edge;
+- the trail as light parchment paths (about 3 m wide) with a thin ink edge;
+- both on every level: full brightness on the player's level, darker the farther a level is above
+  or below (section 3.2; `cave_levels=current` shows only the current one);
 - a live tail from the last recorded point to the player (hides the Update thread's lag);
-- gold chevrons at stairs, ladders and shafts that touch the current floor (up = goes up from
-  here, down = goes down);
+- gold chevrons at stairs, ladders and shafts (up = goes up from here, down = goes down), those of
+  other levels darker;
 - a light ring with a dark centre at every recorded entrance (Hollow Hall portals: gold);
 - on top, unchanged: death markers, custom pins (with rim ticks), the marked point, other
   players, pings, the player arrow. The game's world-map markers and hint markers are hidden
@@ -120,8 +154,8 @@ changed hall. Coordinates beyond +-20000 m or non-finite values are rejected.
 ### 2.2 Trail store
 
 1 m cells in 2 m height bands, in sparse chunks of 32x32 cells (a 1024-bit mask each, 144
-bytes), at most 4096 chunks (about 0.6 MB with the index). The chunk index is a fixed
-open-addressing table (8192 slots, linear probing), so recording never allocates after the
+bytes), at most 16384 chunks (about 2.5 MB with the index; 4096 until 1.0.0). The chunk index is a fixed
+open-addressing table (32768 slots, linear probing), so recording never allocates after the
 first use. Full: the least recently touched chunk is evicted (one `cave map full` line per
 session). Stairs (max 512) and exits (max 256) are deduplicated (stairs within 5 m with
 overlapping height ranges merge, exits within 10 m keep the first).
@@ -154,8 +188,7 @@ overlapping height ranges merge, exits within 10 m keep the first).
    automatic).
 2. From the game log the mod already reads (`PollGameSessionLog`, the last 128 KB): the newest
    `[play] Load local save Slot: '<n> ...` after the newest session end -> `local-<n>`.
-3. A `Client_Online` session -> `online` (one file for all servers until a client log shows a
-   server identity).
+3. A `Client_Online` session -> `online` (one file for all servers; section 2.8 separates them).
 4. 60 s online without 1-3: one full read of the log (at most 16 MB) for 2, else `default`.
 
 Until the key is known the trail stays in memory; then the file is loaded and merged. The log
@@ -165,15 +198,19 @@ clearing it goes back to the key from the log.
 
 ### 2.5 Files
 
-`<folder of minimap_mod.dll>\cave_trails\<key>.bin`, little endian, version 1:
+`<folder of minimap_mod.dll>\cave_trails\<key>.bin` (with the Enshrouded Modloader:
+`<data folder of the mod>\cave_trails\<key>.bin`), little endian, version 1 or 2. Both have the same
+layout; version 2 is written only for more than 4096 chunks, so 1.0.0 still reads every trail that
+fits. 1.0.0 takes a version 2 file for the file of a newer mod: it leaves the file alone and starts
+with an empty cave map in memory.
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 8 | magic `EMCAVE01` |
-| 8 | 4 | version = 1 |
+| 8 | 4 | version = 1 or 2 |
 | 12 | 4 | header size = 64 |
 | 16 | 32 | world key, ASCII, zero padded (must equal the file name's key) |
-| 48 | 4 | chunk count (<= 4096) |
+| 48 | 4 | chunk count (<= 4096 in version 1, <= 16384 in version 2) |
 | 52 | 4 | stair count (<= 512) |
 | 56 | 2 | exit count (<= 256) |
 | 58 | 2 | reserved 0 |
@@ -184,7 +221,7 @@ Payload: chunks `{i16 cx, i16 cz, i16 band, u16 flags, u64 bits[16]}` (136 B), s
 must be exactly 64 + 136c + 16s + 16e; cx, cz in [-700, 700], band in [-2000, 2000], floats
 finite, yLow <= yHigh, kind <= 1.
 
-- Load (I/O worker, cap 2 MB): an invalid file is renamed to `<key>.bad`, then `<key>.bak` is
+- Load (I/O worker, cap 4 MB): an invalid file is renamed to `<key>.bad`, then `<key>.bak` is
   tried, else the world starts empty. A file of a **newer** version is left alone and saving is
   off for that world.
 - A read error (for example the file is locked by another program) is not treated as
@@ -194,7 +231,11 @@ finite, yLow <= yHigh, kind <= 1.
   and `file=read error (memory only)` in the ready line), so the file on disk is never
   overwritten by a trail that misses it. `file=load failed (memory only)` means the I/O worker
   itself failed (for example out of memory); that world also runs from memory only.
-- Save (I/O worker): `<key>.bin.tmp`, `FlushFileBuffers`, `ReplaceFileW` (keeps `<key>.bak`) or
+- Before the first version 2 file of a world, its version 1 file (`<key>.bin`, or `<key>.bak` when the
+  `.bin` was damaged) is copied to `cave_trails\v1\<key>.bin`. That copy is never overwritten. When it
+  cannot be written, the save fails like any other and is tried again. To go back to 1.0.0, copy the
+  file one folder up.
+- Save (I/O worker, which also serialises a copy of the trail): `<key>.bin.tmp`, `FlushFileBuffers`, `ReplaceFileW` (keeps `<key>.bak`) or
   `MoveFileExW` for the first file. If `ReplaceFileW` fails and `<key>.bin` is gone (error
   1177 and similar), the temp file is moved into place (counts as saved); otherwise `<key>.bak`
   is moved back to `<key>.bin` and the error says `(previous file restored)`. On failure the
@@ -211,7 +252,44 @@ finite, yLow <= yHigh, kind <= 1.
   session goes on (no second `ready` line); the detector restarts, so the view starts on the
   surface.
 
+### 2.8 World profiles (`cave_world_profiles`, off by default)
+
+**Status: implemented and tested offline, live test open.** With the setting off, everything is as in
+2.4: all servers share `online.bin`, and a new world in an old save slot keeps the slot's trail. One
+line per session then says how many of the player's flame altars the mod sees after 60 s.
+
+With the setting on, `cave_worlds.cpp` (`Tracker`) chooses the trail once per session. `cave_world`
+still wins. `cave_trails\worlds.json` holds one entry per world: the file's key, up to 32 salted
+hashes of server ids (the first 16 hex digits of SHA-256 over salt and id; the salt is random per
+installation) and up to 64 altar places. The id comes from the game log line
+`[online] Added peer 0(1) (<id>)` before the join. Neither the id nor an address or name is written
+anywhere, the log included.
+
+| Situation | Result |
+|---|---|
+| server, its id hash is known | that trail at once |
+| server, unknown id, an altar list that matches one entry | the same world under a new id: that trail, the hash is added |
+| server, unknown id, altars that match none, or two entries | after 5 s a new entry `online-<n>` |
+| server, unknown id, no altars for 60 s | a new provisional entry; when altars show up later and match another entry, the two trails are merged |
+| save slot, fewer than 2 altars stored, or one of them is there | `local-<slot>` as before |
+| save slot, 2 or more stored, none of them there but others for 60 s | a new world in the slot: the old file becomes `local-<slot>-old-<date>.bin` and a fresh trail starts |
+| save slot, no altars at all for 60 s | nothing is known: `local-<slot>` unchanged |
+
+Two altar lists are the same world when at least one altar agrees within 0.5 m on every axis and at
+least half of the shorter list does. Unsure means split: a wrong split costs a second file, a wrong
+merge mixes two worlds. Until the trail is chosen it is recorded in memory.
+
+Nothing is deleted. `online.bin` and `online.bak` are copied to `cave_trails\legacy\` and stay where
+they are; the first server gets a copy of that trail as `online-<n>.bin`. Switching the setting off
+goes back to `online.bin`. A damaged `worlds.json` is kept as `worlds.json.bad`.
+
+**Not known yet, needs the game:** whether the altar list is complete no matter how far away the
+player is, and whether some altar exists at the same place in every world. If either is wrong, worlds
+are split too often or mixed; that is why the setting is off.
+
 ## 3. Rendering
+
+This section describes `cave_levels=current` (as in 1.0.0); section 3.2 has the default.
 
 The Update thread rasterises a 256x256 RGBA8 window at 1 m per texel around the player
 (R current floor, G other floors, B the optional underlay, A unused; row 0 north). The cells are
@@ -305,8 +383,8 @@ slow) and the worst known ones (window west/north 5744/3600 at 753.5 m, the Holl
 | Work | Median |
 |---|---|
 | `Reader::Fill` (floors, walls, continuation) | 0.26 to 0.31 ms (single runs of the scan: mostly under 0.4 ms, preempted ones up to about 1.7 ms) |
-| whole raster (`Rasterize`, a cross-shaped trail through the window), the trail grew | 0.35 ms `full`, 0.46 ms `near` |
-| the same, the window moved (`Reader::Fill` runs) | 0.63 to 0.67 ms `full`, 0.73 to 0.78 ms `near` |
+| whole raster (`Rasterize`, a cross-shaped trail through the window), the trail grew | 0.26 to 0.33 ms `full`, 0.42 to 0.47 ms `near` |
+| the same, the window moved (`Reader::Fill` runs) | 0.70 to 0.80 ms `full`, 0.83 to 0.95 ms `near` (other programs busy on the PC) |
 | the trail raster alone (no plan) | 0.33 ms |
 
 At these densest windows a moved window is over the raster's 0.6 ms target (the test allows
@@ -324,6 +402,38 @@ by grappling, with no open floor next to it, may be missing (the Hollow Halls ar
 band is the trail's: a floor 2.5 to 3.5 m above or below the player's (a ledge, a gallery, the
 next landing of a stair) is drawn as part of the current level, so two levels closer than
 3.5 m are not told apart; narrowing the band would cut ramps and stairs into pieces instead.
+
+### 3.2 Levels (`cave_levels`)
+
+| Value | Shows |
+|---|---|
+| `all` (default) | every level at once, bright on the player's height, darker above and below |
+| `current` | the current level's plan and the trail; other levels only as a faint trail, as in 1.0.0 |
+
+**Raster.** `RasterizeLevels` keeps two floors per 1 m cell: the nearest one at or below a reference
+height and the nearest one above it. They are two 256x256 layers on top of each other in one 256x512
+RGBA8 texture: R trail cover, G class (0 rock, 96 wall, 255 floor), B height of the floor or wall, A
+height of the trail. A height code is 128 + (height - reference) in 0.5 m steps. The reference is the
+player's height rounded to 0.5 m; the raster is rebuilt when the player is more than 1.5 m off, when
+the window moves or when the trail in it changes.
+
+**Brightness.** The shader turns the distance between a floor and the player's height into a
+weight: 1 up to 2.5 m, 0.77 at 4 m, 0.40 at 6 m, 0.30 at 20 m, 0.25 at 60 m. The height comes per
+frame, smoothed over 0.35 s and held while the player falls or jumps (`HeightFollower`), so nothing
+switches at once on a stair. `cave_levels_test` measures on the real plan: every floor of the current
+level at full weight, every other one between 0.25 and 0.41, and at most 0.025 change per 0.1 m of
+climbing, across the rebuilds too (allowed: 0.05).
+
+**Cost.** The median rebuild at the worst of the 24 densest windows of the plan is about 0.7 ms
+(`near`: 1.0 ms), measured at idle priority with the game closed and other programs busy; it runs on
+the Update thread, the limit is 2 ms. The texture is 512 KB, uploaded only when it changed. Its pipeline and texture are created next to the ones of `current`; when that fails, one
+line says so and the current level is drawn alone.
+
+**Limits.** While the player falls faster than 6 m/s the height is held, and the raster follows with the
+next Update (up to 0.5 s). After a deep fall the picture therefore changes in one step: up to about 0.7
+of the brightness of a cell after 24 m. Walking, stairs and climbing have no such step. With three
+floors above each other the farthest one is hidden, only the nearest below and above the player are
+kept. `cave_layout=near` keeps the plan near the trail of any level.
 
 ## 4. Threads and budget
 
@@ -356,8 +466,8 @@ Always (rare):
 [Minimap] cave layout loader still busy at unload (its memory is kept)
 [Minimap] cave map underlay off | name=cave layout | reason=exception
 [Minimap] cave map world | key=local-0 | source=log
-[Minimap] cave view=cave (was surface) | reason=underground 6.0s | mode=auto | floor_y=762.5 | player=5899.3/755.0/1495.0 | chunks=312
-[Minimap] cave view=surface (was cave) | reason=surface 10.0s | mode=auto | player=5882.0/757.1/1467.0 | chunks=318
+[Minimap] cave view=cave (was surface) | reason=mapped 1.4s | mode=auto | floor_y=762.5 | player=5899.3/755.0/1495.0 | chunks=312
+[Minimap] cave view=surface (was cave) | reason=sky 1.3s | mode=auto | player=5882.0/757.1/1467.0 | chunks=318
 [Minimap] cave view mode=surface | key=F7
 [Minimap] cave view mode=auto (was cave) | reason=jump | view=surface
 [Minimap] cave map file | world=local-0 | result=corrupt (crc mismatch (stored 0x1234ABCD, computed 0x0BADF00D)) | kept as .bad | using .bak (300 chunks)
@@ -368,12 +478,23 @@ Always (rare):
 [Minimap] cave map save skipped at session end | world=local-0 | reason=the world's file was not read yet | the trail since the last save is lost
 [Minimap] cave map save not confirmed at session end | world=local-0 | waited 2000 ms | the worker is still writing
 [Minimap] cave map I/O worker still busy at unload (a trail save is still being written)
-[Minimap] cave map full | world=local-0 | limit 4096 chunks | oldest evicted
+[Minimap] cave map full | world=local-0 | limit 16384 chunks | oldest evicted
 [Minimap] cave map off | reason=exception in update (bad_alloc)
-[Minimap] Pergament cave view ready | raster=256 | slots=3
+[Minimap] Pergament cave view ready | raster=256 | slots=3 | levels=all
+[Minimap] Pergament cave levels unavailable | reason=vkCreateGraphicsPipelines failed | showing the current level only
 [Minimap] Pergament cave view unavailable | reason=vkCreateGraphicsPipelines failed
-[Minimap] cave view key | cave_view_key "F9" rejected (F1, F12, Numpad *, the toggle or loot menu key or unknown); using F7
+[Minimap] cave view key | cave_view_key "F9" rejected (F1, F12, Numpad *, the toggle key or unknown); using F7
 [Minimap] cave zoom step=7
+```
+World profiles (section 2.8); the first line when they are off, the others when they are on. The altars
+can only be read while the map is drawn: the line comes with the first read later than 60 s after joining,
+or says `not read` at the session end when there was none (map hidden, `show_altar_zones=false`):
+```
+[Minimap] cave worlds | profiles=off | flame altars seen=3
+[Minimap] cave worlds | profile=online-1 | reason=new, other altars | altars=3 | took over the trail of the older version
+[Minimap] cave worlds | profile=online-1 | reason=known server | altars=3
+[Minimap] cave worlds | online-3 is online-1 (same altars), trails merged
+[Minimap] cave worlds | profile=local-0 | reason=save slot with a new world | altars=2 | old trail kept as local-0-old-20261224
 ```
 Only with `cave_detect_log=true` (floor, stair and exit lines at most one per 5 s, the summary
 every 60 s while the view is shown):
@@ -384,16 +505,32 @@ every 60 s while the view is shown):
 [Minimap] cave map summary | view=cave for 95s | samples=950 recorded=402 cells=+380 chunks=318 | raster builds=12 max=0.41ms | update max=0.62ms mean=0.08ms | uploads=12 | dropped=0
 ```
 Later saves are silent unless `debug_logging`. The config line ends with
-` | cave_map=on | cave_view_key=F7 | cave_world=auto | cave_map_save=on | cave_layout=full`
+` | cave_map=on | cave_view_key=F7 | cave_world=auto | cave_map_save=on | cave_layout=full | cave_levels=all | cave_trace=off | cave_world_profiles=off`
 (`cave_map=on (pergament only)` with `map_style=classic`). No paths, ids or names of the user
 appear in any line.
 
+### 5.3 Trace (`cave_trace`, off by default)
+
+Writes `cave_trace-<n>.csv` into the folder above `cave_trails`, one line per detector sample (10 per
+second): time, place relative to the first sample, depth, height over the terrain, detector state and
+flags, what the floor plan said and which view the auto mode chose. It has no real place, name or id,
+so it can go into a bug report about a wrong switch. A session writes at most 20 minutes; leaving the
+world or switching the setting off closes the file. The mod keeps up to 99 files and deletes none.
+```
+[Minimap] cave trace started | file=cave_trace-1.csv | at most 20 minutes
+[Minimap] cave trace ended | reason=20 minutes
+[Minimap] cave trace off | reason=no file in the data folder
+```
+
 ## 6. In-game test plan
 
-1. A normal cave: the view switches about 8 s after entering and about 13 s after leaving;
-   trail, floors, one exit ring at the mouth.
-2. A Hollow Hall: cave view at once instead of smoke; several floors -> other floors faint;
-   stairs and shafts get chevrons; leaving -> surface at once (jump).
+All of this is open for 2.0.0; the offline tests do not replace it.
+
+1. A normal cave: the view switches about 2 s after entering and at most 2 s after leaving;
+   trail, floors, one exit ring at the mouth. A dug cellar: about 6 s.
+2. A Hollow Hall: cave view at once instead of smoke; all floors at once, the current one bright;
+   on a stair the brightness moves over smoothly; stairs and shafts get chevrons; leaving -> surface
+   at once (jump).
 3. The cliff foot at 6030/815/2255: standing there for a few seconds switches nothing and
    adds no ring. The cliff camp at 5900/760/1495 has several mouths close together: walking in
    and out there switches the view each time (the log of 2026-12-05 has three visits within
@@ -408,29 +545,32 @@ appear in any line.
    5900/760/1495). On the Nomad ramp (from 1540/380/9934 to the east) the passage fades out
    where it leaves the level instead of ending in an ink line. `cave_layout=near`: only the plan
    around the walked trail; `off`: trail only.
-6. Send the `[Minimap] cave` lines (map, detector and layout).
+6. World profiles: with the setting off and the map drawn, note `flame altars seen=` (one line per
+   session) at the base and far away from it (is the list complete?) and in a second world (is any altar at the same place?). Only then switch
+   it on and join two servers in turn.
+7. Send the `[Minimap] cave` lines (map, detector and layout); for a wrong switch also a
+   `cave_trace` file.
 
 Open: whether the game binds F7 (any key is configurable), the world identity on a dedicated
-server (clients use `online` until a client log shows a usable line), the 6 s / 10 s
-thresholds (fitted to one log), whether the position feed continues inside Hollow Halls, and
+server (section 2.8), the thresholds of the auto view (fitted to one log and to made-up traces), whether the position feed continues inside Hollow Halls, and
 depth errors of up to about 25 m in a few spots of the height layer (late or early switches,
 not wrong trails).
 
 ## Für Spieler: Höhlenmodus
 
 Gehst du in eine Höhle, einen Nachttempel oder eine Halle der Erloschenen, schaltet die
-Minimap nach etwa 8 Sekunden unter Tag (in den Hallen sofort) in den Höhlenmodus: dunkler
-Hintergrund, und die Wege, die du gelaufen bist, erscheinen als helle Pergament-Pfade. Die
-Etage, auf der du gerade bist, ist kräftig, andere Etagen sind blass. Goldene Pfeile zeigen,
+Minimap nach etwa 2 Sekunden (in den Hallen sofort) in den Höhlenmodus: dunkler
+Hintergrund, und die Wege, die du gelaufen bist, erscheinen als helle Pergament-Pfade. In einem
+selbst gegrabenen Keller dauert es etwa 6 Sekunden. Du siehst alle Etagen gleichzeitig: Deine ist
+hell, die anderen sind dunkler, je weiter sie über oder unter dir liegen. Goldene Pfeile zeigen,
 wo es steil hoch (Pfeil nach oben) oder runter (Pfeil nach unten) geht, ein heller Ring
 zeigt, wo du von draußen hereingekommen bist. Deine Pins, der markierte Punkt, Todesmarker
-und Mitspieler bleiben sichtbar. Etwa 13 Sekunden, nachdem du wieder draußen bist, kommt die
-normale Karte zurück.
+und Mitspieler bleiben sichtbar. Spätestens 2 Sekunden, nachdem du wieder unter freiem Himmel bist,
+kommt die normale Karte zurück.
 
-Grundriss: Unter deiner Spur zeigt die Karte den Grundriss der Höhle auf deiner Etage: begehbarer
-Boden als blasses Pergament, Felswände als dunkle Tintenlinie. Das gilt auch in den Hallen der
-Erloschenen. Wo eine Rampe oder Treppe deine Etage verlässt, läuft der Boden blass aus, statt
-an einer Tintenlinie zu enden. Er wurde mit tools/cavegen aus den lokalen Dateien des Spiels
+Grundriss: Unter deiner Spur zeigt die Karte den Grundriss der Höhle: begehbarer Boden als blasses
+Pergament, Felswände als dunkle Tintenlinie. Das gilt auch in den Hallen der Erloschenen. Liegen
+drei Böden übereinander, siehst du den nächsten unter und den nächsten über dir. Er wurde mit tools/cavegen aus den lokalen Dateien des Spiels
 erzeugt und liegt als embervale_caves.bin im Mod-Ordner. Der Grundriss stammt aus Build 27093864; nach einem Spiel-Update kann er abweichen,
 bis embervale_caves.bin neu erzeugt (und die Mod angepasst) wurde.
 Einstellung cave_layout in shroudtopia.json:
@@ -438,6 +578,8 @@ Einstellung cave_layout in shroudtopia.json:
 - "near": nur der Grundriss bis etwa 24 m um die Wege, die du schon gelaufen bist; er wächst
   beim Erkunden.
 - "off": kein Grundriss, nur deine Spur (wie vorher).
+
+Einstellung cave_levels: "all" (Standard) zeigt alle Etagen, "current" nur deine, wie in 1.0.0.
 
 Deine Spur zeigt, wo du schon warst; im Modus "near" siehst du unerforschte Gänge nur bis etwa 24 m neben deinen Wegen, im Modus "off" gar nicht.
 
@@ -454,14 +596,22 @@ Speicherplatz, z. B. local-0.bin; auf einem Server online.bin). Löschen der Dat
 Höhlenkarte dieser Welt zurück. Dateien nicht umbenennen: die Datei gehört zu ihrem Namen,
 ein neuer cave_world-Name beginnt eine neue Spur. Einstellungen in shroudtopia.json unter minimap_mod:
 cave_map (an/aus), cave_view_key, cave_world (eigener Name für die Welt, z. B. "meinserver"),
-cave_map_save (false = nichts speichern), cave_layout (full, near oder off), cave_detect_log
-(Protokollzeilen).
+cave_map_save (false = nichts speichern), cave_layout (full, near oder off), cave_levels (all oder
+current), cave_detect_log (Protokollzeilen), cave_trace (Messdatei für Fehlermeldungen, ohne echte
+Orte und Namen) und cave_world_profiles.
+
+Eigene Höhlenkarte je Server (cave_world_profiles, normalerweise aus): Ohne diese Einstellung teilen
+sich alle Server eine Höhlenkarte. Mit ihr erkennt die Mod einen Server wieder, auch an deinen
+Flammenaltären, und führt für jeden eine eigene Karte. Beginnst du in einem Speicherplatz eine neue
+Welt, fängt auch die Karte neu an; die alte Datei bleibt unter anderem Namen liegen. Implementiert,
+Live-Test offen: Bitte erst einschalten, wenn das im Spiel geprüft ist.
 
 Grenzen: Ein eigener Keller oder ein Felsüberhang kann als Höhle zählen; dafür gibt es F7.
 Im Grundriss können auch Überhänge erscheinen (Riesenbäume, Pilze, Felsbögen); Gebäude, Wasser
 und dein eigenes Terraforming fehlen darin.
 Höhlen, die man nur durch einen tiefen Sprung oder mit dem Enterhaken erreicht, können im Grundriss fehlen.
-Böden, die nur 2,5 bis 3,5 m über oder unter deinem liegen (ein Absatz, eine Galerie), zeigt der
-Grundriss wie deine Etage.
-Höhlen, die waagerecht in einen Berg führen, schalten erst spät um. Nur deine eigene Spur
+Böden, die bis 2,5 m über oder unter deinem liegen (ein Absatz, eine Galerie), sind so hell wie deine
+Etage.
+Stehst du in einer Höhle länger als etwa 4 Sekunden unter einem offenen Loch, kann kurz die normale
+Karte erscheinen. Höhlen, die waagerecht in einen Berg führen, schalten erst spät um. Nur deine eigene Spur
 wird aufgezeichnet.

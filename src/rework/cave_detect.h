@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include "cave_halls_table.h"
 
 namespace MinimapCave
@@ -109,6 +110,7 @@ namespace MinimapCave
         State state = State::Unknown;
         std::uint8_t flags = 0;                             // SampleFlags
         std::uint32_t hallMarker = 0;
+        float ground = std::numeric_limits<float>::quiet_NaN(); // terrain of the player's own cell, NaN without terrain
     };
     constexpr std::size_t kSampleRingSize = 64;
 

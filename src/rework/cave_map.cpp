@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "cave_map.h"
 
+#include "cave_levels.h"
+#include "cave_trace.h"
 #include "map_layers.h"
 
 #include <algorithm>
@@ -22,6 +24,20 @@ namespace MinimapCaveMap
         constexpr float kBreakDistance = 15.0f;            // 2.2 step 4
         constexpr float kMinMove = 1.0f;                   // 2.2 step 5
         constexpr float kStepLength = 0.5f;                // 2.2 step 6
+        // The auto view (1.2): what counts as evidence and how much of it switches.
+        constexpr float kSkyDepth = 1.0f;                  // at most this far under the lowest terrain around: maybe open sky
+        constexpr float kDeepDepth = 8.0f;                 // more than this: underground
+        constexpr float kJumpDepth = 20.0f;                // a jump that lands this deep shows the cave at once
+        constexpr float kViewJump = 15.0f;                 // moved this far between two samples: judged like a jump
+        constexpr std::uint32_t kViewMaxStepMs = 250;      // one sample counts at most this long (pauses count nothing)
+        constexpr std::uint32_t kSkyMs = 1300;             // + 100 ms sample + 500 ms Update period: at most 1.9 s
+        constexpr std::uint32_t kSkyNearRockMs = 4000;     // maybe a lit gap in a cave
+        constexpr std::uint32_t kRestlessMs = 5000, kRestlessWindowMs = 30000;   // two view changes in the last 30 s
+        constexpr std::uint32_t kBandMs = 10000;           // neither sky nor rock (a gorge floor): only after a walk
+        constexpr float kBandTravel = 15.0f;
+        constexpr std::uint32_t kDeepMs = 6000;            // deep, but not in the plan (a dug cellar)
+        constexpr std::uint32_t kBandFade = 5;             // band samples take a fifth of their time off the other evidence
+        constexpr std::uint32_t kMappedWeight = 4;         // deep on a mapped cave floor counts fourfold: 1.5 s
         constexpr float kFloorDeadBand = 3.0f;             // 2.4
         constexpr float kFloorJump = 8.0f;
         constexpr std::uint32_t kFloorHoldMs = 1000;
@@ -147,70 +163,111 @@ namespace MinimapCaveMap
         }
     }
 
-    ViewController::ViewController(const ViewParams& params) : m_params(params)
+    void ViewController::Evidence::Add(std::uint32_t dt, std::uint32_t tick)
     {
-        Reset();
+        if (ms == 0)
+            since = tick;
+        ms += dt;
+    }
+
+    void ViewController::ClearEvidence()
+    {
+        m_sky = m_rock = m_band = Evidence{};
+        m_bandTravel = 0.0f;
     }
 
     void ViewController::Reset()
     {
-        m_cave = false;
-        m_have = false;
-        m_lastTick = 0;
-        m_since = 0;
-        m_state = State::Unknown;
+        *this = ViewController{};
     }
 
-    bool ViewController::Feed(const Sample& sample, ViewChange& change)
+    bool ViewController::Switch(const char* reason, std::uint32_t since, std::uint32_t tick, ViewChange& change)
     {
-        const std::uint32_t tick = sample.tick;
-        const bool gap = !m_have || static_cast<std::int32_t>(tick - m_lastTick) > static_cast<std::int32_t>(m_params.maxGapMs);
-        if (sample.state != m_state || gap)
-            m_since = tick;                                 // the hold starts (again) with this sample
-        m_state = sample.state;
-        m_have = true;
-        m_lastTick = tick;
-        const std::uint32_t held = AgeMs(tick, m_since);
-        const bool jump = (sample.flags & MinimapCave::SampleJump) != 0;
-
-        change = ViewChange{};
-        if (!m_cave)
-        {
-            if (sample.state == State::Hall)
-                std::snprintf(change.reason, sizeof(change.reason), "%s", jump ? "jump" : "hall");
-            else if (jump && sample.state == State::Underground)
-                std::snprintf(change.reason, sizeof(change.reason), "jump");
-            else if (sample.state == State::Underground && held >= m_params.enterMs)
-                std::snprintf(change.reason, sizeof(change.reason), "underground %.1fs", held / 1000.0);
-            else
-                return false;
-            m_cave = true;
-        }
-        else
-        {
-            if (jump && sample.state == State::Surface)
-                std::snprintf(change.reason, sizeof(change.reason), "jump");
-            else if (sample.state == State::Surface && held >= m_params.leaveMs)
-                std::snprintf(change.reason, sizeof(change.reason), "surface %.1fs", held / 1000.0);
-            else
-                return false;
-            m_cave = false;
-        }
+        m_cave = !m_cave;
+        ClearEvidence();
+        m_changeTicks[1] = m_changeTicks[0];
+        m_changeTicks[0] = tick;
+        m_changes = (std::min)(m_changes + 1, 2u);
         change.cave = m_cave;
-        change.heldMs = held;
+        change.heldMs = AgeMs(tick, since);
+        std::snprintf(change.reason, sizeof(change.reason), "%s %.1fs", reason, change.heldMs / 1000.0);
         return true;
     }
 
-    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, std::uint32_t lootVk, bool* fellBack)
+    bool ViewController::Feed(const Sample& s, const PlanEvidence& plan, ViewChange& change)
+    {
+        change = ViewChange{};
+        if (!Finite(s.x) || !Finite(s.y) || !Finite(s.z))
+            return false;
+        const float moved = m_have ? Distance3(m_x, m_y, m_z, s.x, s.y, s.z) : 0.0f;
+        const std::uint32_t dt = m_have ? (std::min)(AgeMs(s.tick, m_lastTick), kViewMaxStepMs) : 0u;
+        const bool jump = (s.flags & MinimapCave::SampleJump) != 0 || moved > kViewJump;
+        m_have = true;
+        m_lastTick = s.tick;
+        m_x = s.x; m_y = s.y; m_z = s.z;
+
+        const bool hall = s.state == State::Hall;
+        if (!hall && !Finite(s.depth))
+            return false;                                   // no terrain: no evidence
+        const bool onGround = Finite(s.ground) && s.y >= s.ground - 1.0f;
+        const bool mapped = plan.known && plan.mapped;
+        const bool nearRock = !onGround && (!plan.known || plan.nearRock);
+        const bool sky = !hall && s.depth <= kSkyDepth && (!mapped || onGround);
+        const bool deep = hall || s.depth > kDeepDepth;
+        const bool rock = mapped && !onGround;
+
+        if (hall && !m_cave)
+            return Switch(jump ? "jump" : "hall", s.tick, s.tick, change);
+        if (jump)
+        {
+            ClearEvidence();
+            const bool under = hall || s.depth > kJumpDepth || (rock && s.depth > kSkyDepth);
+            // Out of a cave everything counts as the surface that is not deep and not at a mapped cave.
+            if (m_cave ? sky || !(deep || rock || nearRock) : under)
+                return Switch("jump", s.tick, s.tick, change);
+        }
+        if (!m_cave)
+        {
+            if (deep)
+                m_rock.Add(mapped ? dt * kMappedWeight : dt, s.tick);
+            else if (sky)
+                m_rock.Sub(2 * dt);
+            else if (!mapped)
+                m_rock.Sub(dt / kBandFade);
+            return m_rock.ms >= kDeepMs && Switch(mapped ? "mapped" : "deep", m_rock.since, s.tick, change);
+        }
+        if (sky)
+            m_sky.Add(dt, s.tick);
+        else if (rock || deep)
+        {
+            m_sky.Sub(2 * dt);
+            m_band = Evidence{};
+            m_bandTravel = 0.0f;
+        }
+        else
+        {
+            m_sky.Sub(dt / kBandFade);
+            m_band.Add(dt, s.tick);
+            m_bandTravel += moved;
+        }
+        // The view flipped back a moment ago: hold longer.
+        const bool restless = m_changes == 2 && AgeMs(s.tick, m_changeTicks[1]) < kRestlessWindowMs;
+        const std::uint32_t need = (std::max)(nearRock ? kSkyNearRockMs : kSkyMs, restless ? kRestlessMs : 0u);
+        if (m_sky.ms >= need)
+            return Switch(nearRock ? "sky near rock" : "sky", m_sky.since, s.tick, change);
+        return m_band.ms >= kBandMs && m_bandTravel >= kBandTravel && Switch("walked out", m_band.since, s.tick, change);
+    }
+
+    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, bool* fellBack)
     {
         constexpr std::uint32_t kF1 = 0x70, kF6 = 0x75, kF7 = 0x76, kF12 = 0x7B, kMultiply = 0x6A;
         const bool rejected = parsedVk == 0 || parsedVk == kF1 || parsedVk == kF12 || parsedVk == kMultiply ||
-            parsedVk == toggleVk || parsedVk == lootVk;
+            parsedVk == toggleVk;
         if (fellBack != nullptr)
             *fellBack = rejected;
         if (!rejected)
             return parsedVk;
-        return (toggleVk == kF7 || lootVk == kF7) ? kF6 : kF7;
+        return toggleVk == kF7 ? kF6 : kF7;
     }
 
     const char* KeyName(std::uint32_t vk)
@@ -567,6 +624,7 @@ namespace MinimapCaveMap
         m_historyStart = m_historyCount = 0;
         m_haveFloor = false;
         m_floorY = 0.0f;
+        m_levelY = 0.0f;
         m_floorTimer = false;
         ++m_floorSerial;
         m_lastEvictions = 0;
@@ -744,6 +802,30 @@ namespace MinimapCaveMap
         AddNote(notes, maxNotes, count, note);
     }
 
+    // The newest sample before s with a depth < 2 m, within 25 s: the mouth candidate. s is already
+    // in the history.
+    bool Core::FindMouth(const Sample& s)
+    {
+        m_mouthPending = false;
+        m_pendingCount = 0;
+        for (std::size_t back = 1; back < m_historyCount; ++back)
+        {
+            const std::size_t found = m_historyCount - 1 - back;
+            const Sample& h = m_history[(m_historyStart + found) % kHistorySize];
+            if (AgeMs(s.tick, h.tick) > kMouthSearchMs)
+                return false;
+            if (!Finite(h.depth) || h.depth >= kMouthDepth || !Finite(h.x) || !Finite(h.y) || !Finite(h.z))
+                continue;
+            // keep the history from the mouth to this sample (<= kHistorySize < kPendingSize)
+            m_mouthPending = true;
+            m_mouth = h;
+            for (std::size_t index = found; index < m_historyCount && m_pendingCount < kPendingSize; ++index)
+                m_pending[m_pendingCount++] = m_history[(m_historyStart + index) % kHistorySize];
+            return true;
+        }
+        return false;
+    }
+
     void Core::CommitMouth(Note* notes, int maxNotes, int& count)
     {
         m_mouthPending = false;
@@ -758,7 +840,7 @@ namespace MinimapCaveMap
         m_pendingCount = 0;
     }
 
-    int Core::Feed(const Sample& s, Note* notes, int maxNotes)
+    int Core::Feed(const Sample& s, Note* notes, int maxNotes, const PlanEvidence& plan)
     {
         int count = 0;
         ++m_stats.samples;
@@ -784,7 +866,7 @@ namespace MinimapCaveMap
         ViewChange change;
         bool entered = false;
         int viewNote = -1;
-        if (m_view.Feed(s, change))
+        if (m_view.Feed(s, plan, change))
         {
             entered = change.cave;
             Note note;
@@ -821,38 +903,14 @@ namespace MinimapCaveMap
         const bool jump = (s.flags & MinimapCave::SampleJump) != 0;
         const std::size_t evictionsBefore = m_store.Evictions();
 
-        bool candidate = false;                             // the mouth candidate was found with this sample
-        // entrances (2.4): surface -> underground on foot while the auto view is on the surface. The
-        // mouth is only a candidate until the auto view enters the cave: a false alarm (the view
-        // never switches) or a surface spell inside a cave (the view is already on) adds no exit.
-        if (valid && m_havePrev && m_prevState == State::Surface && s.state == State::Underground && !jump && !m_view.Cave())
-        {
-            // newest sample before this one with a finite depth < 2 m, within 25 s
-            m_mouthPending = false;
-            m_pendingCount = 0;
-            std::size_t found = kHistorySize;
-            for (std::size_t back = 1; back < m_historyCount; ++back)
-            {
-                const std::size_t index = m_historyCount - 1 - back;
-                const Sample& h = m_history[(m_historyStart + index) % kHistorySize];
-                if (AgeMs(s.tick, h.tick) > kMouthSearchMs)
-                    break;
-                if (Finite(h.depth) && h.depth < kMouthDepth && Finite(h.x) && Finite(h.y) && Finite(h.z))
-                {
-                    found = index;
-                    break;
-                }
-            }
-            if (found != kHistorySize)
-            {
-                // keep the history from the mouth to this sample (<= kHistorySize < kPendingSize)
-                m_mouthPending = true;
-                m_mouth = m_history[(m_historyStart + found) % kHistorySize];
-                for (std::size_t index = found; index < m_historyCount && m_pendingCount < kPendingSize; ++index)
-                    m_pending[m_pendingCount++] = m_history[(m_historyStart + index) % kHistorySize];
-                candidate = true;
-            }
-        }
+        // entrances (2.4): surface -> underground on foot. The mouth is only a candidate until the auto
+        // view enters the cave: a false alarm (the view never switches) or a surface spell inside a
+        // cave (the view is already on) adds no exit. On a mapped cave floor the view enters before
+        // the detector's own timer says underground; the mouth is looked for at that moment then.
+        const bool onSurface = m_havePrev && m_prevState == State::Surface;
+        const bool wentUnder = s.state == State::Underground && !m_view.Cave();
+        const bool enteredFirst = entered && s.state != State::Hall && !m_mouthPending;
+        const bool candidate = valid && onSurface && !jump && (wentUnder || enteredFirst) && FindMouth(s);
         if (m_mouthPending)
         {
             if (jump || (s.state == State::Surface && !m_view.Cave()))
@@ -881,6 +939,9 @@ namespace MinimapCaveMap
         // yard) is never recorded only because the cave view was forced there.
         const bool forcedRecord = m_mode == ViewMode::Cave &&
             (s.state != State::Surface || (Finite(s.depth) && s.depth >= kForcedRecordDepth));
+        const float levelBefore = m_levelY;
+        if (valid)
+            m_levelY = s.y;
         const bool eligible = valid && (s.state == State::Underground || s.state == State::Hall || m_view.Cave() || forcedRecord);
         if (eligible)
         {
@@ -896,6 +957,8 @@ namespace MinimapCaveMap
             const bool airborne = m_prevEligible && !jump && dt > 0 && dt <= kAirborneMaxDtMs &&
                 std::fabs(s.y - m_recordedY) > kAirborneSpeed * (static_cast<float>(dt) / 1000.0f);
             UpdateFloor(s, airborne, notes, maxNotes, count);
+            if (airborne)
+                m_levelY = levelBefore;
             m_haveRecorded = true;
             m_recordedY = s.y;
             m_recordedTick = s.tick;
@@ -933,6 +996,7 @@ namespace MinimapCaveMap
         const std::size_t plane = static_cast<std::size_t>(size) * size;
         std::uint8_t* masks[2] = { scratch, scratch + plane };
         std::memset(scratch, 0, plane * 2);
+        std::memset(rgba, 0, plane * 4);
 
         // 1. cells -> masks (R current floor, G other floors)
         const std::int64_t west = window.westX, north = window.northZ;
@@ -966,7 +1030,7 @@ namespace MinimapCaveMap
 
         // 2. separable max-dilation, k = {90, 217, 255, 217, 90} / 255, rounded per pass:
         //    value = max over d of (a * k(d) + 127) / 255, first along x (in place), then along z
-        //    (row by row into the RGBA channel).
+        //    (row by row into the RGBA channel). Rows without a cell stay 0.
         struct Tables
         {
             std::uint8_t k90[256], k217[256];
@@ -983,10 +1047,12 @@ namespace MinimapCaveMap
         const std::uint8_t* k90 = kTables.k90;
         const std::uint8_t* k217 = kTables.k217;
         const auto max8 = [](std::uint8_t a, std::uint8_t b) { return a > b ? a : b; };
+        static const std::uint8_t kNoRow[1024] = {};        // above and below the window
         std::uint8_t padded[1024 + 4];
         for (int m = 0; m < 2; ++m)
         {
             std::uint8_t* mask = masks[m];
+            bool filled[1024 + 4] = {};                     // filled[y + 2]: row y has a cell
             for (std::uint32_t y = 0; y < size; ++y)
             {
                 std::uint8_t* line = mask + static_cast<std::size_t>(y) * size;
@@ -999,28 +1065,30 @@ namespace MinimapCaveMap
                 }
                 if (any == 0)
                     continue;
+                filled[y + 2] = true;
                 padded[0] = padded[1] = padded[size + 2] = padded[size + 3] = 0;
                 std::memcpy(padded + 2, line, size);
                 for (std::uint32_t x = 0; x < size; ++x)
                 {
                     const std::uint8_t* p = padded + x;   // p[2] is texel x
-                    line[x] = max8(max8(max8(k90[p[0]], k217[p[1]]), max8(p[2], k217[p[3]])), k90[p[4]]);
+                    line[x] = max8(max8(k90[max8(p[0], p[4])], k217[max8(p[1], p[3])]), p[2]);
                 }
             }
             for (std::uint32_t y = 0; y < size; ++y)
             {
+                if (std::none_of(filled + y, filled + y + 5, [](bool f) { return f; }))
+                    continue;
                 const std::uint8_t* rows[5];
                 for (int d = -2; d <= 2; ++d)
                 {
                     const int yy = static_cast<int>(y) + d;
-                    rows[d + 2] = (yy < 0 || yy >= static_cast<int>(size)) ? nullptr : mask + static_cast<std::size_t>(yy) * size;
+                    rows[d + 2] = (yy < 0 || yy >= static_cast<int>(size)) ? kNoRow : mask + static_cast<std::size_t>(yy) * size;
                 }
                 std::uint8_t* out = rgba + static_cast<std::size_t>(y) * size * 4 + m;
                 for (std::uint32_t x = 0; x < size; ++x)
                 {
-                    const std::uint8_t a0 = rows[0] ? k90[rows[0][x]] : 0, a1 = rows[1] ? k217[rows[1][x]] : 0;
-                    const std::uint8_t a3 = rows[3] ? k217[rows[3][x]] : 0, a4 = rows[4] ? k90[rows[4][x]] : 0;
-                    out[static_cast<std::size_t>(x) * 4] = max8(max8(max8(a0, a1), max8(rows[2][x], a3)), a4);
+                    const std::uint8_t outer = max8(rows[0][x], rows[4][x]), inner = max8(rows[1][x], rows[3][x]);
+                    out[static_cast<std::size_t>(x) * 4] = max8(max8(k90[outer], k217[inner]), rows[2][x]);
                 }
             }
         }
@@ -1035,18 +1103,7 @@ namespace MinimapCaveMap
             if (result != 1)
                 std::memset(masks[0], 0, plane);
             for (std::size_t i = 0; i < plane; ++i)
-            {
                 rgba[i * 4 + 2] = masks[0][i];
-                rgba[i * 4 + 3] = 0;
-            }
-        }
-        else
-        {
-            for (std::size_t i = 0; i < plane; ++i)
-            {
-                rgba[i * 4 + 2] = 0;
-                rgba[i * 4 + 3] = 0;
-            }
         }
 
         // 4. zero 2 texels at the border (clamp-to-edge sampler)
@@ -1085,13 +1142,13 @@ namespace MinimapCaveMap
             const int kind = ClassifyStair(s, window.floorY);
             if (kind < 0 || !inside(s.x, s.z) || n >= kMaxStairs + kMaxExits)
                 continue;
-            candidates[n++] = { Horizontal(px, pz, s.x, s.z), { s.x, s.z, static_cast<std::uint8_t>(kind) } };
+            candidates[n++] = { Horizontal(px, pz, s.x, s.z), { s.x, s.z, static_cast<std::uint8_t>(kind), s.yLow, s.yHigh } };
         }
         for (const Exit& e : store.exits())
         {
             if (!inside(e.x, e.z) || n >= kMaxStairs + kMaxExits)
                 continue;
-            candidates[n++] = { Horizontal(px, pz, e.x, e.z), { e.x, e.z, static_cast<std::uint8_t>(e.kind == ExitPortal ? SpritePortal : SpriteExit) } };
+            candidates[n++] = { Horizontal(px, pz, e.x, e.z), { e.x, e.z, static_cast<std::uint8_t>(e.kind == ExitPortal ? SpritePortal : SpriteExit), e.y, e.y } };
         }
         if (n > max)
         {
@@ -1112,13 +1169,13 @@ namespace MinimapCaveMap
 
     void Serialize(const TrailStore& store, const std::string& key, std::vector<std::uint8_t>& out)
     {
-        // Allocates (out, the sort order); the runtime calls it outside the I/O lock.
+        // Allocates (out, the sort order); the runtime calls it on the I/O worker.
         out.resize(FileSize(store.chunks().size(), store.stairs().size(), store.exits().size()));
         std::uint8_t* p = out.data();
         const char magic[8] = { 'E', 'M', 'C', 'A', 'V', 'E', '0', '1' };
         std::memcpy(p, magic, 8);
         p += 8;
-        p = PutU32(p, kFileVersion);
+        p = PutU32(p, store.chunks().size() > kMaxChunksV1 ? 2 : 1);
         p = PutU32(p, kHeaderSize);
         for (std::size_t i = 0; i < 32; ++i)
             *p++ = i < key.size() ? static_cast<std::uint8_t>(key[i]) : 0;
@@ -1179,7 +1236,7 @@ namespace MinimapCaveMap
             error = text;
             return ParseStatus::Newer;
         }
-        if (version != kFileVersion)
+        if (version == 0)
         {
             std::snprintf(text, sizeof(text), "version %u", version);
             error = text;
@@ -1203,7 +1260,7 @@ namespace MinimapCaveMap
         }
         const std::uint32_t chunks = GetU32(data + 48), stairs = GetU32(data + 52);
         const std::uint32_t exits = GetU16(data + 56);
-        if (chunks > kMaxChunks || stairs > kMaxStairs || exits > kMaxExits || GetU16(data + 58) != 0)
+        if (chunks > (version == 1 ? kMaxChunksV1 : kMaxChunks) || stairs > kMaxStairs || exits > kMaxExits || GetU16(data + 58) != 0)
         {
             std::snprintf(text, sizeof(text), "counts %u/%u/%u over the limits", chunks, stairs, exits);
             error = text;
@@ -1292,7 +1349,7 @@ namespace MinimapCaveMap
             bool ok = GetFileSizeEx(file, &size) != 0;
             if (ok && static_cast<std::uint64_t>(size.QuadPart) > kMaxFileBytes)
             {
-                error = "size " + std::to_string(size.QuadPart) + " (over 2 MB)";
+                error = "size " + std::to_string(size.QuadPart) + " (over 4 MB)";
                 ok = false;
             }
             else if (ok)
@@ -1381,6 +1438,42 @@ namespace MinimapCaveMap
         s_replaceHook.store(hook);
     }
 
+    namespace
+    {
+        constexpr std::size_t kVersionAt = 8;
+
+        std::uint32_t FileVersion(const std::wstring& path) // 0: no trail file
+        {
+            const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE)
+                return 0;
+            std::uint8_t header[kVersionAt + 4] = {};
+            DWORD read = 0;
+            const bool ok = ReadFile(file, header, sizeof(header), &read, nullptr) != 0 && read == sizeof(header) && std::memcmp(header, "EMCAVE01", 8) == 0;
+            CloseHandle(file);
+            return ok ? GetU32(header + kVersionAt) : 0;
+        }
+
+        // v1\<key>.bin: the world's last version 1 file, for a way back to 1.0.0. It is the .bak when a
+        // damaged .bin was put aside.
+        bool KeepVersion1(const std::wstring& dir, const std::wstring& name, std::string& error)
+        {
+            const std::wstring folder = dir + L"\\v1", kept = folder + L"\\" + name + L".bin", tmp = kept + L".tmp";
+            if (GetFileAttributesW(kept.c_str()) != INVALID_FILE_ATTRIBUTES)
+                return true;
+            std::wstring source = dir + L"\\" + name + L".bin";
+            if (FileVersion(source) != 1)
+                source = dir + L"\\" + name + L".bak";
+            if (FileVersion(source) != 1)
+                return true;
+            if ((CreateDirectoryW(folder.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) &&
+                CopyFileW(source.c_str(), tmp.c_str(), FALSE) && MoveFileExW(tmp.c_str(), kept.c_str(), MOVEFILE_WRITE_THROUGH))
+                return true;
+            error = "keeping the version 1 file: error " + std::to_string(GetLastError());
+            return false;
+        }
+    }
+
     bool SaveWorld(const std::wstring& dir, const std::string& key, const std::vector<std::uint8_t>& bytes, std::string& error)
     {
         if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
@@ -1389,6 +1482,8 @@ namespace MinimapCaveMap
             return false;
         }
         const std::wstring base = dir + L"\\" + Widen(key);
+        if (bytes.size() >= kHeaderSize && GetU32(bytes.data() + kVersionAt) > 1 && !KeepVersion1(dir, Widen(key), error))
+            return false;
         const std::wstring bin = base + L".bin", tmp = base + L".bin.tmp", bak = base + L".bak";
         const HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
@@ -1714,7 +1809,7 @@ namespace MinimapCaveMap
     std::size_t FormatKeyLine(char* out, std::size_t size, const char* raw, std::uint32_t fallbackVk)
     {
         Line line(out, size);
-        line.Add("[Minimap] cave view key | cave_view_key \"%s\" rejected (F1, F12, Numpad *, the toggle or loot menu key or unknown); using %s",
+        line.Add("[Minimap] cave view key | cave_view_key \"%s\" rejected (F1, F12, Numpad *, the toggle key or unknown); using %s",
             raw, KeyName(fallbackVk));
         return line.Length();
     }
@@ -1823,6 +1918,7 @@ namespace MinimapCaveMap
             bool generationSet = false;
             std::string noteKey;                            // from the game log (NoteWorldKey)
             KeySource noteSource = KeySource::None;
+            std::string mergeInto;                          // the key noteKey goes into (MergeIntoWorld)
             std::string key;                                // the world of this session
             KeySource keySource = KeySource::None;
             enum class Load : std::uint8_t { None, Pending, Done } load = Load::None;
@@ -1838,10 +1934,12 @@ namespace MinimapCaveMap
             bool firstSave = true, saveFailLogged = false, saveRequested = false;
             bool haveLastSave = false;
             std::uint32_t lastSaveTick = 0;
-            std::vector<std::uint8_t> saveBytes;            // Serialize target, swapped with s_saveBuffer
+            TrailStore saveCopy;                            // copied for a save, swapped with s_saveStore
             bool prevShown = false;
             std::vector<std::uint8_t> back, scratch;
+            std::vector<std::uint16_t> planes;              // RasterizeLevels
             bool built = false;
+            bool builtLevels = false;                       // the last raster has all levels
             RasterWindow window;
             std::uint64_t builtVersion = 0;
             std::uint32_t builtFloorSerial = 0;
@@ -1858,6 +1956,7 @@ namespace MinimapCaveMap
             double rasterMaxMs = 0.0, updateMaxMs = 0.0, updateSumMs = 0.0;
             std::uint32_t updateCount = 0;
             std::vector<Sample> injected;
+            ViewTrace trace;
         };
         Runtime* s_rt = nullptr;                            // created on the first Update or NoteWorldKey, freed by Shutdown
         std::uint32_t s_session = 1;                        // guarded by s_runtimeLock; bumps on ResetSession
@@ -1870,6 +1969,8 @@ namespace MinimapCaveMap
         std::uint64_t s_rasterVersion = 0;
         std::uint64_t s_firstVersion = 1;                   // the first raster version of the current session
         PresentFrame s_published;
+        bool s_frontLevels = false;                         // of s_front: PublishedRaster
+        float s_frontFloorY = 0.0f;
 
         // I/O worker.
         SRWLOCK s_ioLock = SRWLOCK_INIT;
@@ -1886,8 +1987,8 @@ namespace MinimapCaveMap
         bool s_savePending = false, s_saveDone = false, s_saveOk = false;
         std::wstring s_saveDir;
         std::string s_saveKey, s_saveError;
-        std::vector<std::uint8_t> s_saveBuffer;             // swapped in by the Update thread only while no save is pending
-        std::size_t s_saveChunks = 0, s_saveStairs = 0, s_saveExits = 0;
+        TrailStore s_saveStore;                             // swapped in by the Update thread only while no save is pending
+        std::size_t s_saveSize = 0;                         // bytes of the finished save's file
         std::wstring s_storageDir;
         bool s_storageResolved = false;
 
@@ -1937,10 +2038,12 @@ namespace MinimapCaveMap
                     s_ioBusy = true;
                     lock.Unlock();
                     std::string error;
+                    std::vector<std::uint8_t> bytes;
                     bool ok = false;
                     try
                     {
-                        ok = SaveWorld(dir, key, s_saveBuffer, error);
+                        Serialize(s_saveStore, key, bytes);
+                        ok = SaveWorld(dir, key, bytes, error);
                     }
                     catch (...)
                     {
@@ -1951,6 +2054,7 @@ namespace MinimapCaveMap
                     s_savePending = false;
                     s_saveDone = true;
                     s_saveOk = ok;
+                    s_saveSize = bytes.size();
                     s_saveError.swap(error);
                     s_ioBusy = false;
                     WakeAllConditionVariable(&s_ioDone);
@@ -2020,8 +2124,8 @@ namespace MinimapCaveMap
             s_published = PresentFrame{};
         }
 
-        // s_runtimeLock held. Serialises (outside the I/O lock) and hands the buffer to the worker when
-        // it has no save.
+        // s_runtimeLock held. Hands a copy of the trail to the worker when it has no save; the worker
+        // serialises it.
         bool QueueSaveLocked(Runtime& rt, std::uint32_t now)
         {
             const Config config = ReadConfig();
@@ -2038,16 +2142,13 @@ namespace MinimapCaveMap
             // Everything that allocates happens here, before the I/O lock. Only this thread (under the
             // runtime lock) queues saves, so the worker cannot take a new job in between.
             std::string key = rt.key;
-            Serialize(rt.core.store(), rt.key, rt.saveBytes);
+            rt.saveCopy = rt.core.store();
             Exclusive io(s_ioLock);
             if (s_savePending || s_ioBusy || !EnsureWorkerLocked())
                 return false;
-            s_saveBuffer.swap(rt.saveBytes);
+            std::swap(s_saveStore, rt.saveCopy);
             s_saveDir.swap(dir);
             s_saveKey.swap(key);
-            s_saveChunks = rt.core.store().chunks().size();
-            s_saveStairs = rt.core.store().stairs().size();
-            s_saveExits = rt.core.store().exits().size();
             s_saveDone = false;
             s_savePending = true;
             WakeAllConditionVariable(&s_ioWake);
@@ -2076,10 +2177,10 @@ namespace MinimapCaveMap
                     error.swap(s_saveError);
                     s_saveDone = false;
                 }
-                bytes = s_saveBuffer.size();
-                chunks = s_saveChunks;
-                stairs = s_saveStairs;
-                exits = s_saveExits;
+                bytes = s_saveSize;
+                chunks = s_saveStore.chunks().size();
+                stairs = s_saveStore.stairs().size();
+                exits = s_saveStore.exits().size();
             }
             if (!done)
                 return;
@@ -2189,6 +2290,7 @@ namespace MinimapCaveMap
             rt.keySource = KeySource::None;
             rt.noteKey.clear();
             rt.noteSource = KeySource::None;
+            rt.mergeInto.clear();
             rt.load = Runtime::Load::None;
             rt.loadSkipped = false;
             rt.lateLoad = false;
@@ -2208,6 +2310,7 @@ namespace MinimapCaveMap
             rt.summaryActive = false;
             rt.underlayOff = false;
             rt.injected.clear();
+            rt.trace.Stop();
             s_autoCave.store(false);
             ++s_session;
             ClearPublished();
@@ -2301,9 +2404,26 @@ namespace MinimapCaveMap
                 want = rt.noteKey;
                 source = rt.noteSource;
             }
+            // A merge waits until the trail of the old key is in memory.
+            const bool merge = !rt.mergeInto.empty() && config.world.empty() && rt.key == rt.noteKey && rt.load == Runtime::Load::Done;
+            if (merge)
+            {
+                rt.noteKey.swap(rt.mergeInto);
+                rt.mergeInto.clear();
+                want = rt.noteKey;
+            }
             if (!want.empty() && want != rt.key)
             {
-                if (!rt.key.empty())
+                if (merge)
+                {
+                    // The trail stays in memory; the file of the new key is read and merged below.
+                    rt.load = Runtime::Load::None;
+                    rt.loadSkipped = false;
+                    rt.loadAttempts = 0;
+                    rt.saveOff = false;
+                    rt.core.store().SetDirty(true);
+                }
+                else if (!rt.key.empty())
                 {
                     // Another world without a session end in the log: save the old one, start afresh.
                     SaveNowLocked(rt, 2000, sink);
@@ -2440,7 +2560,7 @@ namespace MinimapCaveMap
         }
 
         // s_runtimeLock held: raster and sprites when needed, then publish.
-        void ServiceRasterLocked(Runtime& rt, LogSink sink)
+        void ServiceRasterLocked(Runtime& rt, bool levels, LogSink sink)
         {
             const bool shown = rt.core.Shown();
             const Sample& last = rt.core.LastSample();
@@ -2454,7 +2574,11 @@ namespace MinimapCaveMap
             if (!Finite(px) || !Finite(pz) || std::fabs(px) > kWorldLimit || std::fabs(pz) > kWorldLimit)
                 return;
             const std::int32_t cx = static_cast<std::int32_t>(std::lround(px)), cz = static_cast<std::int32_t>(std::lround(pz));
-            const float floorY = rt.core.HaveFloor() ? rt.core.FloorY() : last.y;
+            // All levels: the raster is built around a reference height near the player and stays while he is
+            // close to it. Current floor only: around floor_y, which has its own dead band.
+            const float levelY = rt.core.LevelY();
+            const float floorY = levels ? LevelReference(levelY) : rt.core.HaveFloor() ? rt.core.FloorY() : last.y;
+            const bool newHeight = levels ? std::fabs(levelY - rt.window.floorY) > kLevelRebuild : rt.builtFloorSerial != rt.core.FloorSerial();
             bool underlayChanged = false;
             if (s_underlay != nullptr && !rt.underlayOff)
             {
@@ -2464,24 +2588,29 @@ namespace MinimapCaveMap
             // 12 m keeps the window (128 m half size, 2 texels border) ahead of the zoom-5 disc
             // (radius about 101 m) while running between two Updates.
             const std::int32_t half = static_cast<std::int32_t>(kRasterSize / 2);
-            const bool moved = !rt.built || std::abs(cx - (rt.window.westX + half)) > kWindowMove ||
+            const bool moved = !rt.built || rt.builtLevels != levels || std::abs(cx - (rt.window.westX + half)) > kWindowMove ||
                 std::abs(cz - (rt.window.northZ - half)) > kWindowMove;
-            const bool rebuild = moved || rt.builtFloorSerial != rt.core.FloorSerial() || rt.builtVersion != rt.core.store().Version() ||
+            const bool rebuild = moved || newHeight || rt.builtVersion != rt.core.store().Version() ||
                 (shown && !rt.builtShown) || underlayChanged;
             rt.builtShown = shown;
             if (!rebuild)
                 return;
-            const std::size_t rasterBytes = static_cast<std::size_t>(kRasterSize) * kRasterSize * 4u;
+            const std::size_t texels = static_cast<std::size_t>(kRasterSize) * kRasterSize;
+            const std::size_t rasterBytes = texels * 4u * (levels ? kLevelLayers : 1u);
             if (rt.back.size() != rasterBytes)
                 rt.back.assign(rasterBytes, 0);
-            if (rt.scratch.size() != static_cast<std::size_t>(kRasterSize) * kRasterSize * 2u)
-                rt.scratch.assign(static_cast<std::size_t>(kRasterSize) * kRasterSize * 2u, 0);
-            // The front buffer is sized here, before the publish lock (only this thread writes it).
+            if (levels && rt.planes.size() != texels * kLevelPlanes)
+                rt.planes.assign(texels * kLevelPlanes, 0);
+            if (!levels && rt.scratch.size() != texels * 2u)
+                rt.scratch.assign(texels * 2u, 0);
+            // The front buffer is sized here, before the publish lock (only this thread writes it). Its size
+            // only changes with cave_levels; until the swap below the present thread finds no raster in it.
             if (s_front.size() != rasterBytes)
             {
                 std::vector<std::uint8_t> fresh(rasterBytes, 0);
                 Exclusive publish(s_publishLock);
                 s_front.swap(fresh);
+                s_haveRaster = false;
             }
             RasterWindow window;
             if (moved)
@@ -2506,7 +2635,9 @@ namespace MinimapCaveMap
 
             LARGE_INTEGER t0{}, t1{};
             QueryPerformanceCounter(&t0);
-            const int underlay = Rasterize(rt.core.store(), window, rt.underlayOff ? nullptr : s_underlay, rt.back.data(), rt.scratch.data());
+            CaveUnderlay* const plan = rt.underlayOff ? nullptr : s_underlay;
+            const int underlay = levels ? RasterizeLevels(rt.core.store(), window, plan, rt.back.data(), rt.planes.data())
+                : Rasterize(rt.core.store(), window, plan, rt.back.data(), rt.scratch.data());
             QueryPerformanceCounter(&t1);
             const double ms = QpcMs(t0, t1);
             rt.rasterMaxMs = ms > rt.rasterMaxMs ? ms : rt.rasterMaxMs;
@@ -2521,9 +2652,11 @@ namespace MinimapCaveMap
             rt.underlayOn = underlay == 1;
             rt.window = window;
             rt.built = true;
+            rt.builtLevels = levels;
             rt.builtVersion = rt.core.store().Version();
             rt.builtFloorSerial = rt.core.FloorSerial();
-            rt.spriteCount = BuildSprites(rt.core.store(), window, px, pz, rt.sprites, kMaxSprites);
+            rt.spriteCount = levels ? BuildLevelSprites(rt.core.store(), window, px, floorY, pz, rt.sprites, kMaxSprites)
+                : BuildSprites(rt.core.store(), window, px, pz, rt.sprites, kMaxSprites);
 
             Exclusive publish(s_publishLock);              // swaps and copies only
             s_front.swap(rt.back);
@@ -2533,7 +2666,8 @@ namespace MinimapCaveMap
             s_published.westX = window.westX;
             s_published.northZ = window.northZ;
             s_published.size = window.size;
-            s_published.floorY = floorY;
+            s_frontLevels = levels;
+            s_frontFloorY = floorY;
             s_published.underlay = rt.underlayOn;
             s_published.spriteCount = rt.spriteCount;
             std::copy(rt.sprites, rt.sprites + rt.spriteCount, s_published.sprites);
@@ -2574,7 +2708,7 @@ namespace MinimapCaveMap
         return s_enabled.load() && s_pergament.load() && !s_broken.load();
     }
 
-    void OnViewKey(bool lootMenuOpen, LogSink sink)
+    void OnViewKey(LogSink sink)
     {
         char text[kLineSize];
         if (s_broken.load() || !s_enabled.load())
@@ -2592,8 +2726,6 @@ namespace MinimapCaveMap
                 Emit(sink, "[Minimap] cave view key ignored | reason=map_style=classic (the cave view is Pergament only)");
             return;
         }
-        if (lootMenuOpen)
-            return;
         const ViewMode next = NextViewMode(static_cast<ViewMode>(s_mode.load()));
         s_mode.store(static_cast<int>(next));
         FormatModeLine(text, sizeof(text), next, KeyName(s_viewKey.load()));
@@ -2623,7 +2755,16 @@ namespace MinimapCaveMap
         {
             s_rt->noteKey.swap(copy);
             s_rt->noteSource = source;
+            s_rt->mergeInto.clear();
         }
+    }
+
+    void MergeIntoWorld(const std::string& key)
+    {
+        std::string copy = key;
+        Exclusive runtime(s_runtimeLock);
+        if (s_rt != nullptr && !s_rt->noteKey.empty())
+            s_rt->mergeInto.swap(copy);
     }
 
     bool HasWorldKey()
@@ -2669,11 +2810,20 @@ namespace MinimapCaveMap
         std::uint32_t dropped = 0;
         const std::size_t count = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
         rt.dropped += dropped;
-        Note notes[kMaxNotes];
+        const std::wstring trails = config.trace ? ResolveStorage() : std::wstring();
+        if (!config.trace)
+            rt.trace.Stop();
+        const auto feed = [&](const Sample& s) {
+            const PlanEvidence plan = s_underlay != nullptr ? s_underlay->Probe(s.x, s.y, s.z) : PlanEvidence{};
+            Note notes[kMaxNotes];
+            ProcessNotes(rt, notes, rt.core.Feed(s, notes, kMaxNotes, plan), config, nowMs, sink);
+            if (!trails.empty())
+                Emit(sink, rt.trace.Add(std::filesystem::path(trails).parent_path(), s, plan, rt.core.Shown()));
+        };
         for (std::size_t i = 0; i < count; ++i)
-            ProcessNotes(rt, notes, rt.core.Feed(samples[i], notes, kMaxNotes), config, nowMs, sink);
+            feed(samples[i]);
         for (const Sample& s : rt.injected)
-            ProcessNotes(rt, notes, rt.core.Feed(s, notes, kMaxNotes), config, nowMs, sink);
+            feed(s);
         rt.injected.clear();
         // A jump ended a forced mode (Core::Feed): publish Auto unless the key was pressed in the
         // meantime (then that press wins and the next Update takes it).
@@ -2699,7 +2849,7 @@ namespace MinimapCaveMap
         if (!shown)
             rt.summaryActive = false;
 
-        ServiceRasterLocked(rt, sink);
+        ServiceRasterLocked(rt, config.allLevels && context.levels, sink);
         PublishTailLocked(rt);
 
         // Saves: 30 s after the last one while dirty, on leaving the cave view (at most every 10 s, so
@@ -2790,7 +2940,7 @@ namespace MinimapCaveMap
             WakeAllConditionVariable(&s_ioWake);
         }
         bool joined = true;
-        std::vector<std::uint8_t> saveBuffer;
+        TrailStore saveStore;
         if (thread != nullptr)
         {
             joined = WaitForSingleObject(thread, timeoutMs) == WAIT_OBJECT_0;
@@ -2805,7 +2955,7 @@ namespace MinimapCaveMap
                 s_saveDone = false;
                 result.swap(s_loadResult);                  // freed after the lock
                 s_loadResultSession = 0;
-                saveBuffer.swap(s_saveBuffer);
+                std::swap(saveStore, s_saveStore);
             }
             // else: still writing; the handle stays (never joined twice), its buffers too
         }
@@ -2853,9 +3003,9 @@ namespace MinimapCaveMap
             return false;
         Shared publish(s_publishLock, Adopt{});
         bool copied = false;
-        if (s_haveRaster && s_rasterVersion != version && s_front.size() == static_cast<std::size_t>(s_published.size) * s_published.size * 4u)
+        if (s_haveRaster && s_rasterVersion != version)
         {
-            sink(ctx, s_front.data(), s_published.size, s_rasterVersion, s_published.westX, s_published.northZ);
+            sink(ctx, { s_front.data(), s_published.size, s_frontLevels, s_rasterVersion, s_published.westX, s_published.northZ, s_frontFloorY });
             version = s_rasterVersion;
             copied = true;
         }
@@ -2867,7 +3017,7 @@ namespace MinimapCaveMap
         s_uploads.fetch_add(1);
     }
 
-    void SetStorageDirectoryForTest(const std::wstring& dir)
+    void SetStorageDirectory(const std::wstring& dir)
     {
         Exclusive runtime(s_runtimeLock);
         s_storageDir = dir;
@@ -2876,7 +3026,8 @@ namespace MinimapCaveMap
 
     std::wstring StorageDirectory()
     {
-        return s_storageResolved ? s_storageDir : std::wstring();
+        Exclusive runtime(s_runtimeLock);
+        return ResolveStorage();
     }
 
     void InjectForTest(const Sample* samples, std::size_t count)

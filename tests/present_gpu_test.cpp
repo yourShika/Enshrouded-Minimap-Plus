@@ -1,7 +1,7 @@
 // Runs the production swapchain records, renderer build and submit on a real GPU with offscreen
 // "swapchain" images: HDR10 switched on and off on a reused handle, unsupported outputs, a
-// changed white level, the classic style (textured and raster frame), the menu renderer and the
-// cave view (docs/cave-map.md; images in <outdir>\cave).
+// changed white level, the classic style (textured and raster frame) and the cave view
+// (docs/cave-map.md; images in <outdir>\cave).
 //
 //   present_gpu_test.exe <assets folder> <output folder for PNGs> [--gpu <name>]
 //
@@ -181,48 +181,6 @@ namespace
         g_hdrWhiteNits = MinimapColor::kHdrWhiteDefault;
     }
 
-    // The menu renderer the mod creates for this swapchain, with a white box instead of the menu.
-    void RunMenu()
-    {
-        std::printf("menu renderer\n");
-        const struct { const OutputMode* mode; std::uint32_t colorSpace; int white; std::uint32_t code; } cases[] = {
-            { &kHdr, kHdr10, 250, 616 }, { &kHdr, kHdr10, 100, 520 }, { &kSdr10, 0, 100, 1023 } };
-        for (const auto& c : cases)
-        {
-            DecodedImage image;
-            g_hdrWhiteNits = c.white;
-            Recreate(*c.mode, c.colorSpace);
-            bool ok = Frame(*c.mode, image) && EnsureLootMenuRendererLocked(g_renderer);
-            LootMenu::MenuFrame frame;
-            frame.count = 1;
-            frame.sprites[0].mode = 8;
-            const float rect[4] = { 100.0f, 100.0f, 50.0f, 50.0f };
-            std::copy(rect, rect + 4, frame.sprites[0].rect);
-            frame.sprites[0].uv[0] = frame.sprites[0].uv[1] = 40.0f;
-            std::fill(frame.sprites[0].color, frame.sprites[0].color + 4, 1.0f);
-            const float black[3] = {};
-            ok = ok && GpuTest::BeginCommands(vk);
-            if (ok)
-            {
-                GpuTest::RecordClear(vk, targets.back(), GpuTest::ClearValue(*c.mode, black, 250.0));
-                ok = RecordLootMenuUploadsLocked(g_renderer, vk.commandBuffer, 0);
-                MinimapVk::VkRenderPassBeginInfo rp{};
-                rp.renderPass = reinterpret_cast<void*>(g_renderer.renderPass);
-                rp.framebuffer = reinterpret_cast<void*>(g_renderer.framebuffers[0]);
-                rp.renderArea.extent.width = kWidth;
-                rp.renderArea.extent.height = kHeight;
-                vk.cmdBeginRenderPass(vk.commandBuffer, &rp, 0);
-                ok = ok && g_renderer.menu->RecordDraw(vk.commandBuffer, 0, frame);
-                vk.cmdEndRenderPass(vk.commandBuffer);
-                GpuTest::RecordReadback(vk, targets.back());
-                ok = vk.endCommandBuffer(vk.commandBuffer) == 0 && GpuTest::SubmitAndWait(vk) && ok;
-            }
-            const std::uint32_t pixel = static_cast<const std::uint32_t*>(targets.back().mapped)[100 * kWidth + 100];
-            std::printf("  %s, %d nits: white box has code %u\n", c.mode->name, c.white, pixel & 1023u);
-            Check(ok && (pixel & 1023u) == c.code && ((pixel >> 10) & 1023u) == c.code, "the menu renderer uses the output and white level of its frame");
-        }
-        g_hdrWhiteNits = MinimapColor::kHdrWhiteDefault;
-    }
 #endif
 
     void TimeClassicRecording()
@@ -238,7 +196,7 @@ namespace
                 g_renderer.fns.deviceWaitIdle(vk.device);
                 g_playerPosition.lastUpdateTick = GetTickCount();
                 const double start = MonotonicMs();
-                RecordVulkanMinimapCommandLocked(0, 0, true, false);
+                RecordVulkanMinimapCommandLocked(0, 0);
                 ms.push_back(MonotonicMs() - start);
             }
             std::sort(ms.begin(), ms.end());
@@ -252,7 +210,8 @@ namespace
     MinimapCave::Sample CaveSample(std::uint32_t tick, float x, float y, float z, MinimapCave::State state, std::uint8_t flags = 0)
     {
         MinimapCave::Sample s;
-        s.tick = tick; s.x = x; s.y = y; s.z = z; s.state = state; s.flags = flags; s.depth = 40.0f;
+        s.tick = tick; s.x = x; s.y = y; s.z = z; s.state = state; s.flags = flags;
+        s.depth = state == MinimapCave::State::Surface ? 0.0f : 40.0f;
         return s;
     }
 
@@ -273,7 +232,7 @@ namespace
         std::printf("cave view\n");
         CreateDirectoryA((outDir + "\\cave").c_str(), nullptr);
         const std::string trails = outDir + "\\cave\\trails";
-        MinimapCaveMap::SetStorageDirectoryForTest(std::wstring(trails.begin(), trails.end()));
+        MinimapCaveMap::SetStorageDirectory(std::wstring(trails.begin(), trails.end()));
         g_mapStylePergament = true;
         g_hdrWhiteNits = 250;
         MinimapCaveMap::Config config;
@@ -290,15 +249,15 @@ namespace
         Check(g_renderer.pergament != nullptr && g_renderer.pergament->HasCave() && g_caveRendererState.load() == 1 &&
             CountLog("Pergament cave view ready") > 0 && CountLog("cave view unavailable") == 0, "cave: the renderer has the cave resources");
 
-        // 3 s underground: the auto view stays on the surface, the key forces the cave view.
+        // 1 s underground, without a jump: the auto view stays on the surface, the key forces the cave view.
         std::uint32_t t = GetTickCount();
         std::vector<MinimapCave::Sample> walk;
-        walk.push_back(CaveSample(t, 3746.0f, 843.0f, 1430.0f, MinimapCave::State::Surface, MinimapCave::SampleFresh));
-        for (int i = 0; i < 30; ++i)
+        walk.push_back(CaveSample(t, 3739.0f, 803.0f, 1430.0f, MinimapCave::State::Surface, MinimapCave::SampleFresh));
+        for (int i = 0; i < 10; ++i)
             walk.push_back(CaveSample(t += 100, 3740.0f + 1.0f * i, 800.0f, 1430.0f, MinimapCave::State::Underground));
         MinimapCaveMap::InjectForTest(walk.data(), walk.size());
         ServiceCaveMap(t);
-        Check(!MinimapCaveMap::IsViewShown() && MinimapCaveMap::PublishedRasterVersion() != 0, "cave: 3 s underground builds a raster, the auto view stays");
+        Check(!MinimapCaveMap::IsViewShown() && MinimapCaveMap::PublishedRasterVersion() != 0, "cave: 1 s underground builds a raster, the auto view stays");
         Check(Frame(kRgba8, image) && image.hash == surface.hash && !CaveDrawn(), "cave: auto view on the surface draws hash A");
 
         const std::size_t builds = CountLog("renderer ready");
@@ -428,7 +387,6 @@ int main(int argc, char** argv)
     RunWhiteChange("classic");
     g_mapStylePergament = true;
     RunWhiteChange("pergament");
-    RunMenu();
     g_mapStylePergament = false;
 #endif
     TimeClassicRecording();

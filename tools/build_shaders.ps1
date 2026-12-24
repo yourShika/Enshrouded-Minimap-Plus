@@ -1,6 +1,10 @@
 param(
     # dxcompiler.dll built with the SPIR-V backend (not shipped in the repo).
-    [Parameter(Mandatory = $true)][string]$DxCompiler
+    [Parameter(Mandatory = $true)][string]$DxCompiler,
+    # Compile only the modules whose name matches one of these patterns; the others keep the words they
+    # have in the header now. Another DXC version gives other bytes for the same source, and a module
+    # that was not changed should not change (for example -Only kPergamentCaveLevels*).
+    [string[]]$Only = @('*')
 )
 # Compiles the shaders in shaders\ to SPIR-V (Vulkan 1.0) and regenerates
 # src\rework\minimap_shaders_spv.h. The HDR10 variants are modules of their own, compiled with
@@ -23,11 +27,25 @@ $jobs = @(
     @{ Name = 'kClassicFrameHdrFragSpv';    Source = 'shaders\classic_frame_hdr.hlsl'; Entry = 'psmain'; Profile = 'ps_6_0'; File = 'classic_frame_hdr.frag.spv';    Hdr = $true },
     # Cave view (docs/cave-map.md 3.4), appended so the seven modules above stay as they are.
     @{ Name = 'kPergamentCaveFragSpv';      Source = 'shaders\pergament_cave.hlsl';    Entry = 'psmain'; Profile = 'ps_6_0'; File = 'pergament_cave.frag.spv' },
-    @{ Name = 'kPergamentCaveHdrFragSpv';   Source = 'shaders\pergament_cave.hlsl';    Entry = 'psmain'; Profile = 'ps_6_0'; File = 'pergament_cave_hdr.frag.spv';   Hdr = $true }
+    @{ Name = 'kPergamentCaveHdrFragSpv';   Source = 'shaders\pergament_cave.hlsl';    Entry = 'psmain'; Profile = 'ps_6_0'; File = 'pergament_cave_hdr.frag.spv';   Hdr = $true },
+    # All cave levels at once (docs/cave-map.md 3.2): the same source with CAVE_LEVELS=1.
+    @{ Name = 'kPergamentCaveLevelsFragSpv';    Source = 'shaders\pergament_cave.hlsl'; Entry = 'psmain'; Profile = 'ps_6_0'; File = 'pergament_cave_levels.frag.spv';     Levels = $true },
+    @{ Name = 'kPergamentCaveLevelsHdrFragSpv'; Source = 'shaders\pergament_cave.hlsl'; Entry = 'psmain'; Profile = 'ps_6_0'; File = 'pergament_cave_levels_hdr.frag.spv'; Levels = $true; Hdr = $true }
 )
 
+$header = Join-Path $root 'src\rework\minimap_shaders_spv.h'
+$headerText = [IO.File]::ReadAllText($header) -replace "`r`n", "`n"
 $dxcScript = Join-Path $PSScriptRoot 'dxc_spirv.ps1'
 foreach ($job in $jobs) {
+    if (-not ($Only | Where-Object { $job.Name -like $_ })) {
+        $start = $headerText.IndexOf("    const std::uint32_t $($job.Name)[] = {")
+        $sizeText = "constexpr std::size_t $($job.Name)Size = "
+        $sizeAt = $headerText.IndexOf($sizeText)
+        if ($start -lt 0 -or $sizeAt -lt $start) { throw "not in the header, so it must be compiled: $($job.Name)" }
+        $job.Kept = $headerText.Substring($start, $headerText.IndexOf(";`n", $sizeAt) + 2 - $start)
+        Write-Host ("{0,-30} kept" -f $job.Name)
+        continue
+    }
     $src = Join-Path $root $job.Source
     $out = Join-Path $outDir $job.File
     if (Test-Path $out) { Remove-Item $out }
@@ -38,6 +56,7 @@ foreach ($job in $jobs) {
         [IO.File]::WriteAllText($src, $text)
         $extra += ",'-DOUTPUT_PQ=1'"
     }
+    if ($job.Levels) { $extra += ",'-DCAVE_LEVELS=1'" }
     # A child process per shader: dxc_spirv.ps1 defines its helper type with Add-Type.
     # -Command, because -File passes only one string for -Extra.
     $log = & powershell -NoProfile -ExecutionPolicy Bypass -Command ("& '$dxcScript' -DxCompiler '$DxCompiler' -Source '$src' " +
@@ -49,7 +68,7 @@ foreach ($job in $jobs) {
         throw "not SPIR-V: $out"
     }
     $job.Bytes = $bytes
-    Write-Host ("{0,-26} {1,6} bytes  {2} {3}" -f $job.Name, $bytes.Length, $job.Source, $job.Entry)
+    Write-Host ("{0,-30} {1,6} bytes  {2} {3}" -f $job.Name, $bytes.Length, $job.Source, $job.Entry)
 }
 
 # Of the text with LF line ends (as stored in git), so a CRLF checkout gives the same header.
@@ -69,6 +88,7 @@ foreach ($s in @('shaders\pergament_map.hlsl', 'shaders\pergament_sprite.hlsl', 
 }
 [void]$sb.Append("`n#include <cstddef>`n#include <cstdint>`n`nnamespace MinimapGpu`n{`n")
 foreach ($job in $jobs) {
+    if ($job.Kept) { [void]$sb.Append($job.Kept + "`n"); continue }
     $b = $job.Bytes
     $words = $b.Length / 4
     [void]$sb.Append(("    const std::uint32_t {0}[] = {{`n" -f $job.Name))
@@ -84,6 +104,5 @@ foreach ($job in $jobs) {
 }
 [void]$sb.Append("}`n")
 
-$header = Join-Path $root 'src\rework\minimap_shaders_spv.h'
 [IO.File]::WriteAllText($header, $sb.ToString(), (New-Object Text.UTF8Encoding($false)))
 Write-Host "wrote $header"

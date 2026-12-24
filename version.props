@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Reads the version from assets\mod.json and hands it to the compiler and the resource compiler
+     (src\version.h). Imported by every project that needs it. -->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <MinimapModJson>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)assets\mod.json'))</MinimapModJson>
+    <MinimapVersion>$([System.Text.RegularExpressions.Regex]::Match($(MinimapModJson), `"version"\s*:\s*"(\d+\.\d+\.\d+)"`).Groups[1].Value)</MinimapVersion>
+    <MinimapVersionDefines>MINIMAP_VERSION_MAJOR=$(MinimapVersion.Split('.')[0]);MINIMAP_VERSION_MINOR=$(MinimapVersion.Split('.')[1]);MINIMAP_VERSION_PATCH=$(MinimapVersion.Split('.')[2])</MinimapVersionDefines>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>$(MinimapVersionDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>$(MinimapVersionDefines);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+</Project>
