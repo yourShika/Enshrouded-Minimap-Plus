@@ -71,6 +71,7 @@ if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found. Inst
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
 if (-not $vs) { throw "No Visual Studio installation with the MSVC x64 tools was found." }
 $msbuild = Join-Path $vs "MSBuild\Current\Bin\amd64\MSBuild.exe"
+$env:PATH = "$env:PATH;" + (Split-Path $vswhere) # vcvars64.bat calls vswhere.exe
 foreach ($line in (& $env:ComSpec /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set")) {
   $name, $value = $line -split "=", 2
   if ($name -in "INCLUDE", "LIB", "LIBPATH", "PATH") { Set-Item -Path "env:$name" -Value $value }

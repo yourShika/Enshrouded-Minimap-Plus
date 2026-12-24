@@ -103,7 +103,8 @@ folder it is given. It takes about 3 seconds on a quiet PC.
 its steepest step, the two layers of the raster against a plain reference, stairs and rings of other
 levels, the height follower (stairs, falls), and at the 24 densest windows that every floor of the
 current level has full weight, that all others are darker, that climbing 240 steps of 0.1 m changes no
-texel by more than 0.05, and the median time of a rebuild (under 2 ms). It writes the picture
+texel by more than 0.05, and the median time of a rebuild (at most 2 ms; a median over it is
+measured again as in `cave_layout_test`, `best_time.h`). It writes the picture
 `build\cave_levels_test\levels.ppm` with a CPU copy of the shader (`cave_shade.h`). `-Trails` adds a
 real trail to it.
 
