@@ -1,0 +1,100 @@
+<#
+.SYNOPSIS
+  Builds and runs the offline tests (no game, no GPU, no window).
+
+.DESCRIPTION
+  -Only <name,...>   run a part, e.g. -Only cave_map_test,tracking_test
+  -Exe <path,...>    copies of enshrouded.exe for the fog, markers and marks tests (tests\README.md);
+                     without it they run with --no-exe
+  -NoRun             build only
+  -LowPriority       idle priority for this script and everything it starts
+
+  One compiler process at a time. Output: build\tests, objects: build\obj.
+#>
+param(
+  [string[]]$Only = @(),
+  [string[]]$Exe = @(),
+  [switch]$NoRun,
+  [switch]$LowPriority
+)
+
+$ErrorActionPreference = "Stop"
+if ($LowPriority) { (Get-Process -Id $PID).PriorityClass = "Idle" }
+$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+# powershell -File hands "a,b" over as one string.
+$Only = @($Only | ForEach-Object { $_ -split "," } | Where-Object { $_ })
+$Exe = @($Exe | ForEach-Object { $_ -split "," } | Where-Object { $_ })
+$exeArgs = @(if ($Exe.Count) { $Exe } else { "--no-exe" })
+
+$cave = "cave_map", "cave_detect", "map_layers"
+# cl: sources from src\rework; msbuild: tests\<name>.vcxproj, which compiles src\dllmain.cpp.
+$tests = @(
+  @{ Name = "rework_fog_test"; Sources = @("live_fog"); Args = $exeArgs },
+  @{ Name = "rework_markers_test"; Sources = @("live_map_markers"); Args = $exeArgs },
+  @{ Name = "rework_layers_test"; Sources = @("map_layers"); Args = @(".") },
+  @{ Name = "rework_marks_test"; Sources = @("live_waypoint", "live_altars", "live_map_markers"); Args = $exeArgs },
+  @{ Name = "cave_detect_test"; Sources = @("cave_detect", "map_layers"); Args = @(".") },
+  @{ Name = "cave_map_test"; Sources = $cave; Args = @(".", "build\cave_map_test") },
+  @{ Name = "cave_layout_test"; Sources = @("cave_layout") + $cave; Args = @(".") },
+  @{ Name = "layer_test"; Layer = $true; Args = @() },
+  @{ Name = "tracking_test"; Project = $true; Args = @() },
+  @{ Name = "markers_test"; Project = $true; Args = @() },
+  @{ Name = "map_features_test"; Project = $true; Args = @() },
+  @{ Name = "renderer_test"; Project = $true; Args = @() }
+)
+if ($Only.Count) {
+  $unknown = @($Only | Where-Object { $_ -notin $tests.Name })
+  if ($unknown.Count) { throw "Unknown test: $($unknown -join ', ')" }
+  $tests = @($tests | Where-Object { $_.Name -in $Only })
+}
+
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path -LiteralPath $vswhere)) { throw "vswhere.exe not found. Install Visual Studio 2022 or its Build Tools." }
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+if (-not $vs) { throw "No Visual Studio installation with the MSVC x64 tools was found." }
+$msbuild = Join-Path $vs "MSBuild\Current\Bin\amd64\MSBuild.exe"
+foreach ($line in (& $env:ComSpec /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set")) {
+  $name, $value = $line -split "=", 2
+  if ($name -in "INCLUDE", "LIB", "LIBPATH", "PATH") { Set-Item -Path "env:$name" -Value $value }
+}
+
+function Invoke-Cl([string]$ObjName, [string[]]$Arguments) {
+  $obj = Join-Path $root "build\obj\$ObjName"
+  New-Item -ItemType Directory -Path $obj -Force | Out-Null
+  & cl.exe /nologo /EHsc /W4 /std:c++17 "/Fo:$obj\" @Arguments | Out-Host
+  return $LASTEXITCODE -eq 0
+}
+
+Push-Location $root
+try {
+  New-Item -ItemType Directory -Path "build\tests", "build\layer_test" -Force | Out-Null
+  $failed = @()
+  foreach ($test in $tests) {
+    $name = $test.Name
+    Write-Host "== $name"
+    $program = "build\tests\$name.exe"
+    if ($test.Project) {
+      & $msbuild "tests\$name.vcxproj" /nologo /v:minimal /m:1 /nodeReuse:false /t:Rebuild /p:Configuration=Release /p:Platform=x64 | Out-Host
+      $built = $LASTEXITCODE -eq 0
+    } elseif ($test.Layer) {
+      $program = "build\layer_test\layer_test.exe"
+      $built = (Invoke-Cl "layer_test_mod" @("/LD", "/DLAYER_TEST_MOD", "tests\layer_test.cpp", "/Fe:build\layer_test\minimap_mod.dll")) -and
+        (Invoke-Cl "layer_test" @("tests\layer_test.cpp", "/Fe:$program"))
+    } else {
+      $sources = @("tests\$name.cpp") + @($test.Sources | ForEach-Object { "src\rework\$_.cpp" })
+      $built = Invoke-Cl $name (@("/O2", "/I", "src", "/I", "tools") + $sources + @("/Fe:$program"))
+    }
+    if (-not $built) { $failed += "$name (build)"; continue }
+    if ($NoRun) { continue }
+    $arguments = $test.Args
+    & ".\$program" @arguments | Out-Host
+    if ($LASTEXITCODE -ne 0) { $failed += "$name (exit $LASTEXITCODE)" }
+  }
+} finally {
+  Pop-Location
+}
+if ($failed.Count) {
+  Write-Host "FAILED: $($failed -join ', ')"
+  exit 1
+}
+Write-Host "OK: $($tests.Count) tests $(if ($NoRun) { 'built' } else { 'passed' })"
