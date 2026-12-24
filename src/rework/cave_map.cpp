@@ -1112,13 +1112,13 @@ namespace MinimapCaveMap
 
     void Serialize(const TrailStore& store, const std::string& key, std::vector<std::uint8_t>& out)
     {
-        // Allocates (out, the sort order); the runtime calls it outside the I/O lock.
+        // Allocates (out, the sort order); the runtime calls it on the I/O worker.
         out.resize(FileSize(store.chunks().size(), store.stairs().size(), store.exits().size()));
         std::uint8_t* p = out.data();
         const char magic[8] = { 'E', 'M', 'C', 'A', 'V', 'E', '0', '1' };
         std::memcpy(p, magic, 8);
         p += 8;
-        p = PutU32(p, kFileVersion);
+        p = PutU32(p, store.chunks().size() > kMaxChunksV1 ? 2 : 1);
         p = PutU32(p, kHeaderSize);
         for (std::size_t i = 0; i < 32; ++i)
             *p++ = i < key.size() ? static_cast<std::uint8_t>(key[i]) : 0;
@@ -1179,7 +1179,7 @@ namespace MinimapCaveMap
             error = text;
             return ParseStatus::Newer;
         }
-        if (version != kFileVersion)
+        if (version == 0)
         {
             std::snprintf(text, sizeof(text), "version %u", version);
             error = text;
@@ -1203,7 +1203,7 @@ namespace MinimapCaveMap
         }
         const std::uint32_t chunks = GetU32(data + 48), stairs = GetU32(data + 52);
         const std::uint32_t exits = GetU16(data + 56);
-        if (chunks > kMaxChunks || stairs > kMaxStairs || exits > kMaxExits || GetU16(data + 58) != 0)
+        if (chunks > (version == 1 ? kMaxChunksV1 : kMaxChunks) || stairs > kMaxStairs || exits > kMaxExits || GetU16(data + 58) != 0)
         {
             std::snprintf(text, sizeof(text), "counts %u/%u/%u over the limits", chunks, stairs, exits);
             error = text;
@@ -1292,7 +1292,7 @@ namespace MinimapCaveMap
             bool ok = GetFileSizeEx(file, &size) != 0;
             if (ok && static_cast<std::uint64_t>(size.QuadPart) > kMaxFileBytes)
             {
-                error = "size " + std::to_string(size.QuadPart) + " (over 2 MB)";
+                error = "size " + std::to_string(size.QuadPart) + " (over 4 MB)";
                 ok = false;
             }
             else if (ok)
@@ -1381,6 +1381,42 @@ namespace MinimapCaveMap
         s_replaceHook.store(hook);
     }
 
+    namespace
+    {
+        constexpr std::size_t kVersionAt = 8;
+
+        std::uint32_t FileVersion(const std::wstring& path) // 0: no trail file
+        {
+            const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE)
+                return 0;
+            std::uint8_t header[kVersionAt + 4] = {};
+            DWORD read = 0;
+            const bool ok = ReadFile(file, header, sizeof(header), &read, nullptr) != 0 && read == sizeof(header) && std::memcmp(header, "EMCAVE01", 8) == 0;
+            CloseHandle(file);
+            return ok ? GetU32(header + kVersionAt) : 0;
+        }
+
+        // v1\<key>.bin: the world's last version 1 file, for a way back to 1.0.0. It is the .bak when a
+        // damaged .bin was put aside.
+        bool KeepVersion1(const std::wstring& dir, const std::wstring& name, std::string& error)
+        {
+            const std::wstring folder = dir + L"\\v1", kept = folder + L"\\" + name + L".bin", tmp = kept + L".tmp";
+            if (GetFileAttributesW(kept.c_str()) != INVALID_FILE_ATTRIBUTES)
+                return true;
+            std::wstring source = dir + L"\\" + name + L".bin";
+            if (FileVersion(source) != 1)
+                source = dir + L"\\" + name + L".bak";
+            if (FileVersion(source) != 1)
+                return true;
+            if ((CreateDirectoryW(folder.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) &&
+                CopyFileW(source.c_str(), tmp.c_str(), FALSE) && MoveFileExW(tmp.c_str(), kept.c_str(), MOVEFILE_WRITE_THROUGH))
+                return true;
+            error = "keeping the version 1 file: error " + std::to_string(GetLastError());
+            return false;
+        }
+    }
+
     bool SaveWorld(const std::wstring& dir, const std::string& key, const std::vector<std::uint8_t>& bytes, std::string& error)
     {
         if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
@@ -1389,6 +1425,8 @@ namespace MinimapCaveMap
             return false;
         }
         const std::wstring base = dir + L"\\" + Widen(key);
+        if (bytes.size() >= kHeaderSize && GetU32(bytes.data() + kVersionAt) > 1 && !KeepVersion1(dir, Widen(key), error))
+            return false;
         const std::wstring bin = base + L".bin", tmp = base + L".bin.tmp", bak = base + L".bak";
         const HANDLE file = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
@@ -1838,7 +1876,7 @@ namespace MinimapCaveMap
             bool firstSave = true, saveFailLogged = false, saveRequested = false;
             bool haveLastSave = false;
             std::uint32_t lastSaveTick = 0;
-            std::vector<std::uint8_t> saveBytes;            // Serialize target, swapped with s_saveBuffer
+            TrailStore saveCopy;                            // copied for a save, swapped with s_saveStore
             bool prevShown = false;
             std::vector<std::uint8_t> back, scratch;
             bool built = false;
@@ -1886,8 +1924,8 @@ namespace MinimapCaveMap
         bool s_savePending = false, s_saveDone = false, s_saveOk = false;
         std::wstring s_saveDir;
         std::string s_saveKey, s_saveError;
-        std::vector<std::uint8_t> s_saveBuffer;             // swapped in by the Update thread only while no save is pending
-        std::size_t s_saveChunks = 0, s_saveStairs = 0, s_saveExits = 0;
+        TrailStore s_saveStore;                             // swapped in by the Update thread only while no save is pending
+        std::size_t s_saveSize = 0;                         // bytes of the finished save's file
         std::wstring s_storageDir;
         bool s_storageResolved = false;
 
@@ -1937,10 +1975,12 @@ namespace MinimapCaveMap
                     s_ioBusy = true;
                     lock.Unlock();
                     std::string error;
+                    std::vector<std::uint8_t> bytes;
                     bool ok = false;
                     try
                     {
-                        ok = SaveWorld(dir, key, s_saveBuffer, error);
+                        Serialize(s_saveStore, key, bytes);
+                        ok = SaveWorld(dir, key, bytes, error);
                     }
                     catch (...)
                     {
@@ -1951,6 +1991,7 @@ namespace MinimapCaveMap
                     s_savePending = false;
                     s_saveDone = true;
                     s_saveOk = ok;
+                    s_saveSize = bytes.size();
                     s_saveError.swap(error);
                     s_ioBusy = false;
                     WakeAllConditionVariable(&s_ioDone);
@@ -2020,8 +2061,8 @@ namespace MinimapCaveMap
             s_published = PresentFrame{};
         }
 
-        // s_runtimeLock held. Serialises (outside the I/O lock) and hands the buffer to the worker when
-        // it has no save.
+        // s_runtimeLock held. Hands a copy of the trail to the worker when it has no save; the worker
+        // serialises it.
         bool QueueSaveLocked(Runtime& rt, std::uint32_t now)
         {
             const Config config = ReadConfig();
@@ -2038,16 +2079,13 @@ namespace MinimapCaveMap
             // Everything that allocates happens here, before the I/O lock. Only this thread (under the
             // runtime lock) queues saves, so the worker cannot take a new job in between.
             std::string key = rt.key;
-            Serialize(rt.core.store(), rt.key, rt.saveBytes);
+            rt.saveCopy = rt.core.store();
             Exclusive io(s_ioLock);
             if (s_savePending || s_ioBusy || !EnsureWorkerLocked())
                 return false;
-            s_saveBuffer.swap(rt.saveBytes);
+            std::swap(s_saveStore, rt.saveCopy);
             s_saveDir.swap(dir);
             s_saveKey.swap(key);
-            s_saveChunks = rt.core.store().chunks().size();
-            s_saveStairs = rt.core.store().stairs().size();
-            s_saveExits = rt.core.store().exits().size();
             s_saveDone = false;
             s_savePending = true;
             WakeAllConditionVariable(&s_ioWake);
@@ -2076,10 +2114,10 @@ namespace MinimapCaveMap
                     error.swap(s_saveError);
                     s_saveDone = false;
                 }
-                bytes = s_saveBuffer.size();
-                chunks = s_saveChunks;
-                stairs = s_saveStairs;
-                exits = s_saveExits;
+                bytes = s_saveSize;
+                chunks = s_saveStore.chunks().size();
+                stairs = s_saveStore.stairs().size();
+                exits = s_saveStore.exits().size();
             }
             if (!done)
                 return;
@@ -2788,7 +2826,7 @@ namespace MinimapCaveMap
             WakeAllConditionVariable(&s_ioWake);
         }
         bool joined = true;
-        std::vector<std::uint8_t> saveBuffer;
+        TrailStore saveStore;
         if (thread != nullptr)
         {
             joined = WaitForSingleObject(thread, timeoutMs) == WAIT_OBJECT_0;
@@ -2803,7 +2841,7 @@ namespace MinimapCaveMap
                 s_saveDone = false;
                 result.swap(s_loadResult);                  // freed after the lock
                 s_loadResultSession = 0;
-                saveBuffer.swap(s_saveBuffer);
+                std::swap(saveStore, s_saveStore);
             }
             // else: still writing; the handle stays (never joined twice), its buffers too
         }

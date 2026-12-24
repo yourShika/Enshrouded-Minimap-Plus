@@ -120,8 +120,8 @@ changed hall. Coordinates beyond +-20000 m or non-finite values are rejected.
 ### 2.2 Trail store
 
 1 m cells in 2 m height bands, in sparse chunks of 32x32 cells (a 1024-bit mask each, 144
-bytes), at most 4096 chunks (about 0.6 MB with the index). The chunk index is a fixed
-open-addressing table (8192 slots, linear probing), so recording never allocates after the
+bytes), at most 16384 chunks (about 2.5 MB with the index; 4096 until 1.0.0). The chunk index is a fixed
+open-addressing table (32768 slots, linear probing), so recording never allocates after the
 first use. Full: the least recently touched chunk is evicted (one `cave map full` line per
 session). Stairs (max 512) and exits (max 256) are deduplicated (stairs within 5 m with
 overlapping height ranges merge, exits within 10 m keep the first).
@@ -165,15 +165,19 @@ clearing it goes back to the key from the log.
 
 ### 2.5 Files
 
-`<folder of minimap_mod.dll>\cave_trails\<key>.bin`, little endian, version 1:
+`<folder of minimap_mod.dll>\cave_trails\<key>.bin` (with the Enshrouded Modloader:
+`<data folder of the mod>\cave_trails\<key>.bin`), little endian, version 1 or 2. Both have the same
+layout; version 2 is written only for more than 4096 chunks, so 1.0.0 still reads every trail that
+fits. 1.0.0 takes a version 2 file for the file of a newer mod: it leaves the file alone and starts
+with an empty cave map in memory.
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 8 | magic `EMCAVE01` |
-| 8 | 4 | version = 1 |
+| 8 | 4 | version = 1 or 2 |
 | 12 | 4 | header size = 64 |
 | 16 | 32 | world key, ASCII, zero padded (must equal the file name's key) |
-| 48 | 4 | chunk count (<= 4096) |
+| 48 | 4 | chunk count (<= 4096 in version 1, <= 16384 in version 2) |
 | 52 | 4 | stair count (<= 512) |
 | 56 | 2 | exit count (<= 256) |
 | 58 | 2 | reserved 0 |
@@ -184,7 +188,7 @@ Payload: chunks `{i16 cx, i16 cz, i16 band, u16 flags, u64 bits[16]}` (136 B), s
 must be exactly 64 + 136c + 16s + 16e; cx, cz in [-700, 700], band in [-2000, 2000], floats
 finite, yLow <= yHigh, kind <= 1.
 
-- Load (I/O worker, cap 2 MB): an invalid file is renamed to `<key>.bad`, then `<key>.bak` is
+- Load (I/O worker, cap 4 MB): an invalid file is renamed to `<key>.bad`, then `<key>.bak` is
   tried, else the world starts empty. A file of a **newer** version is left alone and saving is
   off for that world.
 - A read error (for example the file is locked by another program) is not treated as
@@ -194,7 +198,11 @@ finite, yLow <= yHigh, kind <= 1.
   and `file=read error (memory only)` in the ready line), so the file on disk is never
   overwritten by a trail that misses it. `file=load failed (memory only)` means the I/O worker
   itself failed (for example out of memory); that world also runs from memory only.
-- Save (I/O worker): `<key>.bin.tmp`, `FlushFileBuffers`, `ReplaceFileW` (keeps `<key>.bak`) or
+- Before the first version 2 file of a world, its version 1 file (`<key>.bin`, or `<key>.bak` when the
+  `.bin` was damaged) is copied to `cave_trails\v1\<key>.bin`. That copy is never overwritten. When it
+  cannot be written, the save fails like any other and is tried again. To go back to 1.0.0, copy the
+  file one folder up.
+- Save (I/O worker, which also serialises a copy of the trail): `<key>.bin.tmp`, `FlushFileBuffers`, `ReplaceFileW` (keeps `<key>.bak`) or
   `MoveFileExW` for the first file. If `ReplaceFileW` fails and `<key>.bin` is gone (error
   1177 and similar), the temp file is moved into place (counts as saved); otherwise `<key>.bak`
   is moved back to `<key>.bin` and the error says `(previous file restored)`. On failure the
@@ -368,7 +376,7 @@ Always (rare):
 [Minimap] cave map save skipped at session end | world=local-0 | reason=the world's file was not read yet | the trail since the last save is lost
 [Minimap] cave map save not confirmed at session end | world=local-0 | waited 2000 ms | the worker is still writing
 [Minimap] cave map I/O worker still busy at unload (a trail save is still being written)
-[Minimap] cave map full | world=local-0 | limit 4096 chunks | oldest evicted
+[Minimap] cave map full | world=local-0 | limit 16384 chunks | oldest evicted
 [Minimap] cave map off | reason=exception in update (bad_alloc)
 [Minimap] Pergament cave view ready | raster=256 | slots=3
 [Minimap] Pergament cave view unavailable | reason=vkCreateGraphicsPipelines failed

@@ -6,6 +6,7 @@
   -Only <name,...>   run a part, e.g. -Only cave_map_test,tracking_test
   -Exe <path,...>    copies of enshrouded.exe for the fog, markers and marks tests (tests\README.md);
                      without it they run with --no-exe
+  -Trails <folder>   a folder with trail files (cave_trails) for cave_map_test; it is only read
   -NoRun             build only
   The GPU tests (gpu_offscreen_test, present_gpu_test) are only built, and only when -Only names them.
   -LowPriority       idle priority for this script and everything it starts
@@ -15,6 +16,7 @@
 param(
   [string[]]$Only = @(),
   [string[]]$Exe = @(),
+  [string]$Trails,
   [switch]$NoRun,
   [switch]$LowPriority
 )
@@ -40,7 +42,7 @@ $tests = @(
   @{ Name = "rework_layers_test"; Sources = @("map_layers"); Args = @(".") },
   @{ Name = "rework_marks_test"; Sources = @("live_waypoint", "live_altars", "live_map_markers"); Args = $exeArgs },
   @{ Name = "cave_detect_test"; Sources = @("cave_detect", "map_layers"); Args = @(".") },
-  @{ Name = "cave_map_test"; Sources = $cave; Args = @(".", "build\cave_map_test") },
+  @{ Name = "cave_map_test"; Sources = $cave; Args = @(".", "build\cave_map_test") + @($Trails | Where-Object { $_ }) },
   @{ Name = "cave_layout_test"; Sources = @("cave_layout") + $cave; Args = @(".") },
   @{ Name = "layer_test"; Layer = $true; Args = @() },
   @{ Name = "entry_test"; NeedsMod = $true; Options = @("user32.lib", "version.lib"); Args = @($modDll, "build\entry_test", $version) },

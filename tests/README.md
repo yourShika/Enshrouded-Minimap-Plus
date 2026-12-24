@@ -58,9 +58,12 @@ line byte for byte. Since the review of 2026-12-06 it also replays the core over
 entrance candidate (pending until the view enters, dropped on a jump or a short spell), the
 save fallbacks (`ReplaceFileW` error 1177, `.bak` restored), `cave_map_save` / `cave_map` /
 `cave_world` changed during a session, the read retry and the session-end lines, the world
-key fallback after 60 s, the serialize time (median < 1.5 ms on a full store) and
+key fallback after 60 s, the time to copy a full store for a save (median < 1.5 ms) and
 `bad_alloc` inside `Update`, `Serialize` and the I/O worker (no deadlock, cave map off, the
-process lives on). It takes about 10 s. Since the floor plan it also checks that
+process lives on). It takes about 10 s. It also covers both
+file versions with the frozen 1.0.0 parser (`trail_parser_1_0_0.h`): 4096, 4097 and 16384 chunks, and
+the copy in `cave_trails\v1`. `run-tests.ps1 -Trails <folder>` adds real trail files (only read).
+Since the floor plan it also checks that
 `FillWithTrail` gets the raster's current floor (R) and the ready line's `layout=` field.
 Since the F7 report of 2026-12-06 it checks the forced view: a replay of 08:56 to 09:17:30Z
 (forced Cave in the Hollow Hall, the jump home) ends in Auto with the surface view and no cells

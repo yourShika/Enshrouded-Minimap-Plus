@@ -1,9 +1,10 @@
 // cave_map_test: MinimapCaveMap without the game or a GPU (docs/cave-map.md 6.1).
 // Build (developer prompt, repo root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
-// Usage: cave_map_test.exe <repo root> <empty temp folder for trail files>
+// Usage: cave_map_test.exe <repo root> <empty temp folder for trail files> [folder with real trail files, only read]
 // The temp folder must not be inside the game folder; the test writes and deletes files there.
 
+#include "trail_parser_1_0_0.h"
 #include "rework/cave_map.h"
 #include "rework/map_layers.h"
 
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <new>
 #include <string>
@@ -880,14 +882,15 @@ namespace
     void TestStoreBound()
     {
         CM::TrailStore store;
-        for (int i = 0; i < 5000; ++i)
+        for (int i = 0; i < 20000; ++i)
             store.MarkCell((i % 100) * 32 + 1, (i / 100) * 32 + 1, 10);
         const std::size_t capacity = store.chunks().capacity();
-        Check(store.chunks().size() == CM::kMaxChunks && store.Evictions() == 5000 - CM::kMaxChunks, "store: 5000 chunks -> 4096 kept");
-        Check(!store.TestCell(1, 1, 10) && store.TestCell(99 * 32 + 1, 49 * 32 + 1, 10), "store: the oldest were evicted, the newest kept");
+        Check(store.chunks().size() == CM::kMaxChunks && store.Evictions() == 20000 - 16384, "store: 20000 chunks -> 16384 kept");
+        Check(!store.TestCell(1, 1, 10) && store.TestCell(99 * 32 + 1, 199 * 32 + 1, 10), "store: the oldest were evicted, the newest kept");
         const std::size_t bytes = store.MemoryBytes();
         std::printf("store: %zu chunks, about %.2f MB\n", store.chunks().size(), bytes / 1048576.0);
-        Check(bytes <= 734003, "store: memory estimate <= 0.7 MB");
+        // 0.7 MB with the 4096 chunks of 1.0.0; now 4 x the chunks and the index
+        Check(bytes <= 2621440, "store: memory estimate <= 2.5 MB");
         for (int i = 0; i < 3000; ++i)
             store.MarkCell(-(i % 100) * 32 - 5, -(i / 100) * 32 - 5, -3);
         Check(store.chunks().size() == CM::kMaxChunks && store.chunks().capacity() == capacity && store.MemoryBytes() <= bytes + 65536,
@@ -898,7 +901,7 @@ namespace
         for (int i = 0; i < static_cast<int>(CM::kMaxChunks); ++i)
             lru.MarkCell((i % 64) * 32, (i / 64) * 32, 0);
         lru.MarkCell(1, 0, 0);                              // touch chunk 0 again
-        lru.MarkCell(0, 32 * 200, 0);                       // one new chunk: evicts chunk 1, the least recently touched
+        lru.MarkCell(0, 32 * 300, 0);                       // one new chunk (the full store has 256 rows): evicts chunk 1, the least recently touched
         Check(lru.TestCell(0, 0, 0) && !lru.TestCell(32, 0, 0), "store: eviction takes the least recently touched chunk");
         bool merged = false;
         CM::TrailStore s;
@@ -1080,8 +1083,12 @@ namespace
         bad(b, "bad magic", "magic");
         bad(bytes, "world key mismatch", "key mismatch", false, CM::ParseStatus::Invalid, "local-1");
         b = bytes;
-        b[48] = 0x01; b[49] = 0x20;                         // 8193 chunks
-        bad(b, "over the limits", "count over the limit", true);
+        b[48] = 0x01; b[49] = 0x10;                         // 4097 chunks
+        bad(b, "over the limits", "count over the limit of version 1", true);
+        b[8] = 2;
+        bad(b, "size ", "the same count is fine in version 2", true);
+        b[48] = 0x01; b[49] = 0x40;                         // 16385 chunks
+        bad(b, "over the limits", "count over the limit of version 2", true);
         b = bytes;
         const std::size_t stairAt = 64 + store.chunks().size() * 136;
         b[stairAt + 3] = 0x7F; b[stairAt + 2] = 0xC0; b[stairAt + 1] = 0; b[stairAt] = 0;   // NaN
@@ -1090,8 +1097,8 @@ namespace
         b[64 + 2] = 0x00; b[64 + 3] = 0x10;                 // cz 4096
         bad(b, "out of range", "a chunk out of range", true);
         b = bytes;
-        b[8] = 2;
-        bad(b, "version 2 (newer mod)", "newer version", false, CM::ParseStatus::Newer);
+        b[8] = 3;
+        bad(b, "version 3 (newer mod)", "newer version", false, CM::ParseStatus::Newer);
 
         // folder operations
         const std::wstring dir = tempRoot + L"\\cave_trails";
@@ -1160,7 +1167,7 @@ namespace
         Check(std::strstr(line, "| result=corrupt (crc mismatch (stored 0x") != nullptr && std::strstr(line, "| kept as .bad | using .bak (") != nullptr,
             "folder: the file line names the reason, .bad and .bak");
         b = bytes;
-        b[8] = 2;
+        b[8] = 3;
         WriteBytes(dir + L"\\local-9.bin", b);
         CM::LoadWorld(dir, "local-9", outcome);
         Check(outcome.kind == CM::LoadOutcome::Kind::Newer && ReadBytes(dir + L"\\local-9.bin") == b && !Exists(dir + L"\\local-9.bad"),
@@ -1184,6 +1191,121 @@ namespace
             "file: a late-loaded file merges into the live trail (bits ORed, lists united)");
         for (const wchar_t* f : { L"local-0.bin", L"local-0.bak", L"local-0.bad", L"local-0.bin.tmp", L"local-9.bin", L"local-9.bak", L"local-9.bad" })
             DeleteFileW((dir + L"\\" + f).c_str());
+    }
+
+    // ------------------------------------------------------------------ file versions 1 and 2
+
+    CM::TrailStore StoreOf(int chunks)
+    {
+        CM::TrailStore s = SampleStore();
+        for (int i = 0; static_cast<int>(s.chunks().size()) < chunks; ++i)
+            s.MarkCell((i % 128) * 32 + i % 31, -6400 + (i / 128) * 32 + i % 29, i % 5 - 2);
+        return s;
+    }
+
+    // Chunks, stairs and exits in the same order with the same content.
+    template <typename Chunks, typename Stairs, typename Exits>
+    bool SameContent(const CM::TrailStore& a, const Chunks& chunks, const Stairs& stairs, const Exits& exits)
+    {
+        bool same = a.chunks().size() == chunks.size() && a.stairs().size() == stairs.size() && a.exits().size() == exits.size();
+        for (std::size_t i = 0; same && i < chunks.size(); ++i)
+        {
+            const CM::Chunk* c = a.FindChunk(chunks[i].cx, chunks[i].cz, chunks[i].band);
+            same = c != nullptr && c->flags == chunks[i].flags && std::memcmp(c->bits, chunks[i].bits, sizeof(c->bits)) == 0;
+        }
+        for (std::size_t i = 0; same && i < stairs.size(); ++i)
+            same = a.stairs()[i].x == stairs[i].x && a.stairs()[i].z == stairs[i].z && a.stairs()[i].yLow == stairs[i].yLow && a.stairs()[i].yHigh == stairs[i].yHigh;
+        for (std::size_t i = 0; same && i < exits.size(); ++i)
+            same = a.exits()[i].x == exits[i].x && a.exits()[i].y == exits[i].y && a.exits()[i].z == exits[i].z && a.exits()[i].kind == exits[i].kind;
+        return same;
+    }
+
+    void TestFileVersions(const std::wstring& tempRoot)
+    {
+        const std::wstring dir = tempRoot + L"\\version_trails", kept = dir + L"\\v1\\local-0.bin";
+        for (const wchar_t* f : { L"local-0.bin", L"local-0.bak", L"local-0.bad", L"local-0.bin.tmp", L"v1\\local-0.bin", L"v1\\local-0.bin.tmp", L"v1" })
+            DeleteFileW((dir + L"\\" + f).c_str());
+        std::string error;
+        std::vector<std::uint8_t> bytes, again;
+        CM::LoadOutcome outcome;
+        Trails100::TrailStore old;
+        for (const int chunks : { 4096, 4097, 16384 })
+        {
+            const CM::TrailStore store = StoreOf(chunks);
+            CM::Serialize(store, "local-0", bytes);
+            const std::string name = std::to_string(chunks) + " chunks";
+            Check(bytes[8] == (chunks > 4096 ? 2 : 1) && bytes.size() <= CM::kMaxFileBytes, "versions: " + name + " are written as version " + std::to_string(bytes[8]));
+            Check(CM::SaveWorld(dir, "local-0", bytes, error), "versions: " + name + " are saved (" + error + ")");
+            CM::LoadWorld(dir, "local-0", outcome);
+            CM::Serialize(outcome.store, "local-0", again);
+            Check(outcome.kind == CM::LoadOutcome::Kind::Loaded && SameContent(outcome.store, store.chunks(), store.stairs(), store.exits()) && again == bytes,
+                "versions: " + name + " survive save and load, the next file is the same");
+            const CM::ParseStatus status = Trails100::Parse(bytes.data(), bytes.size(), "local-0", old, error);
+            Check(chunks > 4096 ? status == CM::ParseStatus::Newer && error == "version 2 (newer mod)" && old.chunks.empty()
+                                : status == CM::ParseStatus::Ok && SameContent(store, old.chunks, old.stairs, old.exits),
+                "versions: 1.0.0 " + std::string(chunks > 4096 ? "leaves the file alone (" + error + ")" : "reads the file"));
+        }
+        DeleteFileW((dir + L"\\local-0.bin").c_str());
+        DeleteFileW((dir + L"\\local-0.bak").c_str());
+        DeleteFileW(kept.c_str());
+
+        // version 1, then three saves in version 2
+        std::vector<std::uint8_t> original;
+        CM::TrailStore store = StoreOf(4096);
+        CM::Serialize(store, "local-0", original);
+        Check(CM::SaveWorld(dir, "local-0", original, error) && !Exists(kept), "versions: a version 1 save keeps no extra copy");
+        for (int i = 0; i < 3; ++i)
+        {
+            store.MarkCell(9000 + i * 32, 9000, 0);
+            CM::Serialize(store, "local-0", bytes);
+            Check(bytes[8] == 2 && CM::SaveWorld(dir, "local-0", bytes, error) && ReadBytes(dir + L"\\local-0.bin") == bytes, "versions: version 2 save " + std::to_string(i + 1));
+        }
+        const std::vector<std::uint8_t> copy = ReadBytes(kept);
+        Check(copy == original && ReadBytes(dir + L"\\local-0.bak")[8] == 2, "versions: after three version 2 saves v1\\local-0.bin is the original");
+        Check(Trails100::Parse(copy.data(), copy.size(), "local-0", old, error) == CM::ParseStatus::Ok && old.chunks.size() == 4096, "versions: and 1.0.0 reads it");
+
+        // The .bin was damaged and put aside: the version 1 file is the .bak.
+        DeleteFileW(kept.c_str());
+        DeleteFileW((dir + L"\\local-0.bin").c_str());
+        WriteBytes(dir + L"\\local-0.bak", original);
+        Check(CM::SaveWorld(dir, "local-0", bytes, error) && ReadBytes(kept) == original, "versions: without a .bin the version 1 .bak is kept");
+
+        // No copy, no version 2 file: "v1" is a file here.
+        DeleteFileW(kept.c_str());
+        RemoveDirectoryW((dir + L"\\v1").c_str());
+        WriteBytes(dir + L"\\v1", { 1 });
+        WriteBytes(dir + L"\\local-0.bin", original);
+        Check(!CM::SaveWorld(dir, "local-0", bytes, error) && ReadBytes(dir + L"\\local-0.bin") == original,
+            "versions: when the copy fails, the version 1 file stays (" + error + ")");
+        DeleteFileW((dir + L"\\v1").c_str());
+        DeleteFileW((dir + L"\\local-0.bin").c_str());
+        DeleteFileW((dir + L"\\local-0.bak").c_str());
+    }
+
+    // Real trail files (a folder given on the command line, only read): the same content as in 1.0.0.
+    void TestRealTrails(const std::string& folder)
+    {
+        std::size_t files = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(folder))
+        {
+            const std::filesystem::path& path = entry.path();
+            if (path.extension() != ".bin" && path.extension() != ".bak")
+                continue;
+            ++files;
+            const std::string key = path.stem().string();
+            const std::vector<std::uint8_t> bytes = ReadBytes(path.wstring());
+            Trails100::TrailStore old;
+            CM::TrailStore now;
+            std::string error;
+            std::vector<std::uint8_t> again;
+            const bool read = Trails100::Parse(bytes.data(), bytes.size(), key, old, error) == CM::ParseStatus::Ok &&
+                CM::Parse(bytes.data(), bytes.size(), key, now, error) == CM::ParseStatus::Ok;
+            CM::Serialize(now, key, again);
+            Check(read && SameContent(now, old.chunks, old.stairs, old.exits) && again == bytes, "real trails: file " + std::to_string(files) + " " + error);
+            std::printf("real trail %zu: %zu bytes, %zu chunks, %zu cells, %zu stairs, %zu exits: same content, same bytes when saved\n", files, bytes.size(),
+                now.chunks().size(), CountCells(now), now.stairs().size(), now.exits().size());
+        }
+        Check(files > 0, "real trails: files found");
     }
 
     // ------------------------------------------------------------------ 9. world key, 10. key resolve
@@ -1274,18 +1396,36 @@ namespace
         std::printf("update (64 samples + raster + sprites, full store of %zu chunks): median %.3f ms, max %.3f ms (21 rounds)\n",
             core.store().chunks().size(), times[10], times.back());
         Check(core.store().chunks().size() == CM::kMaxChunks && times[10] < 3.0, "update: 64 samples and a raster on a full store take < 3 ms (median of 21)");
-        // the save path of an Update: Serialize of the full store (outside the I/O lock, buffer reused)
+        // The save path of an Update: the copy of the full store for the I/O worker. Until 1.0.0 the
+        // Update serialised itself, with the same limit; that runs on the worker now.
         std::vector<std::uint8_t> bytes;
-        std::vector<double> ser;
+        CM::TrailStore copy;
+        std::vector<double> ser, copies;
         for (int round = 0; round < 21; ++round)
         {
             const auto a = std::chrono::steady_clock::now();
-            CM::Serialize(core.store(), "local-0", bytes);
-            ser.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count());
+            copy = core.store();
+            const auto b = std::chrono::steady_clock::now();
+            CM::Serialize(copy, "local-0", bytes);
+            copies.push_back(std::chrono::duration<double, std::milli>(b - a).count());
+            ser.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b).count());
         }
         std::sort(ser.begin(), ser.end());
+        std::sort(copies.begin(), copies.end());
+        std::printf("copy for a save (full store): median %.3f ms, max %.3f ms (21 rounds)\n", copies[10], copies.back());
         std::printf("serialize (full store, %zu bytes): median %.3f ms, max %.3f ms (21 rounds)\n", bytes.size(), ser[10], ser.back());
-        Check(ser[10] < 1.5, "update: serialising a full store for a save takes < 1.5 ms (median of 21)");
+        Check(copies[10] < 1.5, "update: copying a full store for a save takes < 1.5 ms (median of 21)");
+        // a new chunk on a full store looks for the oldest one
+        std::vector<double> evictions;
+        for (int round = 0; round < 21; ++round)
+        {
+            const auto a = std::chrono::steady_clock::now();
+            core.store().MarkCell(-3200 - round * 32, 0, 0);
+            evictions.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count());
+        }
+        std::sort(evictions.begin(), evictions.end());
+        std::printf("a new chunk on a full store: median %.3f ms, max %.3f ms (21 rounds)\n", evictions[10], evictions.back());
+        Check(evictions[10] < 0.5, "update: a new chunk on a full store takes < 0.5 ms (median of 21)");
     }
 
     // ------------------------------------------------------------------ runtime smoke test
@@ -2021,7 +2161,7 @@ namespace
         CM::FormatSaveFailedLine(l, sizeof(l), "local-0", "ReplaceFileW error 5");
         Same(l, "[Minimap] cave map save failed | world=local-0 | reason=ReplaceFileW error 5 | keeping the trail in memory");
         CM::FormatFullLine(l, sizeof(l), "local-0");
-        Same(l, "[Minimap] cave map full | world=local-0 | limit 4096 chunks | oldest evicted");
+        Same(l, "[Minimap] cave map full | world=local-0 | limit 16384 chunks | oldest evicted");
         CM::FormatOffLine(l, sizeof(l), "exception in update (bad_alloc)");
         Same(l, "[Minimap] cave map off | reason=exception in update (bad_alloc)");
         CM::FormatKeyLine(l, sizeof(l), "F9", 0x76);
@@ -2050,9 +2190,9 @@ namespace
 
 int main(int argc, char** argv)
 {
-    if (argc != 3)
+    if (argc != 3 && argc != 4)
     {
-        std::printf("usage: cave_map_test.exe <repo root> <temp folder>\nFAIL: arguments\n");
+        std::printf("usage: cave_map_test.exe <repo root> <temp folder> [folder with trail files]\nFAIL: arguments\n");
         return 1;
     }
     const std::string temp(argv[2]);
@@ -2070,6 +2210,9 @@ int main(int argc, char** argv)
     TestStoreBound();
     TestRaster();
     TestStorage(tempRoot);
+    TestFileVersions(tempRoot);
+    if (argc == 4)
+        TestRealTrails(argv[3]);
     TestWorldKey();
     TestWorldKeyFallback();
     TestNoAllocation();

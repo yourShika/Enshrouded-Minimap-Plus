@@ -29,7 +29,7 @@ namespace MinimapCaveMap
     using MinimapCave::State;
 
     constexpr std::uint32_t kRasterSize = 256;              // texels = metres
-    constexpr std::size_t kMaxChunks = 4096;
+    constexpr std::size_t kMaxChunks = 16384;
     constexpr std::size_t kMaxStairs = 512;
     constexpr std::size_t kMaxExits = 256;
     constexpr std::size_t kHistorySize = 256;               // ~25 s of samples for the entrance search
@@ -139,7 +139,7 @@ namespace MinimapCaveMap
         void BumpIfInWindow(float x, float z);
         void BumpIfChunkInWindow(int cx, int cz);
         // Open-addressing chunk index (linear probing, 2 x kMaxChunks slots of chunk index + 1,
-        // 0 = empty): 32 KB, no allocation after the first use, backward-shift deletion.
+        // 0 = empty): 128 KB, no allocation after the first use, backward-shift deletion.
         std::size_t SlotOf(std::uint64_t key) const;        // the slot holding key, or kIndexSlots
         void IndexInsert(std::uint64_t key, std::uint32_t chunk);
         void IndexErase(std::uint64_t key);
@@ -307,14 +307,17 @@ namespace MinimapCaveMap
 
     // ------------------------------------------------------------------ file format (2.6)
 
-    constexpr std::uint32_t kFileVersion = 1;
+    // Version 2 has the layout of version 1, only more chunks. A trail that fits is still written as
+    // version 1, which 1.0.0 reads; 1.0.0 reports version 2 as a newer mod and leaves the file alone.
+    constexpr std::uint32_t kFileVersion = 2;
+    constexpr std::size_t kMaxChunksV1 = 4096;
     constexpr std::uint32_t kHeaderSize = 64;
     constexpr std::uint32_t kChunkRecord = 136, kStairRecord = 16, kExitRecord = 16;
-    constexpr std::size_t kMaxFileBytes = 2u * 1024u * 1024u;
+    constexpr std::size_t kMaxFileBytes = 4u * 1024u * 1024u;
     std::size_t FileSize(std::size_t chunks, std::size_t stairs, std::size_t exits);
     void Serialize(const TrailStore& store, const std::string& key, std::vector<std::uint8_t>& out);
     enum class ParseStatus : std::uint8_t { Ok, Invalid, Newer };
-    // error: "crc mismatch (stored 0x.., computed 0x..)", "size 1234 (want 5678)", "version 2 (newer mod)", ...
+    // error: "crc mismatch (stored 0x.., computed 0x..)", "size 1234 (want 5678)", "version 3 (newer mod)", ...
     ParseStatus Parse(const std::uint8_t* data, std::size_t size, const std::string& key, TrailStore& out, std::string& error);
 
     // Folder operations (I/O worker; tests call them directly). dir: the cave_trails folder.
@@ -329,6 +332,8 @@ namespace MinimapCaveMap
         TrailStore store;
     };
     void LoadWorld(const std::wstring& dir, const std::string& key, LoadOutcome& out);
+    // Before the first version 2 file of a world: copies its version 1 file to v1\<key>.bin, which is
+    // never overwritten; without that copy nothing is saved.
     // Writes <key>.bin.tmp, flushes, ReplaceFileW (keeps .bak) or MoveFileExW. Creates the folder.
     // When ReplaceFileW fails after it moved <key>.bin to <key>.bak (error 1177), the .tmp is moved
     // to <key>.bin (success), else the .bak back to <key>.bin: a <key>.bin always exists afterwards.
