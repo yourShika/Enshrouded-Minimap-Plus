@@ -17,6 +17,7 @@ namespace MinimapCaveMap
         constexpr float kAirSpeed = 6.0f;                  // m/s up or down: falling or jumping
         constexpr double kSpeedStepMs = 100.0;             // the speed is measured over at least this long
         constexpr double kSmoothMs = 350.0;
+        constexpr std::uint32_t kMaxLevelSize = 1024;      // texels per side of a raster
         constexpr double kPauseMs = 1000.0;                // no frame for this long: start at the new height
 
         // The trail's cover around a walked cell, the products of Rasterize's {90, 217, 255, 217, 90}.
@@ -114,46 +115,41 @@ namespace MinimapCaveMap
             }
         }
 
-        // The floors of one layer into G and B, then the walls next to them where there is no floor.
-        // size is a multiple of 8 (RasterizeLevels).
+        // The floors of one layer into G and B; where there is no floor, the wall of the nearest edge floor
+        // among the texel and its eight neighbours. Eight texels at a time; heights are below 2^13.
+        // size is a multiple of 8 and at most kMaxLevelSize (RasterizeLevels).
         void EncodeFloors(const std::uint16_t* floors, const std::uint16_t* walls, int size, int layer, int refHalf, std::uint8_t* rgba)
         {
             const std::uint16_t none = LevelPlanes::kNone[layer];
-            const std::size_t texels = static_cast<std::size_t>(size) * size;
-            // Eight texels at a time: G = 255 and B = Code(floor - 1) where there is a floor; heights are below 2^13.
+            const auto load = [](const std::uint16_t* p) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)); };
+            const auto nearest = [layer](__m128i a, __m128i b) { return layer == 0 ? _mm_max_epi16(a, b) : _mm_min_epi16(a, b); };
+            const auto select = [](__m128i mask, __m128i yes, __m128i no) { return _mm_or_si128(_mm_and_si128(mask, yes), _mm_andnot_si128(mask, no)); };
             const __m128i empty = _mm_set1_epi16(static_cast<short>(none)), offset = _mm_set1_epi16(static_cast<short>(127 - refHalf));
-            const __m128i low = _mm_set1_epi16(1), high = _mm_set1_epi16(255), green = _mm_set1_epi16(static_cast<short>(kLevelFloor << 8));
-            for (std::size_t i = 0; i < texels; i += 8)
+            const __m128i low = _mm_set1_epi16(1), high = _mm_set1_epi16(255);
+            const __m128i floorClass = _mm_set1_epi16(static_cast<short>(kLevelFloor << 8)), wallClass = _mm_set1_epi16(static_cast<short>(kLevelWall << 8));
+            // The nearest wall of three rows, with a texel without a wall on both sides.
+            std::uint16_t column[kMaxLevelSize + 2];
+            column[0] = column[size + 1] = none;
+            for (int row = 0; row < size; ++row)
             {
-                const __m128i f = _mm_loadu_si128(reinterpret_cast<const __m128i*>(floors + i));
-                const __m128i noFloor = _mm_cmpeq_epi16(f, empty);
-                const __m128i code = _mm_min_epi16(_mm_max_epi16(_mm_add_epi16(f, offset), low), high);
-                const __m128i g = _mm_andnot_si128(noFloor, green), b = _mm_andnot_si128(noFloor, code);
-                __m128i* const out = reinterpret_cast<__m128i*>(rgba + i * 4);
-                _mm_storeu_si128(out, _mm_or_si128(_mm_loadu_si128(out), _mm_unpacklo_epi16(g, b)));
-                _mm_storeu_si128(out + 1, _mm_or_si128(_mm_loadu_si128(out + 1), _mm_unpackhi_epi16(g, b)));
-            }
-            for (std::size_t block = 0; block < texels; block += 8)
-            {
-                const __m128i w = _mm_loadu_si128(reinterpret_cast<const __m128i*>(walls + block));
-                if (_mm_movemask_epi8(_mm_cmpeq_epi16(w, empty)) == 0xFFFF)
-                    continue;
-                for (std::size_t i = block; i < block + 8; ++i)
+                const std::uint16_t* const floor = floors + static_cast<std::size_t>(row) * size;
+                const std::uint16_t* const wall = walls + static_cast<std::size_t>(row) * size;
+                const std::uint16_t* const above = row > 0 ? wall - size : wall;
+                const std::uint16_t* const below = row + 1 < size ? wall + size : wall;
+                for (int col = 0; col < size; col += 8)
+                    _mm_storeu_si128(reinterpret_cast<__m128i*>(column + 1 + col), nearest(load(wall + col), nearest(load(above + col), load(below + col))));
+                std::uint8_t* const line = rgba + static_cast<std::size_t>(row) * size * 4;
+                for (int col = 0; col < size; col += 8)
                 {
-                    if (walls[i] == none)
-                        continue;
-                    const std::uint8_t code = Code(walls[i] - 1, refHalf);
-                    const int row = static_cast<int>(i / size), col = static_cast<int>(i % size);
-                    for (int r = (std::max)(row - 1, 0); r <= (std::min)(row + 1, size - 1); ++r)
-                        for (int c = (std::max)(col - 1, 0); c <= (std::min)(col + 1, size - 1); ++c)
-                        {
-                            std::uint8_t* t = rgba + (static_cast<std::size_t>(r) * size + c) * 4;
-                            if (t[1] == 0 || (t[1] == kLevelWall && Nearer(layer, code, t[2])))
-                            {
-                                t[1] = kLevelWall;
-                                t[2] = code;
-                            }
-                        }
+                    const __m128i f = load(floor + col), w = nearest(load(column + 1 + col), nearest(load(column + col), load(column + 2 + col)));
+                    const __m128i noFloor = _mm_cmpeq_epi16(f, empty), height = select(noFloor, w, f);
+                    const __m128i nothing = _mm_cmpeq_epi16(height, empty);
+                    // G in the upper byte, B = Code(height - 1)
+                    const __m128i g = _mm_andnot_si128(nothing, select(noFloor, wallClass, floorClass));
+                    const __m128i b = _mm_andnot_si128(nothing, _mm_min_epi16(_mm_max_epi16(_mm_adds_epi16(height, offset), low), high));
+                    __m128i* const out = reinterpret_cast<__m128i*>(line + static_cast<std::size_t>(col) * 4);
+                    _mm_storeu_si128(out, _mm_or_si128(_mm_loadu_si128(out), _mm_unpacklo_epi16(g, b)));
+                    _mm_storeu_si128(out + 1, _mm_or_si128(_mm_loadu_si128(out + 1), _mm_unpackhi_epi16(g, b)));
                 }
             }
         }
@@ -192,7 +188,7 @@ namespace MinimapCaveMap
         std::uint16_t* planes)
     {
         const std::uint32_t size = window.size;
-        if (rgba == nullptr || planes == nullptr || size < 8 || size > 1024 || size % 8 != 0)
+        if (rgba == nullptr || planes == nullptr || size < 8 || size > kMaxLevelSize || size % 8 != 0)
             return 0;
         const std::size_t texels = static_cast<std::size_t>(size) * size;
         std::memset(rgba, 0, texels * 4 * kLevelLayers);

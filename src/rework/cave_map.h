@@ -286,11 +286,11 @@ namespace MinimapCaveMap
     };
 
     // Of every cell of a window the nearest floor at or below a reference height ([0], 0 = none) and
-    // the nearest one above it ([1], 0xFFFF = none), as height in 0.5 m units + 1. The floors at a rock
+    // the nearest one above it ([1], 0x7FFF = none), as height in 0.5 m units + 1. The floors at a rock
     // wall once more by themselves: a wall must not vanish because its floor is not the nearest one.
     struct LevelPlanes
     {
-        static constexpr std::uint16_t kNone[2] = { 0, 0xFFFF };
+        static constexpr std::uint16_t kNone[2] = { 0, 0x7FFF };   // farther away than any floor, also signed
         std::uint16_t* floor[2] = {};                       // size * size values each
         std::uint16_t* wall[2] = {};
     };

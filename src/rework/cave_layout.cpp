@@ -253,68 +253,110 @@ namespace MinimapCaveLayout
         return out;
     }
 
+    namespace
+    {
+        // The heights + 1 of eight neighbouring cells of a strand. nibbles: their 4-bit steps, the first one
+        // leads from `before` to the first cell.
+        inline __m128i EightValues(std::uint32_t nibbles, std::int32_t before)
+        {
+            const __m128i bytes = _mm_cvtsi32_si128(static_cast<int>(nibbles)), low = _mm_set1_epi8(15);
+            const __m128i steps = _mm_unpacklo_epi8(_mm_and_si128(bytes, low), _mm_and_si128(_mm_srli_epi16(bytes, 4), low));
+            __m128i sum = _mm_srai_epi16(_mm_unpacklo_epi8(_mm_setzero_si128(), _mm_slli_epi16(steps, 4)), 12);   // with sign
+            sum = _mm_add_epi16(sum, _mm_slli_si128(sum, 2));
+            sum = _mm_add_epi16(sum, _mm_slli_si128(sum, 4));
+            sum = _mm_add_epi16(sum, _mm_slli_si128(sum, 8));
+            return _mm_add_epi16(sum, _mm_set1_epi16(static_cast<short>(before + 1)));
+        }
+
+        // One row of LevelPlanes with room for a whole chunk on both sides of the window.
+        struct LevelRow
+        {
+            static constexpr std::int64_t kMargin = 40;     // a strand is at most 32 cells, written in eights
+            std::uint16_t floor[2][kMaxLevelWindow + 2 * kMargin];
+            std::uint16_t wall[2][kMaxLevelWindow + 2 * kMargin];
+        };
+    }
+
     bool Reader::FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::LevelPlanes& planes,
         const std::uint64_t* nearTiles) const
     {
-        const std::int32_t size = static_cast<std::int32_t>(window.size);
-        if (window.size == 0 || window.size > kMaxFillSize || !std::isfinite(window.floorY) ||
+        const std::int64_t size = window.size;
+        if (window.size == 0 || window.size > kMaxLevelWindow || !std::isfinite(window.floorY) ||
             (nearTiles != nullptr && window.size > kNearTiles * kNearTile))
             return false;
-        const std::size_t texels = static_cast<std::size_t>(size) * size;
-        for (int side = 0; side < 2; ++side)
-        {
-            std::fill(planes.floor[side], planes.floor[side] + texels, MinimapCaveMap::LevelPlanes::kNone[side]);
-            std::fill(planes.wall[side], planes.wall[side] + texels, MinimapCaveMap::LevelPlanes::kNone[side]);
-        }
-        const std::int64_t world = static_cast<std::int64_t>(m_header.chunksPerAxis) * 32;
-        const std::int64_t west = window.westX, north = window.northZ;
-        const std::int64_t x0 = (std::max)(west, std::int64_t{ 0 }), x1 = (std::min)(west + size, world);
-        const std::int64_t z0 = (std::max)(north - size, std::int64_t{ 0 }), z1 = (std::min)(north, world);
-        if (m_data == nullptr || x0 >= x1 || z0 >= z1)
-            return false;
+        using MinimapCaveMap::LevelPlanes;
         // The planes hold height + 1; `last` is the highest value at or below the reference.
-        const std::uint32_t last = static_cast<std::uint32_t>((std::min)((std::max)(std::floor(window.floorY * 2.0f), -1.0f), 8191.0f) + 1.0f);
-        const std::int32_t firstBand = NearFirstBand(window.floorY);
+        const __m128i last = _mm_set1_epi16(static_cast<short>((std::min)((std::max)(std::floor(window.floorY * 2.0f), -1.0f), 8191.0f) + 1.0f));
+        const __m128i lanes = _mm_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7), edgeBits = _mm_setr_epi16(1, 2, 4, 8, 16, 32, 64, 128);
+        const __m128i noneAbove = _mm_set1_epi16(static_cast<short>(LevelPlanes::kNone[1]));
+        static_assert(LevelPlanes::kNone[0] == 0, "a masked value is no floor below");
+        // Floors are below band 2048: beyond that every one is in the first or the last band anyway.
+        const std::int32_t firstBand = (std::min)((std::max)(NearFirstBand(window.floorY), -4096), 4096);
+        const std::int64_t west = window.westX;
         bool any = false;
-        for (std::int64_t cz = z0 >> 5; cz <= (z1 - 1) >> 5; ++cz)
-            for (std::int64_t cx = x0 >> 5; cx <= (x1 - 1) >> 5; ++cx)
+        LevelRow line;
+        for (std::int64_t row = 0; row < size; ++row)
+        {
+            for (int side = 0; side < 2; ++side)
             {
-                const std::uint8_t* c = Chunk(static_cast<std::int32_t>(cx), static_cast<std::int32_t>(cz));
+                std::fill(line.floor[side], line.floor[side] + size + 2 * LevelRow::kMargin, LevelPlanes::kNone[side]);
+                std::fill(line.wall[side], line.wall[side] + size + 2 * LevelRow::kMargin, LevelPlanes::kNone[side]);
+            }
+            const std::uint64_t* const tiles = nearTiles != nullptr ? nearTiles + (row / kNearTile) * kNearTiles : nullptr;
+            const std::int64_t z = static_cast<std::int64_t>(window.northZ) - 1 - row;
+            for (std::int64_t cx = west >> 5; cx <= (west + size - 1) >> 5; ++cx)
+            {
+                const std::uint8_t* const c = Chunk(static_cast<std::int32_t>(cx), static_cast<std::int32_t>(z >> 5));
                 if (c == nullptr)
                     continue;
-                const std::int64_t baseX = cx << 5, baseZ = cz << 5;
-                for (std::int64_t r = (std::max)(z0 - baseZ, std::int64_t{ 0 }); r < (std::min)(z1 - baseZ, std::int64_t{ 32 }); ++r)
+                const std::uint8_t* const rows = c + 8 + 2 * (z & 31);
+                const std::uint8_t* const end = c + kChunkHeadBytes + Rd16(rows + 2);
+                Strand s;
+                for (const std::uint8_t* p = c + kChunkHeadBytes + Rd16(rows); p < end && ParseStrand(p, end, s); p += s.bytes)
                 {
-                    const std::int64_t row = north - 1 - (baseZ + r);
-                    const std::uint64_t* const tiles = nearTiles != nullptr ? nearTiles + (row / kNearTile) * kNearTiles : nullptr;
-                    ForRow(c, static_cast<std::uint32_t>(r), [&](std::uint32_t x, std::uint32_t h, bool edge) {
-                        const std::int64_t col = baseX + x - west;
-                        if (col < 0 || col >= size)
-                            return;
+                    std::uint8_t steps[20] = {};            // one byte of 0 steps, then the strand's: nibble k + 1 leads to cell k
+                    std::memcpy(steps + 1, s.deltas, s.len / 2);
+                    std::int32_t before = static_cast<std::int32_t>(s.h0);
+                    for (std::uint32_t k = 0; k < s.len; k += 8)
+                    {
+                        const std::uint32_t nibbles = (Rd32(steps + k / 2) >> 4) | (static_cast<std::uint32_t>(steps[k / 2 + 4]) << 28);
+                        const __m128i values = EightValues(nibbles, before);
+                        before = _mm_extract_epi16(values, 7) - 1;
+                        const std::int64_t col = (cx << 5) - west + s.x0 + k;
+                        __m128i shown = _mm_cmplt_epi16(lanes, _mm_set1_epi16(static_cast<short>(s.len - k)));
                         if (tiles != nullptr)
                         {
-                            const std::int32_t bit = (std::min)((std::max)(static_cast<std::int32_t>(h >> 2) - firstBand, 0), 63);
-                            if (((tiles[col / kNearTile] >> bit) & 1u) == 0)
-                                return;
+                            // the band of every cell, as MarkNearTiles counts them
+                            const __m128i bands = _mm_sub_epi16(_mm_srli_epi16(_mm_sub_epi16(values, _mm_set1_epi16(1)), 2), _mm_set1_epi16(static_cast<short>(firstBand)));
+                            alignas(16) std::uint16_t band[8], isNear[8] = {};
+                            _mm_store_si128(reinterpret_cast<__m128i*>(band), _mm_min_epi16(_mm_max_epi16(bands, _mm_setzero_si128()), _mm_set1_epi16(63)));
+                            const int first = static_cast<int>((std::max)(-col, std::int64_t{ 0 })), count = static_cast<int>((std::min)(size - col, std::int64_t{ 8 }));
+                            for (int i = first; i < count; ++i)
+                                isNear[i] = static_cast<std::uint16_t>(0u - ((tiles[(col + i) / kNearTile] >> band[i]) & 1u));
+                            shown = _mm_and_si128(shown, _mm_load_si128(reinterpret_cast<const __m128i*>(isNear)));
                         }
-                        const std::int64_t i = row * size + col;
-                        const std::uint16_t value = static_cast<std::uint16_t>(h + 1);
-                        any = true;
-                        if (value <= last)
-                        {
-                            planes.floor[0][i] = (std::max)(planes.floor[0][i], value);
-                            if (edge)
-                                planes.wall[0][i] = (std::max)(planes.wall[0][i], value);
-                        }
-                        else
-                        {
-                            planes.floor[1][i] = (std::min)(planes.floor[1][i], value);
-                            if (edge)
-                                planes.wall[1][i] = (std::min)(planes.wall[1][i], value);
-                        }
-                    });
+                        const __m128i over = _mm_cmpgt_epi16(values, last);
+                        const auto merge = [&](std::uint16_t (&target)[2][kMaxLevelWindow + 2 * LevelRow::kMargin], __m128i cells) {
+                            __m128i* const low = reinterpret_cast<__m128i*>(target[0] + LevelRow::kMargin + col);
+                            __m128i* const high = reinterpret_cast<__m128i*>(target[1] + LevelRow::kMargin + col);
+                            const __m128i below = _mm_andnot_si128(over, cells), above = _mm_and_si128(over, cells);
+                            _mm_storeu_si128(low, _mm_max_epi16(_mm_loadu_si128(low), _mm_and_si128(below, values)));
+                            _mm_storeu_si128(high, _mm_min_epi16(_mm_loadu_si128(high), _mm_or_si128(_mm_and_si128(above, values), _mm_andnot_si128(above, noneAbove))));
+                        };
+                        merge(line.floor, shown);
+                        if (s.edges != nullptr)
+                            merge(line.wall, _mm_and_si128(shown, _mm_cmpeq_epi16(_mm_and_si128(_mm_set1_epi16(s.edges[k / 8]), edgeBits), edgeBits)));
+                    }
                 }
             }
+            for (int side = 0; side < 2; ++side)
+            {
+                const std::uint16_t* const floor = line.floor[side] + LevelRow::kMargin;
+                any = any || std::any_of(floor, floor + size, [side](std::uint16_t v) { return v != LevelPlanes::kNone[side]; });
+                std::copy(floor, floor + size, planes.floor[side] + row * size);
+                std::copy(line.wall[side] + LevelRow::kMargin, line.wall[side] + LevelRow::kMargin + size, planes.wall[side] + row * size);
+            }
+        }
         return any;
     }
 

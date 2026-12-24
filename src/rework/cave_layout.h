@@ -85,6 +85,7 @@ namespace MinimapCaveLayout
     // most this far from it continues the passage (kContinueValue) instead of ending it.
     constexpr std::uint32_t kContinueStep = 4;
     constexpr std::uint32_t kMaxFillSize = 4096;            // window size limit of Fill (texels per side)
+    constexpr std::uint32_t kMaxLevelWindow = 1024;         // the same for FillLevels
 
     // The band floorY +- floorHalf in 0.5 m units, both ends inclusive (lo = ceil, hi = floor, clamped
     // to 0..8191). false (lo > hi) when it is empty, NaN or outside 0..4095.5 m.
@@ -134,7 +135,7 @@ namespace MinimapCaveLayout
         // cell at most 3 m away. known is set. No allocation.
         MinimapCaveMap::PlanEvidence Probe(float x, float y, float z) const;
 
-        // MinimapCaveMap::CaveUnderlay::FillLevels for a window of size 1..kMaxFillSize; nearTiles (see
+        // MinimapCaveMap::CaveUnderlay::FillLevels for a window of size 1..kMaxLevelWindow; nearTiles (see
         // MarkNearTiles): only the floors near the trail. Returns true when there is any.
         bool FillLevels(const MinimapCaveMap::RasterWindow& window, const MinimapCaveMap::LevelPlanes& planes,
             const std::uint64_t* nearTiles = nullptr) const;
