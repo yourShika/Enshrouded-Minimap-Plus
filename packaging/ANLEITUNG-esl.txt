@@ -6,6 +6,12 @@ Eine Minimap direkt im Spielbild: Pergamentkarte, Nebel, Symbole der Weltkarte,
 dein markierter Punkt und eine Höhlenansicht. Mitspieler und Server brauchen
 nichts zu installieren.
 
+Du brauchst
+- Windows 10 oder 11 und die Steam-Version von Enshrouded.
+- Den Enshrouded Launcher und den Enshrouded Modloader. Den Modloader
+  installierst du zuerst, auf demselben Weg wie dieses Paket.
+- Microsoft Visual C++ 2015-2022 Redistributable (x64), meist schon vorhanden.
+
 Installieren
 1. Enshrouded beenden.
 2. Den Enshrouded Launcher öffnen.
@@ -14,8 +20,15 @@ Installieren
 
 Hattest du die Minimap schon mit Shroudtopia benutzt? Der Launcher übernimmt
 deine Einstellungen und deine Höhlenwege. Die alten Dateien bleiben liegen.
-Es darf immer nur eine Minimap laufen. Ist die alte Version noch aktiv, zeigt
-der Launcher einen Konflikt.
+Es darf immer nur eine Minimap laufen. Lädt Shroudtopia die alte noch, startet
+die neue nicht, und der Launcher zeigt das an. So löst du es:
+1. Im Launcher die Seite "Andere Loader" öffnen.
+2. Auf "Shroudtopia ausschalten" klicken und bestätigen.
+Damit sind auch alle anderen Mods aus, die Shroudtopia lädt. Auf derselben Seite
+nimmst du das mit "Änderung zurücknehmen" wieder zurück.
+
+Das Menü auf F9 gehört nicht mehr zur Minimap. Aktualisiere den Mod, der es
+benutzt, ebenfalls auf Version 2.0.0.
 
 Tasten
   F10 oder * (Ziffernblock)   Minimap ein und aus
@@ -28,8 +41,13 @@ Im Launcher bei der Minimap auf "Einstellungen". Fast alles wirkt sofort.
 
 Höhlen
 In einer Höhle zeigt die Karte alle Etagen gleichzeitig: deine hell, die anderen
-dunkler. Unter freiem Himmel kommt die normale Karte nach höchstens 2 Sekunden
-zurück. Der Test im Spiel ist für diese Version noch offen.
+dunkler. Draußen auf offenem Gelände kommt die normale Karte nach höchstens
+2 Sekunden zurück. An zwei Stellen dauert es länger:
+- am Hang direkt neben dem Höhleneingang etwa 4 bis 5 Sekunden,
+- in Schluchten und offenen Ruinen, die tiefer als das Gelände ringsum liegen,
+  etwa 10 Sekunden, und nur, wenn du dabei läufst.
+Mit F7 wechselst du dort sofort zur Oberfläche.
+Der Test im Spiel ist für diese Version noch offen.
 
 Entfernen
 Im Launcher bei der Minimap auf "Entfernen". Spielstände werden nie verändert.

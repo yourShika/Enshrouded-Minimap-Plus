@@ -3,7 +3,7 @@
 **An in-game minimap for Enshrouded with a parchment map, live fog of war, world-map markers and a cave map that draws the floor plan of the cave you are in.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Enshrouded build](https://img.shields.io/badge/Enshrouded-build%2027234833-c49a5a.svg)](#requirements)
+[![Enshrouded build](https://img.shields.io/badge/Enshrouded-build%2027410447-c49a5a.svg)](#requirements)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d6.svg)](#requirements)
 [![Loader](https://img.shields.io/badge/loader-Shroudtopia%200.1.1%20or%20Enshrouded%20Modloader-6b8e23.svg)](#requirements)
 [![Release](https://img.shields.io/badge/release-v2.0.0-informational.svg)](RELEASE_NOTES.md)
@@ -58,7 +58,8 @@ adds the "Pergament" map style, live markers, HDR10 support and a full cave map.
 
 - In a cave (after about 2 s) and in the Hollow Halls (at once) the minimap switches to a cave
   view: dark rock, the floor plan as dim parchment with ink walls, and the paths you have walked. Back
-  under the open sky the surface map returns within 2 s.
+  on open ground the surface map returns within 2 s; next to a cave mouth and in gorges it takes
+  longer (see [docs/cave-map.md](docs/cave-map.md) 1.2).
 - All levels show at once: yours is bright, the others get darker the farther they are above or below
   you. Gold chevrons mark stairs, ladders and shafts; a ring marks where you came in.
 - The trail is saved per world, so the map grows each time you explore.
@@ -76,9 +77,10 @@ and shaders as in the game, with test positions); the first picture is a screens
 ## Requirements
 
 - Windows 10 or 11, 64-bit, and the Steam version of **Enshrouded**.
-- Tested in the game on Steam build **27234833** (and before that on 27093864). The hooks are
-  checked against the game's code when the game starts; features that do not match a build switch
-  themselves off instead of crashing (see [Compatibility](#compatibility-and-game-updates)).
+- Made for Steam build **27410447**: the offline tests pass, the test in the game is still open for
+  2.0.0. Version 1.0.0 was tested in the game on 27234833 and 27093864. The hooks are checked
+  against the game's code when the game starts; features that do not match a build switch themselves
+  off instead of crashing (see [Compatibility](#compatibility-and-game-updates)).
 - One mod loader: the **Enshrouded Modloader** (the `-esl.zip` package, installed with its
   launcher), or the **Shroudtopia mod loader** installed in the game folder, from
   [github.com/s0t7x/shroudtopia/releases](https://github.com/s0t7x/shroudtopia/releases); tested
@@ -94,7 +96,9 @@ and shaders as in the game, with test positions); the first picture is a screens
 **Enshrouded Modloader:** open its launcher, choose "Paket installieren" and pick
 `Enshrouded-Minimap-Plus-v2.0.0-esl.zip` (do not extract it). Settings and cave trails of a
 Shroudtopia installation are taken over; the old files stay where they are. Only one copy of the
-minimap runs at a time, whatever loader starts it.
+minimap runs at a time, whatever loader starts it. While Shroudtopia still loads the old copy, the new
+one does not start: open "Andere Loader" in the launcher and choose "Shroudtopia ausschalten" (this
+turns off every Shroudtopia mod and can be undone there).
 
 **Shroudtopia:**
 
@@ -467,7 +471,9 @@ entpacken). Einstellungen und Höhlenwege aus Shroudtopia werden übernommen, di
 **Höhlenmodus.** In einer Höhle (nach etwa 2 Sekunden) und in den Hallen der Erloschenen (sofort)
 zeigt die Minimap den Grundriss der Höhle und die Wege, die du gelaufen bist. Alle Etagen sind
 gleichzeitig zu sehen: deine hell, die anderen dunkler (`cave_levels`: `"all"` oder `"current"`).
-Unter freiem Himmel kommt die normale Karte nach höchstens 2 Sekunden zurück.
+Draußen auf offenem Gelände kommt die normale Karte nach höchstens 2 Sekunden zurück. Am Hang direkt
+neben dem Höhleneingang dauert es etwa 4 bis 5 Sekunden, in Schluchten und offenen Ruinen unter der
+Höhe des Geländes etwa 10 Sekunden, und nur, wenn du läufst. `F7` wechselt sofort zur Oberfläche.
 Goldene Pfeile zeigen Treppen und Schächte, ein Ring den Eingang. Die Spur wird pro Welt in
 `mods\minimap_mod\cave_trails` gespeichert; Datei löschen = Höhlenkarte dieser Welt zurücksetzen.
 `cave_layout` in `shroudtopia.json`: `"full"` (ganzer Grundriss), `"near"` (nur etwa 24 m um
