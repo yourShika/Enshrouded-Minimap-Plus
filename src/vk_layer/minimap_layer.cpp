@@ -169,7 +169,9 @@ namespace
     std::vector<KnownSwapchain> g_swapchains;
 
     bool g_isGame = false;
+    std::uint32_t g_recordVersion = 0;       // ++ when g_devices or g_swapchains change
     bool g_modResolved = false;
+    bool g_modResolving = false;             // one thread is delivering the earlier records
     DWORD g_lastModLookupTick = 0;
     OnPresentFn g_onPresent = nullptr;
     OnSwapchainFn g_onSwapchain = nullptr;
@@ -187,39 +189,64 @@ namespace
         return found != g_devices.end() ? &found->second : nullptr;
     }
 
-    // Looks the mod up lazily: Shroudtopia may load it after the device exists.
-    void ResolveModLocked()
+    // Looks the mod up lazily (it may load after the device exists), at most once a second, and gives
+    // it every device and swapchain created before. Call it without g_mutex: the mod takes its own
+    // locks. The callbacks become visible to the other threads only after the mod has the newest
+    // records, so an old record can never overwrite a newer one.
+    void ResolveMod()
     {
-        if (!g_isGame || g_modResolved)
-            return;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            const DWORD now = GetTickCount();
+            if (!g_isGame || g_modResolved || g_modResolving || (g_lastModLookupTick != 0 && now - g_lastModLookupTick < 1000))
+                return;
+            g_lastModLookupTick = now;
+            g_modResolving = true;
+        }
 
-        const DWORD now = GetTickCount();
-        if (g_lastModLookupTick != 0 && now - g_lastModLookupTick < 1000)
-            return;
-        g_lastModLookupTick = now;
-
-        HMODULE mod = GetModuleHandleW(L"minimap_mod.dll");
-        if (mod == nullptr)
-            return;
-
-        auto onPresent = reinterpret_cast<OnPresentFn>(GetProcAddress(mod, "EmbervaleMinimap_OnPresent"));
-        auto onSwapchain = reinterpret_cast<OnSwapchainFn>(GetProcAddress(mod, "EmbervaleMinimap_OnSwapchain"));
-        auto onImages = reinterpret_cast<OnSwapchainImagesFn>(GetProcAddress(mod, "EmbervaleMinimap_OnSwapchainImages"));
+        const HMODULE mod = GetModuleHandleW(L"minimap_mod.dll");
+        const auto find = [mod](const char* name) { return mod != nullptr ? GetProcAddress(mod, name) : nullptr; };
+        const auto onPresent = reinterpret_cast<OnPresentFn>(find("EmbervaleMinimap_OnPresent"));
+        const auto onSwapchain = reinterpret_cast<OnSwapchainFn>(find("EmbervaleMinimap_OnSwapchain"));
+        const auto onImages = reinterpret_cast<OnSwapchainImagesFn>(find("EmbervaleMinimap_OnSwapchainImages"));
+        const auto onDevice = reinterpret_cast<OnDeviceFn>(find("EmbervaleMinimap_OnDevice"));
         if (onPresent == nullptr || onSwapchain == nullptr || onImages == nullptr)
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            g_modResolving = false;
             return;
+        }
 
-        g_onPresent = onPresent;
-        g_onSwapchain = onSwapchain;
-        g_onSwapchainImages = onImages;
-        g_onDevice = reinterpret_cast<OnDeviceFn>(GetProcAddress(mod, "EmbervaleMinimap_OnDevice"));
-        g_modResolved = true;
-
-        if (g_onDevice != nullptr)
-            for (const auto& entry : g_devices)
-                if (entry.second.hasMemoryProperties)
-                    g_onDevice(entry.second.device, &entry.second.memoryProperties, sizeof(MemoryProperties));
-        for (const KnownSwapchain& known : g_swapchains)
-            g_onSwapchain(known.device, &known.info, known.swapchain);
+        bool delivered = false;
+        std::uint32_t version = 0;
+        for (;;)
+        {
+            std::vector<DeviceData> devices;
+            std::vector<KnownSwapchain> swapchains;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                if (delivered && version == g_recordVersion)
+                {
+                    g_onPresent = onPresent;
+                    g_onSwapchain = onSwapchain;
+                    g_onSwapchainImages = onImages;
+                    g_onDevice = onDevice;
+                    g_modResolved = true;
+                    g_modResolving = false;
+                    return;
+                }
+                version = g_recordVersion;
+                for (const auto& entry : g_devices)
+                    devices.push_back(entry.second);
+                swapchains = g_swapchains;
+            }
+            for (const DeviceData& data : devices)
+                if (onDevice != nullptr && data.hasMemoryProperties)
+                    onDevice(data.device, &data.memoryProperties, sizeof(MemoryProperties));
+            for (const KnownSwapchain& known : swapchains)
+                onSwapchain(known.device, &known.info, known.swapchain);
+            delivered = true;
+        }
     }
 
     template <typename T>
@@ -330,11 +357,13 @@ namespace
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             g_devices[DispatchKey(*device)] = data;
-            ResolveModLocked();
+            ++g_recordVersion;
             notify = data.hasMemoryProperties ? g_onDevice : nullptr;
         }
         if (notify != nullptr)
             notify(data.device, &data.memoryProperties, sizeof(MemoryProperties));
+        else
+            ResolveMod();
         return result;
     }
 
@@ -405,11 +434,13 @@ namespace
             for (auto it = g_swapchains.begin(); it != g_swapchains.end();)
                 it = (it->swapchain == old || it->swapchain == known.swapchain) ? g_swapchains.erase(it) : it + 1;
             g_swapchains.push_back(known);
-            ResolveModLocked();
+            ++g_recordVersion;
             notify = g_onSwapchain;
         }
         if (notify != nullptr)
             notify(device, &known.info, known.swapchain);
+        else
+            ResolveMod();
         return result;
     }
 
@@ -438,6 +469,7 @@ namespace
         OnPresentFn onPresent = nullptr;
         void* device = nullptr;
         std::uint32_t family = 0;
+        ResolveMod();
         {
             std::lock_guard<std::mutex> lock(g_mutex);
             if (DeviceData* data = FindDeviceLocked(queue))
@@ -448,7 +480,6 @@ namespace
             auto found = g_queueFamilies.find(queue);
             if (found != g_queueFamilies.end())
                 family = found->second;
-            ResolveModLocked();
             onPresent = g_onPresent;
         }
         if (next == nullptr)
