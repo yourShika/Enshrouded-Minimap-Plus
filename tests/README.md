@@ -174,7 +174,7 @@ renderer build and submit on a real GPU, with offscreen images. `layer_test` che
 the layer passes to the mod:
 
 ```powershell
-cl /nologo /O2 /EHa /W3 /std:c++17 /DUNICODE /D_UNICODE /I src /I tools /I include tests\present_gpu_test.cpp src\rework\live_fog.cpp src\rework\live_map_markers.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\map_layers.cpp src\rework\gpu_minimap.cpp src\rework\cave_detect.cpp src\rework\cave_map.cpp src\rework\cave_layout.cpp user32.lib /Fe:build\tests\present_gpu_test.exe
+cl /nologo /O2 /EHa /W3 /std:c++17 /DUNICODE /D_UNICODE /I src /I tools /I include tests\present_gpu_test.cpp src\rework\live_fog.cpp src\rework\live_map_markers.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\cave_worlds.cpp src\rework\map_layers.cpp src\rework\gpu_minimap.cpp src\rework\cave_detect.cpp src\rework\cave_map.cpp src\rework\cave_layout.cpp user32.lib /Fe:build\tests\present_gpu_test.exe
 .\build\tests\present_gpu_test.exe assets build\present_gpu
 cl /nologo /EHsc /W4 /std:c++17 /LD /DLAYER_TEST_MOD tests\layer_test.cpp /Fe:build\layer_test\minimap_mod.dll
 cl /nologo /EHsc /W4 /std:c++17 tests\layer_test.cpp /Fe:build\layer_test\layer_test.exe

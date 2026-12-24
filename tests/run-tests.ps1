@@ -56,7 +56,7 @@ $tests = @(
 )
 $gpuTests = @(
   @{ Name = "gpu_offscreen_test"; Folder = "tools"; Sources = @("gpu_minimap", "cave_layout") + $cave; BuildOnly = $true },
-  @{ Name = "present_gpu_test"; Sources = @("live_fog", "live_map_markers", "live_waypoint", "live_altars", "gpu_minimap", "cave_layout") + $cave;
+  @{ Name = "present_gpu_test"; Sources = @("live_fog", "live_map_markers", "live_waypoint", "live_altars", "cave_worlds", "gpu_minimap", "cave_layout") + $cave;
     Options = @("/EHa", "/W3", "/DUNICODE", "/D_UNICODE", "user32.lib") + $versionDefines; BuildOnly = $true }
 )
 if ($Only.Count) {
