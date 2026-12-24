@@ -83,19 +83,19 @@ plan" is never evidence for the surface.
 | surface view | in a Hollow Hall | cave at once | `hall` |
 | surface view | 6 s deeper than 8 m; on a mapped cave floor each second counts fourfold (1.5 s). Sky takes it away twice as fast | cave | `deep`, `mapped` |
 | cave view | 1.3 s of sky. Rock takes it away twice as fast | surface | `sky` |
-| cave view | 4 s of sky under terrain height with a mapped cave floor within 3 m (or without a plan): maybe a lit gap in a cave | surface | `sky near rock` |
+| cave view | 4 s of sky under terrain height with a mapped cave floor within 3 m (or without a plan): maybe a lit gap in a cave. 5 s after two switches in the last 30 s | surface | `sky near rock` |
 | cave view | 10 s of "neither" and 15 m walked, no rock in between | surface | `walked out` |
 | any | a jump (teleport), or more than 15 m moved between two samples: judged by the landing place alone | at once: from the surface view to the cave when it is deeper than 20 m, on a mapped floor or a hall; from the cave view to the surface when it is sky, or neither sky nor rock and not within 3 m of a mapped cave floor (a dug base) | `jump` |
-| any | two switches in the last 30 s | the next exit needs 5 s of sky | - |
 | any | samples that are neither sky nor rock | take a fifth of their time off the collected evidence, so short spells minutes apart never add up | - |
 | any | a pause (menu, position lost), no terrain | adds nothing and restarts nothing | - |
 | any | session end (world change, Deactivate, Unload) | surface, evidence cleared | - |
 | forced Surface/Cave | a jump; a session end | mode Auto (the auto view is shown) | `mode=auto` line |
 
-A sample counts at most 250 ms. The constants are at the top of `cave_map.cpp`. A real exit is drawn
+A sample counts at most 250 ms. The constants are at the top of `cave_map.cpp`. An exit onto open ground is drawn
 at most 1.9 s after the last step in the cave: 1.3 s of evidence, one sample (0.1 s) and one Update
-(0.5 s). Before 2.0.0 two timers ran on top of the detector's own delays, and every pause started
-them again. `cave_map_test` runs both rules over the same traces (seconds until the view follows):
+(0.5 s). That holds for every exit, also the second one within seconds. Before 2.0.0 two timers ran
+on top of the detector's own delays, and every pause started them again. `cave_map_test` runs both
+rules over the same traces (seconds until the view follows):
 
 | Trace | 1.0.0 | 2.0.0 |
 |---|---|---|
@@ -111,10 +111,18 @@ them again. `cave_map_test` runs both rules over the same traces (seconds until 
 | a gorge floor after a cave | never | 9.9 |
 | a lit gap in a cave, 3 s | stays | stays |
 | standing in a lit gap in a cave, 8 s | stays | flips after 3.9 |
-| 2 s in the open, 2 s deep, again and again | stays | 4 flips, then stays |
+| 2 s in the open, 2 s deep, again and again | stays | flips every time |
 
-The last two lines are the price of the short exit; two flips within 30 s raise the hold to 5 s. A
-replay of the in-game log of 2026-12-05 is a unit test too: 22 switches instead of 14, as short visits
+The last two lines are the price of the short exit: 1.3 s in the open and 1.5 s on a mapped floor
+always switch. Only next to mapped rock, where the sky proves less, two switches within 30 s raise the
+4 s to 5 s.
+
+**Limit.** The depth comes from terrain cells of 8 m, and the lowest cell around counts. A gorge or a
+ruin without a roof whose floor is 1 to 8 m lower looks the same as a shallow cave that is not in the
+plan. There only `walked out` ends the cave view: 10 s and 15 m of walking, never while standing. F7
+switches at once.
+
+A replay of the in-game log of 2026-12-05 is a unit test too: 22 switches instead of 14, as short visits
 to a cave now show, two of them for only 2 to 3 s.
 
 ### 1.3 What the cave view shows
@@ -526,7 +534,8 @@ world or switching the setting off closes the file. The mod keeps up to 99 files
 
 All of this is open for 2.0.0; the offline tests do not replace it.
 
-1. A normal cave: the view switches about 2 s after entering and at most 2 s after leaving;
+1. A normal cave: the view switches about 2 s after entering and at most 2 s after leaving
+   onto open ground, also when you go in and out again at once;
    trail, floors, one exit ring at the mouth. A dug cellar: about 6 s.
 2. A Hollow Hall: cave view at once instead of smoke; all floors at once, the current one bright;
    on a stair the brightness moves over smoothly; stairs and shafts get chevrons; leaving -> surface
