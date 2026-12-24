@@ -74,7 +74,7 @@ foreach ($line in (& $env:ComSpec /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`"
 }
 
 function Invoke-Cl([string]$ObjName, [string[]]$Arguments) {
-  $obj = Join-Path $root "build\obj\$ObjName"
+  $obj = "build\obj\$ObjName"                          # relative: the root may contain spaces
   New-Item -ItemType Directory -Path $obj -Force | Out-Null
   & cl.exe /nologo /EHsc /W4 /std:c++17 "/Fo:$obj\" @Arguments | Out-Host
   return $LASTEXITCODE -eq 0
