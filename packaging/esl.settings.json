@@ -290,6 +290,20 @@
     },
     {
       "file": "settings.json",
+      "key": "cave_trace",
+      "type": "bool",
+      "label": {
+        "de": "Aufzeichnung für die Fehlersuche"
+      },
+      "help": {
+        "de": "Schreibt höchstens 20 Minuten lang auf, wann die Höhlenansicht umschaltet. Ohne Namen und ohne deine echten Koordinaten."
+      },
+      "default": false,
+      "live": true,
+      "advanced": true
+    },
+    {
+      "file": "settings.json",
       "key": "heading_smoothing_ms",
       "type": "int",
       "label": {

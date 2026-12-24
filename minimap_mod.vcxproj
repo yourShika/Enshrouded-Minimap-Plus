@@ -125,6 +125,7 @@
     <ClInclude Include="src\rework\cave_map.h" />
     <ClInclude Include="src\rework\cave_layout.h" />
     <ClInclude Include="src\rework\cave_levels.h" />
+    <ClInclude Include="src\rework\cave_trace.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\dllmain.cpp" />

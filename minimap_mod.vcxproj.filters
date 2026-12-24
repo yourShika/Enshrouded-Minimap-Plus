@@ -113,6 +113,9 @@
     <ClInclude Include="src\rework\cave_levels.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>
+    <ClInclude Include="src\rework\cave_trace.h">
+      <Filter>Header Files\rework</Filter>
+    </ClInclude>
     <ClInclude Include="src\rework\vk_min.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>

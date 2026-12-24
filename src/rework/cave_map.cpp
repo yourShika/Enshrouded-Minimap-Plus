@@ -2,6 +2,7 @@
 #include "cave_map.h"
 
 #include "cave_levels.h"
+#include "cave_trace.h"
 #include "map_layers.h"
 
 #include <algorithm>
@@ -1955,6 +1956,7 @@ namespace MinimapCaveMap
             double rasterMaxMs = 0.0, updateMaxMs = 0.0, updateSumMs = 0.0;
             std::uint32_t updateCount = 0;
             std::vector<Sample> injected;
+            ViewTrace trace;
         };
         Runtime* s_rt = nullptr;                            // created on the first Update or NoteWorldKey, freed by Shutdown
         std::uint32_t s_session = 1;                        // guarded by s_runtimeLock; bumps on ResetSession
@@ -2307,6 +2309,7 @@ namespace MinimapCaveMap
             rt.summaryActive = false;
             rt.underlayOff = false;
             rt.injected.clear();
+            rt.trace.Stop();
             s_autoCave.store(false);
             ++s_session;
             ClearPublished();
@@ -2780,10 +2783,15 @@ namespace MinimapCaveMap
         std::uint32_t dropped = 0;
         const std::size_t count = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
         rt.dropped += dropped;
+        const std::wstring trails = config.trace ? ResolveStorage() : std::wstring();
+        if (!config.trace)
+            rt.trace.Stop();
         const auto feed = [&](const Sample& s) {
             const PlanEvidence plan = s_underlay != nullptr ? s_underlay->Probe(s.x, s.y, s.z) : PlanEvidence{};
             Note notes[kMaxNotes];
             ProcessNotes(rt, notes, rt.core.Feed(s, notes, kMaxNotes, plan), config, nowMs, sink);
+            if (!trails.empty())
+                Emit(sink, rt.trace.Add(std::filesystem::path(trails).parent_path(), s, plan, rt.core.Shown()));
         };
         for (std::size_t i = 0; i < count; ++i)
             feed(samples[i]);

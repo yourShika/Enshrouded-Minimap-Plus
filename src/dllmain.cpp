@@ -1392,6 +1392,7 @@ namespace
     std::atomic<std::uint32_t> g_caveViewKeyRawHash{ 0 };
     std::atomic<std::uint32_t> g_caveWorldHash{ 0 };
     std::atomic<bool> g_caveLevelsAll{ true };       // cave_levels: all (true) or current
+    std::atomic<bool> g_caveTrace{ false };          // cave_trace
     std::atomic<bool> g_caveLevelsReady{ false };    // the renderer has the pipeline for all levels
     std::atomic<int> g_caveZoomStep{ MinimapCaveMap::kDefaultZoom };
     std::atomic<bool> g_caveViewShown{ false };
@@ -1991,19 +1992,22 @@ namespace
         const bool previousCaveLog = g_caveDetectLog.exchange(caveLog);
         MinimapCave::SetEnabled(caveLog);
         std::string configuredCaveMap = "true", configuredCaveViewKey = "F7", configuredCaveWorld = "", configuredCaveSave = "true";
-        std::string configuredCaveLayout = "full", configuredCaveLevels = "all";
+        std::string configuredCaveLayout = "full", configuredCaveLevels = "all", configuredCaveTrace = "false";
         readOption("cave_map", configuredCaveMap);
         readOption("cave_view_key", configuredCaveViewKey);
         readOption("cave_world", configuredCaveWorld);
         readOption("cave_map_save", configuredCaveSave);
         readOption("cave_layout", configuredCaveLayout);
         readOption("cave_levels", configuredCaveLevels);
+        readOption("cave_trace", configuredCaveTrace);
         bool caveLayoutValid = true;
         const MinimapCaveLayout::Mode caveLayout = MinimapCaveLayout::ParseMode(configuredCaveLayout, &caveLayoutValid);
         const int previousCaveLayout = g_caveLayoutMode.exchange(static_cast<int>(caveLayout));
         bool caveLevelsValid = true;
         const bool caveLevels = MinimapCaveMap::ParseLevels(configuredCaveLevels, &caveLevelsValid);
         const bool previousCaveLevels = g_caveLevelsAll.exchange(caveLevels);
+        const bool caveTrace = ParseConfigBoolean(configuredCaveTrace, false);
+        const bool previousCaveTrace = g_caveTrace.exchange(caveTrace);
         const bool caveMap = ParseConfigBoolean(configuredCaveMap, true);
         const bool caveSave = ParseConfigBoolean(configuredCaveSave, true);
         const std::string caveWorld = MinimapCaveMap::SanitizeWorldKey(configuredCaveWorld);
@@ -2116,6 +2120,7 @@ namespace
             cave.pergament = pergamentStyle;
             cave.save = caveSave;
             cave.allLevels = caveLevels;
+            cave.trace = caveTrace;
             cave.log = caveLog;
             cave.debug = debugLogging;
             cave.world = caveWorld;
@@ -2142,7 +2147,7 @@ namespace
             previousCaveLog == caveLog &&
             previousCaveMap == caveMap && previousCaveViewKey == caveViewKey && previousCaveSave == caveSave &&
             previousCaveWorldHash == caveWorldHash && previousCaveLayout == static_cast<int>(caveLayout) &&
-            previousCaveLevels == caveLevels)
+            previousCaveLevels == caveLevels && previousCaveTrace == caveTrace)
         {
             return;
         }
@@ -2194,7 +2199,8 @@ namespace
             << " | cave_map_save=" << (caveSave ? "on" : "off")
             << " | cave_layout=" << MinimapCaveLayout::ModeName(caveLayout)
             << (caveLayoutValid ? "" : " (unknown value, full used)")
-            << " | cave_levels=" << (caveLevels ? "all" : "current") << (caveLevelsValid ? "" : " (unknown value, all used)");
+            << " | cave_levels=" << (caveLevels ? "all" : "current") << (caveLevelsValid ? "" : " (unknown value, all used)")
+            << " | cave_trace=" << (caveTrace ? "on" : "off");
         Log(oss.str());
     }
 

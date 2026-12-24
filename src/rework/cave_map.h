@@ -454,6 +454,7 @@ namespace MinimapCaveMap
         bool pergament = true;                              // map_style (classic: no cave view)
         bool save = true;                                   // cave_map_save
         bool allLevels = true;                              // cave_levels: all (true) or current
+        bool trace = false;                                 // cave_trace (cave_trace.h)
         bool log = true;                                    // cave_detect_log (floor/stair/exit/summary lines)
         bool debug = false;                                 // debug_logging (later saves)
         std::string world;                                  // sanitised cave_world ("" = automatic)

@@ -2080,6 +2080,59 @@ namespace
         CleanDir(dir);
     }
 
+    // cave_trace: a file per session next to cave_trails, positions relative to the first sample, at most 20 minutes.
+    void TestTrace(const std::wstring& tempRoot)
+    {
+        const std::filesystem::path folder = std::filesystem::path(tempRoot) / "trace";
+        std::filesystem::remove_all(folder);
+        std::filesystem::create_directories(folder);
+        CM::SetStorageDirectory((folder / "cave_trails").wstring());
+        CM::Config config;
+        config.save = false;
+        CM::SetConfig(config);
+        CM::UpdateContext ctx;
+        ctx.renderer = "cave";
+        g_lines.clear();
+        std::uint32_t t = 5000;
+        const auto walk = [&](int samples) {
+            for (int i = 0; i < samples; ++i)
+            {
+                const Sample s = S(t += 100, 3746.0f + 0.1f * static_cast<float>(i % 100), 800.0f, 1430.0f, State::Underground, 0, 40.0f);
+                CM::InjectForTest(&s, 1);
+                CM::Update(t, ctx, &Sink);
+            }
+        };
+        const auto lines = [&](const char* name) {
+            std::ifstream in(folder / name);
+            std::vector<std::string> out;
+            for (std::string line; std::getline(in, line);)
+                out.push_back(line);
+            return out;
+        };
+        walk(20);
+        Check(std::filesystem::is_empty(folder), "trace: off by default, no file");
+        config.trace = true;
+        CM::SetConfig(config);
+        walk(80);
+        CM::ResetSession(0, &Sink);
+        const std::vector<std::string> first = lines("cave_trace-1.csv");
+        Check(first.size() == 81 && first[1].compare(0, 22, "0,0.00,0.00,0.00,40.00") == 0, "trace: a header and one line per sample, from zero");
+        Check(first.size() == 81 && first[1].back() == '0' && first[80].back() == '1', "trace: the view is in it");
+        bool relative = true;
+        for (const std::string& line : first)
+            relative = relative && line.find("3746") == std::string::npos && line.find("1430") == std::string::npos;
+        Check(relative, "trace: no real position");
+        walk(12100);
+        const std::vector<std::string> second = lines("cave_trace-2.csv");
+        Check(second.size() == 12002 && Count("[Minimap] cave trace started | file=cave_trace-") == 2 && Count("[Minimap] cave trace ended | reason=20 minutes") == 1,
+            "trace: a new session has its own file, it ends after 20 minutes with one line (" + std::to_string(second.size()) + " lines)");
+        config.trace = false;
+        CM::SetConfig(config);
+        CM::ResetSession(0, &Sink);
+        CM::Shutdown(1000);
+        std::filesystem::remove_all(folder);
+    }
+
     // ------------------------------------------------------------------ runtime: allocation failures (no hang, no terminate)
 
     struct FailureRun
@@ -2416,6 +2469,7 @@ int main(int argc, char** argv)
     TestRuntimeForcedMode(tempRoot);
     TestRuntimeConfigChanges(tempRoot);
     TestRuntimeReadRetry(tempRoot);
+    TestTrace(tempRoot);
     TestFailures(tempRoot);
     TestSessionEndException(tempRoot);
     TestLines();
