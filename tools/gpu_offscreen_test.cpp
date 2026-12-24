@@ -5,23 +5,19 @@
 //
 // Build (developer prompt, repo root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp
-//      src\rework\map_layers.cpp src\rework\gpu_menu.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp
-//      src\rework\game_input.cpp user32.lib gdi32.lib /Fe:build\tools\gpu_offscreen_test.exe
+//      src\rework\map_layers.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp
+//      /Fe:build\tools\gpu_offscreen_test.exe
 // map_layers.cpp is picked up automatically (EMSHRD02/EMHGT001 through MinimapLayers) when
 // src\rework\map_layers.h exists; otherwise the test parses those files itself.
 //
 // The pins and altar-zone cases go to --pins-outdir (default
 // <outdir>\pins_altars); --no-extra skips them with the other extra cases.
 //
-// --menu renders the loot menu cases at 1920x1080, 2560x1440 and
-// 3840x2160 into --menu-outdir (default <outdir>\menu): crops around the panel, full frames
-// for menu_only and menu_with_minimap. --menu-only skips every minimap case before them.
-//
 // --target <mode> renders everything into another output (kOutputModes in common/vk_offscreen.h,
 // default rgba8) and decodes it to sRGB8 for the PNGs and checks. The *-hdr modes use the HDR10
 // shaders with --hdr-white nits (default 250). They also render each case in rgba8 (PNGs in
-// <outdir>\sdr), compare the two, and check colour patches and backdrops. --bench <n> renders
-// menu_with_minimap at 1440p n times and prints the GPU time of the render pass.
+// <outdir>\sdr), compare the two, and check backdrops. --bench <n> renders the map in a
+// 1440p frame n times and prints the GPU time of the render pass.
 //
 // The cave view cases (docs/cave-map.md 6.2) go to --cave-outdir (default <outdir>\cave), after
 // every other case; --no-extra skips them. --cave-fail makes the renderer's cave resources fail
@@ -29,7 +25,6 @@
 // (--cave-fail), at the cave pipeline with every other cave object created (--cave-fail-late), or
 // as a failing staging buffer helper whose detail must go into the unavailable line
 // (--cave-fail-helper).
-// Build line for them: add src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp.
 // The floor-plan cases (cave_layout_*) draw a synthetic underlay with floors and walls and the real
 // plan of --caves (default <assets>\embervale_caves.bin): the Nomad Highlands Hollow Halls, the
 // scavenger camp cave (full and near) and the night temple, at cave zooms 5, 6 and 9, and the Nomad
@@ -62,11 +57,8 @@
 #include "common/vk_offscreen.h"
 #include "rework/cave_layout.h"
 #include "rework/cave_map.h"
-#include "rework/gpu_menu.h"
 #include "rework/gpu_minimap.h"
-#include "rework/loot_menu.h"
 #include "rework/map_coords.h"
-#include "rework/menu_labels.h"
 
 #if __has_include("rework/map_layers.h")
 #include "rework/map_layers.h"
@@ -424,6 +416,7 @@ namespace
         MinimapGpu::CaveFrame cave;             // sprites: caveSprites
         std::vector<MinimapGpu::CaveSprite> caveSprites;
         bool caveSequence = false;              // three frames on one renderer: surface, cave, surface
+        int passes = 2;                         // frames to render; more for --bench
         std::uint8_t forcedView = 0;            // FrameParams::forcedView (the cave view key's badge)
     };
 
@@ -458,7 +451,7 @@ namespace
         const ImageError e = CompareImages(sdr.rgb, hdr.rgb, drawn);
         std::printf("  max %.1f nits\n", hdr.maxNits);
         if (e.pixels == 0)
-            return;                                          // the closed menu
+            return;
         PrintError("HDR vs SDR", e);
         Check(e.p99 <= 9.0 && e.over24 <= 0.1, ("HDR looks like SDR in " + name).c_str());
         g_hdrErrors.push_back(e);
@@ -598,7 +591,8 @@ namespace
         bool ok = true;
         double recordMs = 0.0;
         double gpuMs[2] = {};
-        const int passes = c.caveSequence ? 3 : 2;
+        const int passes = c.caveSequence ? 3 : c.passes;
+        std::vector<double> renderPassMs;
         for (int pass = 0; pass < passes && ok; ++pass)
         {
             if (c.caveSequence)
@@ -636,6 +630,7 @@ namespace
             rp.framebuffer = target.framebuffer;
             rp.renderArea.extent.width = width;
             rp.renderArea.extent.height = height;
+            WriteTimestamp(vk, 0);
             vk.cmdBeginRenderPass(vk.commandBuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
             if (ok && !renderer.RecordDraw(vk.commandBuffer, 0, frame))
             {
@@ -644,6 +639,7 @@ namespace
                 ok = false;
             }
             vk.cmdEndRenderPass(vk.commandBuffer);
+            WriteTimestamp(vk, 1);
             recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
 
             RecordReadback(vk, target);
@@ -654,11 +650,19 @@ namespace
             const auto s0 = std::chrono::steady_clock::now();
             ok = SubmitAndWait(vk);
             gpuMs[(std::min)(pass, 1)] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+            if (ok && pass > 0)
+                renderPassMs.push_back(TimestampMs(vk));
             if (ok && c.caveSequence && stats != nullptr)
                 stats->sequenceHash[pass] = Decode(output, target.mapped, static_cast<std::size_t>(width) * height, g_hdrWhite).hash;
         }
         std::printf("  record (uploads+draw) %.2f ms, sprites %u, submit->fence %.2f ms (first frame, uploads) / %.2f ms (steady, incl. clear+readback)\n",
             recordMs, renderer.LastSpriteCount(), gpuMs[0], gpuMs[1]);
+        if (c.passes > 2 && !renderPassMs.empty())
+        {
+            std::sort(renderPassMs.begin(), renderPassMs.end());
+            std::printf("  render pass on the GPU, median %.4f ms, 95 %% below %.4f ms (%zu frames, %s)\n", renderPassMs[renderPassMs.size() / 2],
+                renderPassMs[renderPassMs.size() * 95 / 100], renderPassMs.size(), output.name);
+        }
         if (!c.zones.empty())
             std::printf("  altar outlines drawn %u of %zu\n", renderer.LastAltarCount(), c.zones.size());
         if (stats != nullptr)
@@ -792,8 +796,7 @@ namespace
         Check(!renderer.Create(api, badInfo, data, &TestLog), "Create fails cleanly without a render pass");
         badInfo = info;
         badInfo.hdr10 = true;
-        MinimapGpu::MenuRenderer badMenu;
-        Check(!renderer.Create(api, badInfo, data, &TestLog) && !badMenu.Create(api, badInfo, &TestLog),
+        Check(!renderer.Create(api, badInfo, data, &TestLog),
             "HDR10 output is refused for an 8-bit format");
         MinimapGpu::DeviceApi broken = api;
         broken.createGraphicsPipelines = nullptr;
@@ -1158,457 +1161,11 @@ namespace
         }
     }
 
-    // ------------------------------------------------------------------ loot menu
-
-    struct MenuCase
-    {
-        std::string name;                        // file name without the _<height>p.png suffix
-        LONG enabled = 0x6, available = 0xF, effective = 0x6, reasons = 0, mode = EmbervaleLoot::kModeSolo;
-        bool heartbeatStale = false;
-        bool open = true;
-        int selected = 0;
-        bool fallbackInput = false;
-        bool drawMinimap = false;
-        bool fullFrame = false;                  // write the whole frame (placement), else a crop around the panel
-        int flashRow = -1;                       // a refused toggle on this row just now
-        int pressRow = -1;                       // an accepted toggle on this row just now (not acknowledged yet)
-        int passes = 2;                          // frames to render; more for --bench
-        float background[3] = { 58.0f / 255.0f, 66.0f / 255.0f, 60.0f / 255.0f };   // sRGB
-    };
-
-    // Labels with a non-ASCII character (umlaut, sharp s, ellipsis, en dash).
-    bool LabelHasNonAscii(std::uint16_t id)
-    {
-        const std::wstring text = MenuLabels::LabelText(static_cast<MenuLabels::LabelId>(id), VK_F9);
-        for (wchar_t ch : text)
-            if (ch > 127)
-                return true;
-        return false;
-    }
-
-    bool RenderMenuCase(Vk& vk, const Inputs& in, const MenuCase& mc, std::uint32_t width, std::uint32_t height, bool trialMemory, const std::string& outDir,
-        DecodedImage* outDecoded = nullptr)
-    {
-        char suffix[32];
-        std::snprintf(suffix, sizeof(suffix), "_%up.png", height);
-        const std::string fileName = mc.name + suffix;
-        std::printf("menu case %s: %ux%u\n", fileName.c_str(), width, height);
-
-        // Labels as the loader thread would publish them for this height.
-        std::string bakeError;
-        std::shared_ptr<MenuLabels::LabelSet> baked = MenuLabels::Bake(height, VK_F9, &bakeError);
-        Check(baked != nullptr, ("labels baked (" + (baked != nullptr ? std::string("ok") : bakeError) + ")").c_str());
-        if (baked == nullptr)
-            return false;
-        std::printf("  labels: face %ls, px title %u row %u sub %u state %u small %u, atlas rows %u, %.1f ms, fallback %u, missing %u\n",
-            baked->face, baked->rolePx[0], baked->rolePx[1], baked->rolePx[2], baked->rolePx[3], baked->rolePx[4], baked->usedHeight,
-            baked->bakeMs, baked->fallbackLabels, baked->missingGlyphLabels);
-        bool allPresent = true, nonAsciiOk = true;
-        for (std::uint16_t id = 0; id < MenuLabels::kLabelCount; ++id)
-        {
-            const MenuLabels::LabelRect& r = baked->rects[id];
-            allPresent &= r.present && r.inkRight > r.inkLeft;
-            if (LabelHasNonAscii(id))
-                nonAsciiOk &= r.present && r.glyphsOk;
-        }
-        Check(allPresent, "every label strip has ink");
-        Check(nonAsciiOk, "strips with umlauts, sharp s, ellipsis or en dash have full glyph coverage");
-        Check(baked->missingGlyphLabels == 0, "no label without glyph coverage");
-        // Only German letters, en dash and ellipsis beyond ASCII (catches UTF-8 read as ANSI).
-        bool textClean = true;
-        for (std::uint16_t id = 0; id < MenuLabels::kLabelCount; ++id)
-            for (wchar_t ch : MenuLabels::LabelText(static_cast<MenuLabels::LabelId>(id), VK_F9))
-                textClean &= ch < 128 || ch == 0xE4 || ch == 0xF6 || ch == 0xFC || ch == 0xC4 || ch == 0xD6 || ch == 0xDC ||
-                    ch == 0xDF || ch == 0x2013 || ch == 0x2026;
-        Check(textClean, "label text holds only ASCII, umlauts, sharp s, en dash and ellipsis");
-        MenuLabels::Publish(std::move(baked));
-
-        // Menu state exactly as the loot mod would publish it.
-        const std::uint32_t now = 100000;
-        static EmbervaleLoot::LootShared shared;  // 64-byte aligned
-        std::memset(&shared, 0, sizeof(shared));
-        shared.magic = EmbervaleLoot::kMagic;
-        shared.layout = EmbervaleLoot::kLayout;
-        shared.size = static_cast<LONG>(sizeof(EmbervaleLoot::LootShared));
-        shared.lootHeartbeat = static_cast<LONG>(mc.heartbeatStale ? now - 10000 : now - 120);
-        shared.enabledMask = mc.enabled;
-        shared.availableMask = mc.available;
-        shared.effectiveMask = mc.effective;
-        shared.reasons = mc.reasons;
-        shared.mode = mc.mode;
-        LootMenu::MenuCore core;
-        core.SetInputKind(mc.fallbackInput ? LootMenu::InputKind::Fallback : LootMenu::InputKind::Subclass);
-        core.ReadShared(&shared, now);
-        if (mc.open)
-            core.Open(now);
-        core.Select(mc.selected);
-        if (mc.flashRow >= 0)
-            core.Toggle(mc.flashRow, now - 50, &shared);
-        if (mc.pressRow >= 0)
-        {
-            Check(core.Toggle(mc.pressRow, now - 200, &shared) && shared.toggleRequests[mc.pressRow] == 1,
-                "a row without effect accepts a press");
-            core.Tick(now - 200, false, true, false); // the next frame starts the knob's slide (done by now)
-        }
-        core.Tick(now, false, true, false);
-
-        Target target;
-        const OutputMode output = g_output;
-        if (!CreateTarget(vk, target, width, height, output.format))
-        {
-            DestroyTarget(vk, target);
-            return false;
-        }
-        MinimapGpu::DeviceApi api;
-        if (!MinimapGpu::LoadDeviceApi(api, vk.device, reinterpret_cast<MinimapGpu::GetDeviceProcAddrFn>(vk.getDeviceProcAddr)))
-        {
-            DestroyTarget(vk, target);
-            return false;
-        }
-        MinimapGpu::TargetInfo info;
-        info.device = vk.device;
-        info.queueFamilyIndex = vk.queueFamily;
-        info.renderPass = target.renderPass;
-        info.colorFormat = output.format;
-        info.hdr10 = output.hdr10;
-        info.width = width;
-        info.height = height;
-        info.imageCount = 1;
-        if (!trialMemory)
-            info.memoryProperties = &vk.memory;
-
-        // Minimap at the default bottom-right spot, scaled like the game (uiScale = height / 1080).
-        const float u = static_cast<float>(height) / 1080.0f;
-        MinimapGpu::Renderer minimap;
-        MinimapGpu::FrameParams frame;
-        float mapX0 = 0, mapY0 = 0, mapX1 = 0, mapY1 = 0;
-        if (mc.drawMinimap)
-        {
-            MinimapGpu::StaticData data;
-            data.mapRgba = in.map.data();
-            data.mapSize = in.mapSize;
-            if (!in.height.empty())
-            {
-                data.height = in.height.data();
-                data.heightSize = 1280;
-                data.heightMin = in.heightMin;
-                data.heightMax = in.heightMax;
-            }
-            if (!in.shroudLevel.empty())
-            {
-                data.shroudLevel = in.shroudLevel.data();
-                data.shroudSize = 1280;
-            }
-            data.icons = in.icons.data();
-            data.iconCount = static_cast<std::uint32_t>(in.icons.size());
-            data.removeIconBackplates = true;
-            if (!in.arrow.empty())
-            {
-                data.arrowRgba = in.arrow.data();
-                data.arrowSize = 512;
-            }
-            if (!minimap.Create(api, info, data, &TestLog))
-            {
-                Check(false, "minimap renderer created");
-                DestroyTarget(vk, target);
-                return false;
-            }
-            minimap.SetHdrWhite(g_hdrWhite);
-            frame.radiusPx = 125.0f * u;
-            frame.centerX = static_cast<float>(width) - (58.0f + 12.0f + 125.0f) * u;
-            frame.centerY = static_cast<float>(height) - (70.0f + 12.0f + 125.0f) * u;
-            frame.playerX = 3746.0f;
-            frame.playerZ = 1429.0f;
-            frame.headingRad = -2.10f;
-            frame.unitsPerPixel = MinimapCoords::UnitsPerScreenPixel(frame.radiusPx, 0);
-            frame.flags = MinimapGpu::FrameShowHintMarkers;
-            frame.markers = in.markers.data();
-            frame.markerCount = static_cast<std::uint32_t>(in.markers.size());
-            const float extent = frame.radiusPx + 16.0f * u;   // disc + frame + shadow
-            mapX0 = frame.centerX - extent; mapX1 = frame.centerX + extent;
-            mapY0 = frame.centerY - extent; mapY1 = frame.centerY + extent;
-        }
-
-        MinimapGpu::MenuRenderer menu;
-        const bool menuCreated = menu.Create(api, info, &TestLog);
-        Check(menuCreated, "MenuRenderer created");
-        if (!menuCreated)
-        {
-            minimap.Destroy();
-            DestroyTarget(vk, target);
-            return false;
-        }
-
-        menu.SetHdrWhite(g_hdrWhite);
-
-        LootMenu::MenuFrame menuFrame;
-        bool built = false;
-        bool ok = true;
-        double recordMs = 0.0;
-        std::vector<double> passMs;
-        for (int pass = 0; pass < mc.passes && ok; ++pass)
-        {
-            ok = BeginCommands(vk);
-            if (!ok)
-                break;
-            RecordClear(vk, target, ClearValue(output, mc.background, g_hdrWhite));
-
-            // Integration order: uploads outside the pass, the frame built from the uploaded
-            // labels, minimap first, menu last. A closed menu records and uploads nothing.
-            const auto r0 = std::chrono::steady_clock::now();
-            if (mc.drawMinimap)
-            {
-                minimap.SetFlameLevel(5);
-                minimap.SetFogMask(in.fog.data(), 1280, 1);
-                ok = ok && minimap.RecordUploads(vk.commandBuffer, 0);
-            }
-            if (mc.open)
-                ok = ok && menu.RecordUploads(vk.commandBuffer, 0);
-            LootMenu::MenuViewport vp;
-            vp.width = width;
-            vp.height = height;
-            vp.minimapVisible = mc.drawMinimap;
-            vp.mapX0 = mapX0; vp.mapY0 = mapY0; vp.mapX1 = mapX1; vp.mapY1 = mapY1;
-            vp.placeRight = true;
-            vp.placeBottom = true;
-            vp.labels = menu.UploadedLabels();
-            vp.nowMs = now;
-            // Closed: the integration API builds nothing (the global menu is never opened here).
-            built = mc.open ? LootMenu::BuildFrame(core, vp, menuFrame) : LootMenu::BuildMenuFrame(vp, menuFrame);
-            VkRenderPassBeginInfo rp{};
-            rp.renderPass = target.renderPass;
-            rp.framebuffer = target.framebuffer;
-            rp.renderArea.extent.width = width;
-            rp.renderArea.extent.height = height;
-            WriteTimestamp(vk, 0);
-            vk.cmdBeginRenderPass(vk.commandBuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
-            if (ok && mc.drawMinimap)
-                ok = minimap.RecordDraw(vk.commandBuffer, 0, frame);
-            if (ok && built)
-                ok = menu.RecordDraw(vk.commandBuffer, 0, menuFrame);
-            vk.cmdEndRenderPass(vk.commandBuffer);
-            WriteTimestamp(vk, 1);
-            recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
-
-            RecordReadback(vk, target);
-            ok = VkOk(vk, vk.endCommandBuffer(vk.commandBuffer), "vkEndCommandBuffer") && ok;
-            if (!ok)
-                break;
-            ok = SubmitAndWait(vk);
-            if (ok && pass > 0)
-                passMs.push_back(TimestampMs(vk));
-            if (mc.open && pass == 0)
-                Check(menu.UploadedLabels() != nullptr, "labels uploaded in the first frame");
-        }
-        if (!ok)
-            Check(false, "menu frame recorded and submitted");
-        std::printf("  record %.2f ms, menu sprites %u (text %u, drawn %u), scale %.3f, panel %.0f,%.0f-%.0f,%.0f\n", recordMs, menuFrame.count,
-            menuFrame.textSprites, menu.LastSpriteCount(), menuFrame.scale, menuFrame.panelX0, menuFrame.panelY0, menuFrame.panelX1, menuFrame.panelY1);
-        if (!passMs.empty())
-        {
-            std::sort(passMs.begin(), passMs.end());
-            std::printf("  render pass on the GPU, median %.4f ms, 95 %% below %.4f ms (%zu frames, %s)\n", passMs[passMs.size() / 2],
-                passMs[passMs.size() * 95 / 100], passMs.size(), output.name);
-        }
-
-        DecodedImage image;
-        const std::vector<std::uint8_t>& rgb = image.rgb8;
-        if (ok && outDecoded == nullptr)
-        {
-            const std::size_t count = static_cast<std::size_t>(width) * height;
-            image = Decode(output, target.mapped, count, g_hdrWhite);
-            std::size_t untouched = 0;
-            for (std::size_t i = 0; i < count; ++i)
-                untouched += (rgb[i * 3] == 58 && rgb[i * 3 + 1] == 66 && rgb[i * 3 + 2] == 60) ? 1 : 0;
-            std::printf("  raw pixels %016llx\n", image.hash);
-            Check(image.opaque, "swapchain alpha preserved (all 1.0)");
-            if (!mc.open)
-            {
-                Check(!built && menuFrame.count == 0, "closed menu builds no frame");
-                Check(untouched == count, "closed menu leaves every pixel untouched");
-            }
-            else
-            {
-                Check(built && !menuFrame.truncated && menuFrame.count <= LootMenu::kMaxMenuSprites, "frame built within 64 sprites");
-                Check(menu.LastSpriteCount() == menuFrame.count, "every sprite drawn (text included)");
-                Check(menuFrame.boundsX0 >= 0.0f && menuFrame.boundsY0 >= 0.0f && menuFrame.boundsX1 <= width && menuFrame.boundsY1 <= height,
-                    "panel (with shadow) fully on screen");
-                const float expectW = std::floor(560.0f * menuFrame.scale + 0.5f), expectH = std::floor(330.0f * menuFrame.scale + 0.5f);
-                Check(std::fabs((menuFrame.panelX1 - menuFrame.panelX0) - expectW) < 0.5f && std::fabs((menuFrame.panelY1 - menuFrame.panelY0) - expectH) < 0.5f,
-                    "panel is 560 x 330 x s");
-                if (mc.drawMinimap)
-                {
-                    const bool intersects = menuFrame.panelX0 < mapX1 && menuFrame.panelX1 > mapX0 && menuFrame.panelY0 < mapY1 && menuFrame.panelY1 > mapY0;
-                    Check(!intersects, "panel does not intersect the minimap rectangle");
-                }
-                // Parchment near the left edge at mid height, dark ink in the title area.
-                const auto at = [&](float x, float y) { return &rgb[(static_cast<std::size_t>(y) * width + static_cast<std::size_t>(x)) * 3u]; };
-                const std::uint8_t* paper = at(menuFrame.panelX0 + 10.0f * menuFrame.scale, menuFrame.panelY0 + 72.0f * menuFrame.scale);
-                Check(paper[0] > 190 && paper[1] > 170 && paper[2] > 120, "parchment fill visible");
-                std::size_t ink = 0;
-                for (float y = menuFrame.panelY0 + 12.0f * menuFrame.scale; y < menuFrame.panelY0 + 46.0f * menuFrame.scale; y += 1.0f)
-                    for (float x = menuFrame.panelX0 + 20.0f * menuFrame.scale; x < menuFrame.panelX0 + 260.0f * menuFrame.scale; x += 1.0f)
-                        ink += at(x, y)[0] < 110 ? 1 : 0;
-                Check(ink > static_cast<std::size_t>(200.0f * menuFrame.scale * menuFrame.scale), "title text drawn (dark ink pixels)");
-            }
-
-            // Output: the whole frame for placement cases, else a crop around the panel.
-            const std::wstring path = Widen(outDir + "\\" + fileName);
-            if (mc.fullFrame)
-                Check(MinimapTools::WritePng(path, width, height, 3, rgb.data()), ("wrote " + fileName).c_str());
-            else
-            {
-                float cx0 = menuFrame.boundsX0, cy0 = menuFrame.boundsY0, cx1 = menuFrame.boundsX1, cy1 = menuFrame.boundsY1;
-                if (!mc.open)
-                {
-                    LootMenu::MenuViewport vp;
-                    vp.width = width;
-                    vp.height = height;
-                    float s = 1.0f;
-                    LootMenu::PanelPlacement(vp, s, cx0, cy0, cx1, cy1);
-                }
-                const std::uint32_t x0 = static_cast<std::uint32_t>((std::max)(0.0f, std::floor(cx0) - 12.0f));
-                const std::uint32_t y0 = static_cast<std::uint32_t>((std::max)(0.0f, std::floor(cy0) - 12.0f));
-                const std::uint32_t x1 = static_cast<std::uint32_t>((std::min)(static_cast<float>(width), std::ceil(cx1) + 12.0f));
-                const std::uint32_t y1 = static_cast<std::uint32_t>((std::min)(static_cast<float>(height), std::ceil(cy1) + 12.0f));
-                std::vector<std::uint8_t> crop(static_cast<std::size_t>(x1 - x0) * (y1 - y0) * 3u);
-                for (std::uint32_t y = y0; y < y1; ++y)
-                    std::memcpy(&crop[static_cast<std::size_t>(y - y0) * (x1 - x0) * 3u], &rgb[(static_cast<std::size_t>(y) * width + x0) * 3u], static_cast<std::size_t>(x1 - x0) * 3u);
-                Check(MinimapTools::WritePng(path, x1 - x0, y1 - y0, 3, crop.data()), ("wrote " + fileName + " (crop)").c_str());
-            }
-        }
-
-        if (ok && outDecoded != nullptr)
-            *outDecoded = Decode(output, target.mapped, static_cast<std::size_t>(width) * height, g_hdrWhite);
-
-        vk.deviceWaitIdle(vk.device);
-        menu.Destroy();
-        minimap.Destroy();
-        DestroyTarget(vk, target);
-        MenuLabels::ResetPublished();
-        if (ok && output.hdr10 && outDecoded == nullptr && !vk.deviceLost)
-        {
-            DecodedImage sdr;
-            g_output = kOutputModes[0];
-            ok = RenderMenuCase(vk, in, mc, width, height, trialMemory, outDir, &sdr);
-            g_output = output;
-            CompareWithSdr(fileName, sdr, image, mc.background);
-        }
-        return ok && !vk.deviceLost;
-    }
-
     // ------------------------------------------------------------------ HDR10
-
-    // Boxes (sprite mode 8) with known colours: the 10-bit codes in the middle of each.
-    bool RenderPatches(Vk& vk, const float (*colors)[4], std::uint32_t count, const float background[3], float white, std::vector<std::uint32_t>& out)
-    {
-        const std::uint32_t width = 32 * count, height = 32;
-        Target target;
-        MinimapGpu::DeviceApi api;
-        MinimapGpu::MenuRenderer menu;
-        bool ok = CreateTarget(vk, target, width, height, g_output.format) &&
-            MinimapGpu::LoadDeviceApi(api, vk.device, reinterpret_cast<MinimapGpu::GetDeviceProcAddrFn>(vk.getDeviceProcAddr));
-        MinimapGpu::TargetInfo info;
-        info.device = vk.device;
-        info.queueFamilyIndex = vk.queueFamily;
-        info.renderPass = target.renderPass;
-        info.colorFormat = g_output.format;
-        info.hdr10 = g_output.hdr10;
-        info.width = width;
-        info.height = height;
-        info.imageCount = 1;
-        info.memoryProperties = &vk.memory;
-        ok = ok && menu.Create(api, info, nullptr);
-        menu.SetHdrWhite(white);
-        LootMenu::MenuFrame frame;
-        for (std::uint32_t i = 0; i < count; ++i)
-        {
-            LootMenu::MenuSprite& s = frame.sprites[frame.count++];
-            s.mode = 8;
-            s.rect[0] = 32.0f * i + 16.0f; s.rect[1] = 16.0f; s.rect[2] = s.rect[3] = 14.0f;
-            s.uv[0] = s.uv[1] = 12.0f;
-            std::copy(colors[i], colors[i] + 4, s.color);
-        }
-        ok = ok && BeginCommands(vk);
-        if (ok)
-        {
-            RecordClear(vk, target, ClearValue(g_output, background, white));
-            ok = menu.RecordUploads(vk.commandBuffer, 0);
-            VkRenderPassBeginInfo rp{};
-            rp.renderPass = target.renderPass;
-            rp.framebuffer = target.framebuffer;
-            rp.renderArea.extent.width = width;
-            rp.renderArea.extent.height = height;
-            vk.cmdBeginRenderPass(vk.commandBuffer, &rp, VK_SUBPASS_CONTENTS_INLINE);
-            ok = menu.RecordDraw(vk.commandBuffer, 0, frame) && ok;
-            vk.cmdEndRenderPass(vk.commandBuffer);
-            RecordReadback(vk, target);
-            ok = VkOk(vk, vk.endCommandBuffer(vk.commandBuffer), "vkEndCommandBuffer") && ok && SubmitAndWait(vk);
-        }
-        out.clear();
-        if (ok)
-            for (std::uint32_t i = 0; i < count; ++i)
-                out.push_back(static_cast<const std::uint32_t*>(target.mapped)[16 * width + 32 * i + 16]);
-        menu.Destroy();
-        DestroyTarget(vk, target);
-        return ok;
-    }
-
-    bool CodesNear(std::uint32_t pixel, int r, int g, int b)
-    {
-        int c[3] = { static_cast<int>(pixel & 1023), static_cast<int>((pixel >> 10) & 1023), static_cast<int>((pixel >> 20) & 1023) };
-        if (g_output.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32)
-            std::swap(c[0], c[2]);
-        const bool ok = std::abs(c[0] - r) <= 1 && std::abs(c[1] - g) <= 1 && std::abs(c[2] - b) <= 1 && (pixel >> 30) == 3;
-        if (!ok)
-            std::printf("  codes %d/%d/%d alpha %u, want %d/%d/%d\n", c[0], c[1], c[2], pixel >> 30, r, g, b);
-        return ok;
-    }
-
-    void RunHdrPatches(Vk& vk)
-    {
-        std::printf("HDR10 colour patches (%s)\n", g_output.name);
-        const float black[3] = {};
-        const float colors[8][4] = { { 1, 1, 1, 1 }, { 0, 0, 0, 1 }, { 1, 0, 0, 1 }, { 0, 1, 0, 1 }, { 0, 0, 1, 1 },
-            { 236 / 255.0f, 218 / 255.0f, 176 / 255.0f, 1 }, { 178 / 255.0f, 140 / 255.0f, 88 / 255.0f, 1 }, { 46 / 255.0f, 26 / 255.0f, 12 / 255.0f, 1 } };
-        // White, black, red, green, blue, parchment, gold, ink at 250 nits.
-        const int codes[8][3] = { { 616, 616, 616 }, { 0, 0, 0 }, { 567, 352, 239 }, { 500, 607, 374 }, { 313, 215, 605 },
-            { 589, 579, 535 }, { 512, 481, 400 }, { 256, 215, 161 } };
-        std::vector<std::uint32_t> px;
-        bool ok = RenderPatches(vk, colors, 8, black, 250.0f, px);
-        for (std::size_t i = 0; i < px.size(); ++i)
-            ok = CodesNear(px[i], codes[i][0], codes[i][1], codes[i][2]) && ok;
-        Check(ok && px.size() == 8, "opaque colours at 250 nits have the reference codes (+-1)");
-        for (std::size_t i = 0; i < px.size() && i < 1; ++i)
-            std::printf("  white is %.1f nits\n", NitsFromPq((px[0] & 1023) / 1023.0));
-
-        const struct { float white; int code; } whites[] = { { 80.0f, 497 }, { 203.0f, 594 }, { 400.0f, 668 }, { 20.0f, 497 }, { 10000.0f, 668 }, { std::nanf(""), 616 } };
-        ok = true;
-        for (const auto& w : whites)
-            ok = RenderPatches(vk, colors, 1, black, w.white, px) && px.size() == 1 && CodesNear(px[0], w.code, w.code, w.code) && ok;
-        Check(ok, "white level: 80, 203 and 400 nits; 20, 10,000 and NaN are limited");
-
-        // A colour over itself stays the same whatever the coverage; alpha 0 changes nothing.
-        ok = true;
-        for (int i = 0; i < 8; ++i)
-        {
-            float same[4][4];
-            const float alphas[4] = { 0.0f, 0.02f, 0.5f, 0.998f };
-            for (int k = 0; k < 4; ++k)
-            {
-                std::copy(colors[i], colors[i] + 3, same[k]);
-                same[k][3] = alphas[k];
-            }
-            ok = RenderPatches(vk, same, 4, colors[i], 250.0f, px) && px.size() == 4 && ok;
-            for (std::uint32_t p : px)
-                ok = CodesNear(p, codes[i][0], codes[i][1], codes[i][2]) && ok;
-        }
-        Check(ok, "a translucent colour over itself keeps its codes (+-1)");
-    }
 
     // SDR over black and over white gives the overlay's colour and its transparency, so the
     // gamma-space result is known over every backdrop, also over ones brighter than white.
-    void RunHdrBackdrops(Vk& vk, const Inputs& in, bool trialMemory, const std::string& dir, bool withMenu)
+    void RunHdrBackdrops(Vk& vk, const Inputs& in, bool trialMemory, const std::string& dir)
     {
         CreateDirectoryA(dir.c_str(), nullptr);
         const OutputMode hdrMode = g_output;
@@ -1619,33 +1176,21 @@ namespace
         const auto render = [&](const OutputMode& mode, int scene, const float background[3], const std::string& label, DecodedImage& out)
         {
             g_output = mode;
-            bool ok = false;
-            if (scene < 2)
-            {
-                Case c;
-                c.name = "backdrop_" + label;
-                c.radiusPx = scene == 0 ? 125.0f : 375.0f;
-                c.pad = scene == 0 ? 0 : 40;
-                c.timeSeconds = 0.6f;
-                c.zones.push_back(MakeZone(3746.25f, 1429.25f, 3));
-                c.extraMarkers.push_back(MakeMarker(c.playerX + 900.0f, c.playerZ, MinimapGpu::MarkerKind::Waypoint,
-                    MinimapGpu::MarkerPulse | MinimapGpu::MarkerRimClamp));
-                std::copy(background, background + 3, c.background);
-                ok = RenderCase(vk, in, c, trialMemory, dir, nullptr, nullptr, &out);
-            }
-            else
-            {
-                MenuCase mc;
-                mc.name = "backdrop_" + label;
-                mc.drawMinimap = true;
-                std::copy(background, background + 3, mc.background);
-                ok = RenderMenuCase(vk, in, mc, 2560, 1440, trialMemory, dir, &out);
-            }
+            Case c;
+            c.name = "backdrop_" + label;
+            c.radiusPx = scene == 0 ? 125.0f : 375.0f;
+            c.pad = scene == 0 ? 0 : 40;
+            c.timeSeconds = 0.6f;
+            c.zones.push_back(MakeZone(3746.25f, 1429.25f, 3));
+            c.extraMarkers.push_back(MakeMarker(c.playerX + 900.0f, c.playerZ, MinimapGpu::MarkerKind::Waypoint,
+                MinimapGpu::MarkerPulse | MinimapGpu::MarkerRimClamp));
+            std::copy(background, background + 3, c.background);
+            const bool ok = RenderCase(vk, in, c, trialMemory, dir, nullptr, nullptr, &out);
             g_output = hdrMode;
             return ok;
         };
-        const char* sceneNames[3] = { "map_1x", "map_3x", "menu_1440p" };
-        for (int scene = 0; scene < (withMenu ? 3 : 2); ++scene)
+        const char* sceneNames[2] = { "map_1x", "map_3x" };
+        for (int scene = 0; scene < 2; ++scene)
         {
             const float black[3] = {}, white[3] = { 1, 1, 1 };
             DecodedImage overBlack, overWhite;
@@ -1685,50 +1230,6 @@ namespace
                 Check(bright ? e.p99 <= 56.0 : e.p99 <= 16.0 && e.over24 <= 0.2, ("translucent parts look like SDR over " + label).c_str());
             }
         }
-    }
-
-    void RunMenuCases(Vk& vk, const Inputs& in, bool trialMemory, const std::string& dir)
-    {
-        CreateDirectoryA(dir.c_str(), nullptr);
-        std::vector<MenuCase> cases;
-        MenuCase c;
-        c = MenuCase{}; c.name = "menu_closed"; c.open = false; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_all_off_sel1"; c.enabled = 0; c.effective = 0; c.selected = 0; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_defaults_sel3"; c.selected = 2; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_ground_on_sel2"; c.enabled = 0x7; c.effective = 0x7; c.selected = 1; cases.push_back(c);
-        // mixed: rows 1/2 available, row 3 failed check (reason 2), row 4 unsafe (reason 5), a refused toggle on row 4
-        c = MenuCase{}; c.name = "menu_mixed_locked_sel4"; c.enabled = 0xB; c.available = 0x3; c.effective = 0x3;
-        c.reasons = (EmbervaleLoot::kReasonSiteFailed << 8) | (EmbervaleLoot::kReasonUnsafe << 12); c.mode = EmbervaleLoot::kModeHost;
-        c.selected = 3; c.flashRow = 3; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_client"; c.available = 0; c.effective = 0; c.reasons = 0x1111; c.mode = EmbervaleLoot::kModeClient; cases.push_back(c);
-        // 9.9: no effect right now, but every row keeps its colours and can be switched
-        c = MenuCase{}; c.name = "menu_client_all_on_sel4"; c.enabled = 0xF; c.available = 0; c.effective = 0; c.reasons = 0x1111;
-        c.mode = EmbervaleLoot::kModeClient; c.selected = 3; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_waiting"; c.reasons = 0x7777; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_starting"; c.available = 0; c.effective = 0; c.reasons = 0x4444;
-        c.mode = EmbervaleLoot::kModeUnknown; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_restart"; c.available = 0; c.effective = 0; c.reasons = 0x8888;
-        c.mode = EmbervaleLoot::kModeUnknown; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_no_player_press"; c.available = 0; c.effective = 0; c.reasons = 0x6666;
-        c.mode = EmbervaleLoot::kModeHost; c.selected = 1; c.pressRow = 1; cases.push_back(c);
-        // row 1 failed (hard), the others are only without effect on this server
-        c = MenuCase{}; c.name = "menu_client_mixed_locked"; c.enabled = 0xE; c.available = 0; c.effective = 0; c.reasons = 0x1112;
-        c.mode = EmbervaleLoot::kModeClient; c.fallbackInput = true; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_conflict"; c.available = 0; c.effective = 0; c.reasons = 0x3333; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_missing"; c.heartbeatStale = true; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_fallback_footer"; c.fallbackInput = true; c.selected = 1; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_only"; c.fullFrame = true; cases.push_back(c);
-        c = MenuCase{}; c.name = "menu_with_minimap"; c.drawMinimap = true; c.fullFrame = true; c.selected = 2; cases.push_back(c);
-
-        const std::uint32_t sizes[3][2] = { { 1920, 1080 }, { 2560, 1440 }, { 3840, 2160 } };
-        for (const MenuCase& mc : cases)
-            for (const auto& size : sizes)
-            {
-                const bool ok = RenderMenuCase(vk, in, mc, size[0], size[1], trialMemory, dir);
-                Check(ok, ("rendered menu case " + mc.name).c_str());
-                if (vk.deviceLost)
-                    return;
-            }
     }
 
     // ------------------------------------------------------------------ cave view (docs/cave-map.md 6.2)
@@ -2503,9 +2004,6 @@ int main(int argc, char** argv)
     const bool keepLayers = HasFlag(argc, argv, "--keep-implicit-layers");
     const bool extra = !HasFlag(argc, argv, "--no-extra");
     const std::string pinsDir = ArgValue(argc, argv, "--pins-outdir", outDir + "\\pins_altars");
-    const bool menuOnly = HasFlag(argc, argv, "--menu-only");
-    const bool menu = menuOnly || HasFlag(argc, argv, "--menu");
-    const std::string menuDir = ArgValue(argc, argv, "--menu-outdir", outDir + "\\menu");
     const std::string caveDir = ArgValue(argc, argv, "--cave-outdir", outDir + "\\cave");
     g_cavesPath = ArgValue(argc, argv, "--caves", assets + "\\embervale_caves.bin");
     const bool caveFailLate = HasFlag(argc, argv, "--cave-fail-late");
@@ -2579,12 +2077,14 @@ int main(int argc, char** argv)
     }
     if (bench > 0)
     {
-        MenuCase mc;
-        mc.name = "bench";
-        mc.drawMinimap = true;
-        mc.passes = bench + 1;
+        Case c;
+        c.name = "bench.png";
+        c.frameWidth = 2560;
+        c.frameHeight = 1440;
+        c.radiusPx = 160.0f;
+        c.passes = bench + 1;
         DecodedImage ignored;
-        Check(RenderMenuCase(vk, in, mc, 2560, 1440, trialMemory, outDir, &ignored), "bench rendered");
+        Check(RenderCase(vk, in, c, trialMemory, outDir, nullptr, nullptr, &ignored), "bench rendered");
         DestroyVulkan(vk);
         return g_failures == 0 ? 0 : 1;
     }
@@ -2664,8 +2164,6 @@ int main(int argc, char** argv)
         c.centerX = 1920.0f - 58.0f - 12.0f - 125.0f; c.centerY = 70.0f + 12.0f + 125.0f; cases.push_back(c);
     }
 
-    if (menuOnly)
-        cases.clear();
     std::vector<std::uint8_t> unorm1x;
     for (const Case& c : cases)
     {
@@ -2725,17 +2223,13 @@ int main(int argc, char** argv)
             Check(total > 0 && bright * 1000 < total, "fog all zero renders only smoke (no parchment)");
         }
     }
-    if (extra && !menuOnly && !vk.deviceLost)
+    if (extra && !vk.deviceLost)
         RunPinsAltars(vk, in, trialMemory, pinsDir);
-    if (!menuOnly && !vk.deviceLost)
+    if (!vk.deviceLost)
         RunNegativeChecks(vk, in);
-    if (menu && !vk.deviceLost)
-        RunMenuCases(vk, in, trialMemory, menuDir);
     if (g_output.hdr10 && !vk.deviceLost)
     {
-        RunHdrPatches(vk);
-        if (!menuOnly)
-            RunHdrBackdrops(vk, in, trialMemory, outDir + "\\backdrops", menu);
+        RunHdrBackdrops(vk, in, trialMemory, outDir + "\\backdrops");
         ImageError sum;
         for (const ImageError& e : g_hdrErrors)
         {
@@ -2750,7 +2244,7 @@ int main(int argc, char** argv)
         Check(!g_hdrErrors.empty() && sum.mean <= 1.5 && sum.over8 <= 1.0, "HDR vs SDR: mean of means <= 1.5, average share over 8 <= 1 %");
     }
     // After every other case, so their order and output stay as they were.
-    if (extra && !menuOnly && !vk.deviceLost)
+    if (extra && !vk.deviceLost)
         RunCaveCases(vk, in, trialMemory, caveDir, caveFail);
 
     DestroyVulkan(vk);

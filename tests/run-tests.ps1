@@ -7,6 +7,7 @@
   -Exe <path,...>    copies of enshrouded.exe for the fog, markers and marks tests (tests\README.md);
                      without it they run with --no-exe
   -NoRun             build only
+  The GPU tests (gpu_offscreen_test, present_gpu_test) are only built, and only when -Only names them.
   -LowPriority       idle priority for this script and everything it starts
 
   One compiler process at a time. Output: build\tests, objects: build\obj.
@@ -42,7 +43,13 @@ $tests = @(
   @{ Name = "map_features_test"; Project = $true; Args = @() },
   @{ Name = "renderer_test"; Project = $true; Args = @() }
 )
+$gpuTests = @(
+  @{ Name = "gpu_offscreen_test"; Folder = "tools"; Sources = @("gpu_minimap", "cave_layout") + $cave; BuildOnly = $true },
+  @{ Name = "present_gpu_test"; Sources = @("live_fog", "live_map_markers", "live_waypoint", "live_altars", "gpu_minimap", "cave_layout") + $cave;
+    Options = @("/EHa", "/W3", "/DUNICODE", "/D_UNICODE", "user32.lib"); BuildOnly = $true }
+)
 if ($Only.Count) {
+  $tests += $gpuTests
   $unknown = @($Only | Where-Object { $_ -notin $tests.Name })
   if ($unknown.Count) { throw "Unknown test: $($unknown -join ', ')" }
   $tests = @($tests | Where-Object { $_.Name -in $Only })
@@ -81,11 +88,12 @@ try {
       $built = (Invoke-Cl "layer_test_mod" @("/LD", "/DLAYER_TEST_MOD", "tests\layer_test.cpp", "/Fe:build\layer_test\minimap_mod.dll")) -and
         (Invoke-Cl "layer_test" @("tests\layer_test.cpp", "/Fe:$program"))
     } else {
-      $sources = @("tests\$name.cpp") + @($test.Sources | ForEach-Object { "src\rework\$_.cpp" })
-      $built = Invoke-Cl $name (@("/O2", "/I", "src", "/I", "tools") + $sources + @("/Fe:$program"))
+      $folder = if ($test.Folder) { $test.Folder } else { "tests" }
+      $sources = @("$folder\$name.cpp") + @($test.Sources | ForEach-Object { "src\rework\$_.cpp" })
+      $built = Invoke-Cl $name (@("/O2", "/I", "src", "/I", "tools", "/I", "include") + $sources + @("/Fe:$program") + @($test.Options | Where-Object { $_ }))
     }
     if (-not $built) { $failed += "$name (build)"; continue }
-    if ($NoRun) { continue }
+    if ($NoRun -or $test.BuildOnly) { continue }
     $arguments = $test.Args
     & ".\$program" @arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { $failed += "$name (exit $LASTEXITCODE)" }
@@ -97,4 +105,5 @@ if ($failed.Count) {
   Write-Host "FAILED: $($failed -join ', ')"
   exit 1
 }
-Write-Host "OK: $($tests.Count) tests $(if ($NoRun) { 'built' } else { 'passed' })"
+$ran = @($tests | Where-Object { -not ($NoRun -or $_.BuildOnly) }).Count
+Write-Host "OK: $ran tests passed, $($tests.Count - $ran) only built"

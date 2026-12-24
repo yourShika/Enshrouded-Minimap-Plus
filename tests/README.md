@@ -1,5 +1,14 @@
 # Regression tests
 
+`run-tests.ps1` builds and runs every offline test below, one compiler process at a time:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -LowPriority
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -LowPriority -Only cave_map_test,tracking_test
+```
+
+Without `-Exe <copies of enshrouded.exe>` the fog, markers and marks tests run with `--no-exe`.
+
 ## Pergament rework modules (no game needed)
 
 From a Visual Studio x64 Native Tools prompt at the repository root:
@@ -110,7 +119,7 @@ checks the cave map keys (`cave_map`, `cave_view_key`, `cave_world`, `cave_map_s
 `cave_layout`: defaults, file values, the config line), the floor plan service (`off` loads
 nothing, a missing file logs one `cave layout unavailable` line, the shipped file copied to a
 temporary mod folder logs `cave layout ready` and switches to `near`), that `cave_detect_log=false` keeps the detector stepping for
-the cave map, the view key cycle (ignored while the loot menu is open) and the cave zoom.
+the cave map, the view key cycle and the cave zoom.
 The fake device fails the whole Pergament renderer, so a failure of only the cave pipeline is
 covered on the GPU by `gpu_offscreen_test --cave-fail`, `--cave-fail-late` and
 `--cave-fail-helper`.
@@ -122,7 +131,7 @@ Read-only validators against the running game (they open it with
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_fog.cpp src\rework\live_fog.cpp /Fe:build\tools\validate_fog.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_markers.cpp src\rework\live_map_markers.cpp /Fe:build\tools\validate_markers.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_marks.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\live_map_markers.cpp /Fe:build\tools\validate_marks.exe
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp src\rework\map_layers.cpp src\rework\gpu_menu.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp src\rework\game_input.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp user32.lib gdi32.lib /Fe:build\tools\gpu_offscreen_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp src\rework\map_layers.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp /Fe:build\tools\gpu_offscreen_test.exe
 ```
 
 `--exe <enshrouded.exe>` checks the file only; the comment at the top of each tool lists its options.
@@ -140,7 +149,7 @@ renderer build and submit on a real GPU, with offscreen images. `layer_test` che
 the layer passes to the mod:
 
 ```powershell
-cl /nologo /O2 /EHa /W3 /std:c++17 /DUNICODE /D_UNICODE /I src /I tools /I include tests\present_gpu_test.cpp src\rework\live_fog.cpp src\rework\live_map_markers.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\map_layers.cpp src\rework\gpu_minimap.cpp src\rework\game_input.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp src\rework\gpu_menu.cpp src\rework\cave_detect.cpp src\rework\cave_map.cpp src\rework\cave_layout.cpp user32.lib gdi32.lib /Fe:build\tests\present_gpu_test.exe
+cl /nologo /O2 /EHa /W3 /std:c++17 /DUNICODE /D_UNICODE /I src /I tools /I include tests\present_gpu_test.cpp src\rework\live_fog.cpp src\rework\live_map_markers.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\map_layers.cpp src\rework\gpu_minimap.cpp src\rework\cave_detect.cpp src\rework\cave_map.cpp src\rework\cave_layout.cpp user32.lib /Fe:build\tests\present_gpu_test.exe
 .\build\tests\present_gpu_test.exe assets build\present_gpu
 cl /nologo /EHsc /W4 /std:c++17 /LD /DLAYER_TEST_MOD tests\layer_test.cpp /Fe:build\layer_test\minimap_mod.dll
 cl /nologo /EHsc /W4 /std:c++17 tests\layer_test.cpp /Fe:build\layer_test\layer_test.exe
@@ -190,35 +199,9 @@ the map turns. Where a 1 m texel covers at least 3 px (`_3x`, zoom 9) none are a
 5 and 6 in `_1x` a one-texel island of the real plan and the trail's ink edge are single pixels
 themselves, so the count is only printed.
 
-`--menu` adds the loot menu cases (17 states at 1080p,
-1440p and 2160p) in `<outdir>\menu` (`--menu-outdir` changes it); `--menu-only`
-skips every minimap case before them. Start it at below-normal priority.
-
-## Loot menu (no game needed)
-
-```powershell
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I include tests\loot_menu_test.cpp src\rework\loot_menu.cpp src\rework\menu_labels.cpp src\rework\game_input.cpp user32.lib gdi32.lib /Fe:build\tests\loot_menu_test.exe
-.\build\tests\loot_menu_test.exe
-```
-
-`loot_menu_test` covers which rows can be switched (every reason), the width of every hint,
-`PublishWorld` (sample time, verified samples only), the key filter and swallow policy, the menu
-state machine against the shared block (pending, locks, heartbeat), the layout at three
-resolutions and the German labels (GDI bake, glyph coverage). Its toggle publish-order stress
-test runs the loot mod's own `PublishState`, which lives in the separate
-[Enshrouded-Loot-Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet) repository: build
-with `/DLOOT_MENU_TEST_WITH_LOOT_SETTINGS`, `/I <Loot Magnet>\src` and
-`<Loot Magnet>\src\loot\loot_settings.cpp` to include it; otherwise it prints `SKIP`. The loot
-mod's own tests live in that repository.
-
-The MSBuild tests (`map_features_test`, `markers_test`, `renderer_test`,
-`tracking_test`) include `src\dllmain.cpp` and therefore also compile
-the loot menu sources (`src\rework\game_input.cpp`, `loot_menu.cpp`,
-`menu_labels.cpp`, `gpu_menu.cpp`). `map_features_test` also checks
-`loot_menu_key` (F8 accepted; F1, F12, the minimap toggle key, Numpad * and
-unknown names fall back to F9) and that the menu panel stays on screen and clear
-of the minimap for every `position`, `minimap_size` 70/100/160, both map styles
-and four resolutions. MSBuild's incremental check does not always see changes in
+The MSBuild tests (`map_features_test`, `markers_test`, `renderer_test`, `tracking_test`) include
+`src\dllmain.cpp`. `map_features_test` also checks the key names and that the `loot_menu_key` of an
+old 1.0.0 config changes nothing. MSBuild's incremental check does not always see changes in
 `src\dllmain.cpp` through the test's `#include`; use `/t:Rebuild` after editing it.
 
 # Camera tracking regression tests

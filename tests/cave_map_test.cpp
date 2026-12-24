@@ -1208,13 +1208,13 @@ namespace
             "world: cave_world is sanitised (lower case, [a-z0-9_-], max 32, \"\"/auto = automatic)");
 
         bool fell = false;
-        Check(CM::ResolveViewKey(0x76, 0x79, 0x78, &fell) == 0x76 && !fell, "key: F7 is used");
-        Check(CM::ResolveViewKey(0, 0x79, 0x78, &fell) == 0x76 && fell, "key: unknown -> F7");
-        Check(CM::ResolveViewKey(0x76, 0x79, 0x76, &fell) == 0x75 && fell, "key: F7 taken by the loot key -> F6");
-        Check(CM::ResolveViewKey(0x77, 0x78, 0x77, &fell) == 0x76 && fell, "key: toggle F9 + loot fallback F8 + cave F8 -> F7");
-        Check(CM::ResolveViewKey(0x70, 0x79, 0x78, &fell) == 0x76 && fell && CM::ResolveViewKey(0x7B, 0x79, 0x78, &fell) == 0x76 && fell &&
-            CM::ResolveViewKey(0x6A, 0x79, 0x78, &fell) == 0x76 && fell, "key: F1, F12 and Numpad * fall back");
-        Check(CM::ResolveViewKey(0x79, 0x79, 0x78, &fell) == 0x76 && fell, "key: the toggle key falls back");
+        Check(CM::ResolveViewKey(0x76, 0x79, &fell) == 0x76 && !fell, "key: F7 is used");
+        Check(CM::ResolveViewKey(0, 0x79, &fell) == 0x76 && fell, "key: unknown -> F7");
+        Check(CM::ResolveViewKey(0x76, 0x76, &fell) == 0x75 && fell, "key: F7 taken by the toggle key -> F6");
+        Check(CM::ResolveViewKey(0x78, 0x79, &fell) == 0x78 && !fell, "key: another free key is used");
+        Check(CM::ResolveViewKey(0x70, 0x79, &fell) == 0x76 && fell && CM::ResolveViewKey(0x7B, 0x79, &fell) == 0x76 && fell &&
+            CM::ResolveViewKey(0x6A, 0x79, &fell) == 0x76 && fell, "key: F1, F12 and Numpad * fall back");
+        Check(CM::ResolveViewKey(0x79, 0x79, &fell) == 0x76 && fell, "key: the toggle key falls back");
         Check(std::strcmp(CM::KeyName(0x76), "F7") == 0 && std::strcmp(CM::KeyName(0x2D), "Insert") == 0, "key: names");
     }
 
@@ -1347,10 +1347,8 @@ namespace
         Check(Count("[Minimap] cave map saved | world=local-5 |") == 1 && Exists(dir + L"\\local-5.bin"), "runtime: the first save");
         CM::SetViewModeForTest(CM::ViewMode::Surface);
         Check(!CM::IsViewShown(), "runtime: mode surface hides the cave view at once");
-        CM::OnViewKey(false, &Sink);
+        CM::OnViewKey(&Sink);
         Check(CM::Mode() == CM::ViewMode::Cave && Count("[Minimap] cave view mode=cave | key=F7") == 1, "runtime: the key cycles and logs");
-        CM::OnViewKey(true, &Sink);
-        Check(CM::Mode() == CM::ViewMode::Cave, "runtime: the key is ignored while the loot menu is open");
         CM::SetViewModeForTest(CM::ViewMode::Auto);
         std::vector<Sample> more;
         for (int i = 0; i < 30; ++i)
@@ -1371,8 +1369,8 @@ namespace
         CM::SetBroken("exception in update (bad_alloc)", &Sink);
         Check(!CM::IsActive() && !CM::IsViewShown() && Count("[Minimap] cave map off | reason=exception in update (bad_alloc)") == 1,
             "runtime: SetBroken turns the map off with one line");
-        CM::OnViewKey(false, &Sink);
-        CM::OnViewKey(false, &Sink);
+        CM::OnViewKey(&Sink);
+        CM::OnViewKey(&Sink);
         Check(Count("cave view key ignored") == 1, "runtime: a key press while off logs once");
         CM::ResetSession(2000, &Sink);
         CM::Shutdown(5000);
@@ -1409,8 +1407,8 @@ namespace
         CM::InjectForTest(s.data(), s.size());
         CM::Update(t += 500, ctx, &Sink);
         Check(CM::IsViewShown() && CM::Mode() == CM::ViewMode::Auto, "runtime forced: the hall shows the cave view");
-        CM::OnViewKey(false, &Sink);
-        CM::OnViewKey(false, &Sink);
+        CM::OnViewKey(&Sink);
+        CM::OnViewKey(&Sink);
         CM::PresentFrame frame;
         CM::CopyPresentFrame(frame);
         Check(CM::Mode() == CM::ViewMode::Cave && CM::IsViewShown() && frame.mode == CM::ViewMode::Cave && frame.viewShown,
@@ -1434,7 +1432,7 @@ namespace
             Count("[Minimap] cave view=surface (was cave) | reason=jump | mode=auto") == 1,
             "runtime forced: one mode line, then the view line with mode=auto");
         // the key again: Surface; the session end puts it back to Auto with one line
-        CM::OnViewKey(false, &Sink);
+        CM::OnViewKey(&Sink);
         Check(CM::Mode() == CM::ViewMode::Surface, "runtime forced: the next press starts the cycle again (surface)");
         CM::ResetSession(2000, &Sink);
         Check(CM::Mode() == CM::ViewMode::Auto && Count("[Minimap] cave view mode=auto (was surface) | reason=session end | view=surface") == 1,
@@ -2027,7 +2025,7 @@ namespace
         CM::FormatOffLine(l, sizeof(l), "exception in update (bad_alloc)");
         Same(l, "[Minimap] cave map off | reason=exception in update (bad_alloc)");
         CM::FormatKeyLine(l, sizeof(l), "F9", 0x76);
-        Same(l, "[Minimap] cave view key | cave_view_key \"F9\" rejected (F1, F12, Numpad *, the toggle or loot menu key or unknown); using F7");
+        Same(l, "[Minimap] cave view key | cave_view_key \"F9\" rejected (F1, F12, Numpad *, the toggle key or unknown); using F7");
         CM::FormatFloorLine(l, sizeof(l), 750.0f, 762.5f, 5995.3f, 749.8f, 1413.2f);
         Same(l, "[Minimap] cave floor | floor_y=750.0 (was 762.5) | player=5995.3/749.8/1413.2");
         CM::FormatStairLine(l, sizeof(l), 5901.5f, 1492.3f, 762.5f, 748.0f, 15);

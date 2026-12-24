@@ -47,10 +47,6 @@
     <ClCompile Include="..\src\rework\live_altars.cpp" />
     <ClCompile Include="..\src\rework\map_layers.cpp" />
     <ClCompile Include="..\src\rework\gpu_minimap.cpp" />
-    <ClCompile Include="..\src\rework\game_input.cpp" />
-    <ClCompile Include="..\src\rework\loot_menu.cpp" />
-    <ClCompile Include="..\src\rework\menu_labels.cpp" />
-    <ClCompile Include="..\src\rework\gpu_menu.cpp" />
     <ClCompile Include="..\src\rework\cave_detect.cpp" />
     <ClCompile Include="..\src\rework\cave_map.cpp" />
     <ClCompile Include="..\src\rework\cave_layout.cpp" />

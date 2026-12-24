@@ -5,7 +5,6 @@ static BOOL WINAPI HiddenCursor(CURSORINFO* info) { info->flags = 0; return TRUE
 #define GetCursorInfo HiddenCursor
 #include "../src/dllmain.cpp"
 #undef GetCursorInfo
-#include "../src/rework/game_input.h"
 #include <iostream>
 
 namespace
@@ -272,91 +271,6 @@ namespace
         Check(TryGetSwapchainSnapshot(0xA00, record) && record.createInfoKnown && record.colorSpace == hdr10,
             "the swapchain records survive an unload");
     }
-
-    // A loot menu that cannot be drawn must not open, because it would take keys unseen. F9 goes
-    // through the real window procedure and TrySubmitVulkanMinimap. The window is never shown.
-    void CheckMenuOutput()
-    {
-        constexpr std::uint32_t srgb = 0, hdr10 = 1000104008, dolbyVision = 1000104009;
-        WNDCLASSW windowClass{};
-        windowClass.lpfnWndProc = DefWindowProcW;
-        windowClass.hInstance = GetModuleHandleW(nullptr);
-        windowClass.lpszClassName = L"localWindowClass";
-        RegisterClassW(&windowClass);
-        const HWND window = CreateWindowExW(0, windowClass.lpszClassName, L"", 0, 0, 0, 0, 0, nullptr, nullptr, windowClass.hInstance, nullptr);
-        LootMenu::Initialize(nullptr, VK_F9);
-        Check(window != nullptr && GameInput::Installed(), "the test window gets the menu's window procedure");
-        g_playerPosition = {};
-        g_playerPosition.valid = true;
-
-        void* const handle = reinterpret_cast<void*>(0xC00);
-        const auto create = [&](std::uint32_t format, std::uint32_t colorSpace)
-        {
-            VkSwapchainCreateInfoKHR info{};
-            info.imageFormat = format;
-            info.imageColorSpace = colorSpace;
-            info.imageExtent = { 2560, 1440 };
-            EmbervaleMinimap_OnSwapchain(reinterpret_cast<void*>(1), &info, handle);
-        };
-        // A fake renderer that matches the swapchain, so the frame of an open menu builds nothing.
-        const auto matchRenderer = [&]
-        {
-            SwapchainRuntimeInfo record{};
-            Check(TryGetSwapchainSnapshot(0xC00, record), "the swapchain is known");
-            Setup();
-            g_renderer.swapchain = record.handle; g_renderer.swapchainGeneration = record.generation;
-            g_renderer.width = record.width; g_renderer.height = record.height;
-            g_renderer.format = record.format; g_renderer.colorSpace = record.colorSpace;
-            g_lootMenuRendererFailed = false;
-        };
-        const auto frame = [&](bool f9, uintptr_t swapchain = 0xC00)
-        {
-            if (f9)
-            {
-                SendMessageW(window, WM_KEYDOWN, VK_F9, 0x00430001);
-                SendMessageW(window, WM_KEYUP, VK_F9, static_cast<LPARAM>(0xC0430001));
-            }
-            g_playerPosition.lastUpdateTick = GetTickCount();
-            TrySubmitVulkanMinimap(reinterpret_cast<void*>(2), present, swapchain, 0, adjusted, &adjustedSemaphore);
-            return LootMenu::IsOpen();
-        };
-
-        Setup();
-        g_renderer = {};
-        g_minimapVisible = false;
-        create(64, dolbyVision);
-        bool open = frame(true);
-        open = frame(false) || open;
-        Check(!open, "unsupported output: not even the first F9 opens the menu");
-        Check(!frame(true, 0xC10), "without a create info, F9 does not open the menu");
-        g_minimapVisible = true;
-        for (int press = 0; press < 5; ++press)
-        {
-            open = frame(true) || open;
-            open = frame(false) || open;
-        }
-        Check(!open && !g_renderer.ready, "F9 does not open it after the failed builds either");
-
-        g_minimapVisible = false;
-        create(64, hdr10);
-        matchRenderer();
-        Check(frame(true), "a supported swapchain on the same handle: F9 opens the menu at once, also with the map hidden");
-        create(64, dolbyVision);
-        g_lootMenuRendererFailed = false;                // set by the fake device; would close the menu too
-        Check(!frame(false), "an open menu closes on the first frame of an unsupported swapchain");
-        Check(!frame(true), "and F9 does not open it again");
-        create(37, srgb);
-        matchRenderer();
-        open = frame(true);
-        Check(open && !frame(true), "SDR output: F9 opens and closes the menu");
-
-        LootMenu::Shutdown();
-        DestroyWindow(window);
-        UnregisterClassW(windowClass.lpszClassName, windowClass.hInstance);
-        g_renderer = {};
-        g_playerPosition = {};
-        g_minimapVisible = true;
-    }
 }
 
 int main()
@@ -554,7 +468,6 @@ int main()
     Check(g_minimapPresentDisabled.load() && !gpu.idle && gpu.destroyedFences == 0,
         "submitted objects are left for the unload teardown instead of an idle wait on the present thread");
     g_minimapPresentDisabled = false;
-    CheckMenuOutput();
     CheckSwapchainOutput();
     return 0;
 }

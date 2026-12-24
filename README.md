@@ -13,8 +13,7 @@
 Minimap Plus draws a round minimap straight into the game's own frame (no extra window and no
 overlay program). It is a native Shroudtopia mod and grew out of
 [Enshrouded Minimap by elxokker](https://github.com/elxokker/Enshrouded-minimap). This edition
-adds the "Pergament" map style, live markers, HDR10 support, an in-game settings menu for the
-loot mod and a full cave map.
+adds the "Pergament" map style, live markers, HDR10 support and a full cave map.
 
 > Not affiliated with or endorsed by Keen Games. Use at your own risk; see the
 > [disclaimer](#disclaimer).
@@ -71,15 +70,6 @@ loot mod and a full cave map.
 |---|---|
 | ![cave_layout modes](docs/images/cave_layout_modes.png) | ![Forced view badge](docs/images/forced_view_badge.png) |
 
-**Loot menu (`F9`)**
-
-Minimap Plus draws the settings menu of the separate loot mod
-[Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet): four live switches
-for collecting ground items, mined drops, enemy loot and chest contents. Without the loot mod the
-menu only says that it is not loaded. The menu labels are in German.
-
-![F9 loot menu](docs/images/loot_menu.png)
-
 The minimap pictures above are offscreen renders from the project's GPU test (the same renderer
 and shaders as in the game, with test positions); the first picture is a screenshot from the game.
 
@@ -97,8 +87,6 @@ and shaders as in the game, with test positions); the first picture is a screens
   `MSVCP140.dll` and `VCRUNTIME140.dll`). Most Windows PCs with Steam games already have it; if
   not, install it from Microsoft (search for "Latest supported Visual C++ Redistributable").
 - A GPU and driver with Vulkan (the game itself needs it).
-- Optional: [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet) for the
-  `F9` loot menu.
 
 ## Installation
 
@@ -154,8 +142,6 @@ To uninstall, delete `mods\minimap_mod`. The mod never touches your save games.
 | `F10` | Show or hide the minimap (`toggle_key`; Numpad `*` also works) |
 | `+` / `-` | Zoom in / out (main and numpad keys). In the cave view the zoom has its own steps. |
 | `F7` | Cave view: **Auto** -> always **Surface** -> always **Cave** -> Auto (`cave_view_key`) |
-| `F9` | Open or close the loot menu (`loot_menu_key`; the switches need Enshrouded Loot Magnet) |
-| In the `F9` menu | Up/Down select, `Space` or `Enter` switches, `1`-`4` switch a row directly, `F9` or `Esc` closes |
 
 **Forced view badge.** While `F7` forces a view, a small badge sits on the rim opposite the
 `N`: a light badge with a chevron up means "Surface forced", a dark badge with a chevron down
@@ -181,8 +167,7 @@ play. Keys you leave out use the defaults below (`mods\minimap_mod\mod.json` lis
       "flame_level": 0,
       "cave_map": true,
       "cave_view_key": "F7",
-      "cave_layout": "full",
-      "loot_menu_key": "F9"
+      "cave_layout": "full"
     }
   }
 }
@@ -239,11 +224,10 @@ known for the current builds, so on 27054636 and later they are not drawn.
 | `cave_world` | `""` | Name of the trail file. Empty = automatic (`local-<slot>` for a local world, `online` on a server). Letters, digits, `_`, `-`, up to 32. |
 | `cave_detect_log` | `true` | Log lines of the cave detector and the cave map. |
 
-**Loot menu and advanced**
+**Advanced**
 
 | Key | Default | What it does |
 |---|---|---|
-| `loot_menu_key` | `"F9"` | Key that opens the loot menu. |
 | `live_hooks` | `true` | Read at game start. `false` disables the fog and world-map hooks (smoke only, no markers); for troubleshooting stutter. |
 | `debug_reveal_map` | `false` | Debug only: shows the whole map as explored. |
 | `legacy_render_hooks` | `false` | No effect on current builds. |
@@ -332,10 +316,10 @@ Repository layout:
 | Path | What |
 |---|---|
 | `src/dllmain.cpp` | mod entry, hooks, config, present path |
-| `src/rework/` | renderer, fog, markers, waypoints, altars, cave detector, cave map, floor plan, loot menu |
+| `src/rework/` | renderer, fog, markers, waypoints, altars, cave detector, cave map, floor plan |
 | `src/vk_layer/` | the implicit Vulkan layer |
 | `shaders/` | HLSL sources of the shaders |
-| `include/` | Shroudtopia headers and the shared memory layout of the loot menu |
+| `include/` | Shroudtopia headers |
 | `assets/` | runtime data copied next to the DLL |
 | `tools/` | data generators, validators and the offscreen GPU test |
 | `tests/` | unit and integration tests |
@@ -372,9 +356,6 @@ Press `F7` to force the surface view.
 **How do I reset the cave map of a world?** Delete its file in `mods\minimap_mod\cave_trails`
 while the game is closed.
 
-**F9 shows "Beute-Mod nicht geladen".** That means "loot mod not loaded": install
-[Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet), or ignore the menu.
-
 More log lines and what they mean: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 **Reporting a problem.** Open an issue with the game build (Steam > Enshrouded > Properties >
@@ -390,7 +371,7 @@ Updates shows the build ID), the mod version, what you did and the `[Minimap]` l
   waypoints, world-map mirroring, death markers, the camera tracking fix and the renderer
   robustness work with its tests.
 - **[yourShika](https://github.com/yourShika)** - Pergament renderer, Vulkan layer bridge, ports to
-  the 2026 game builds, HDR10, the loot menu and the cave map.
+  the 2026 game builds, HDR10 and the cave map.
 - **Keen Games** - Enshrouded and the game data the map is drawn from.
 - The **[Shroudtopia](https://github.com/s0t7x/shroudtopia)** mod loader (MIT License); its
   interface headers are in `include/`.
@@ -448,9 +429,6 @@ markierter Punkt, die Baubereiche deiner Flammenaltäre und eine Höhlenkarte mi
   der Rand gegenüber dem N ein kleines Abzeichen (hell mit Pfeil nach oben = Oberfläche, dunkel
   mit Pfeil nach unten = Höhle). Nach Schnellreise, Portal oder beim Verlassen der Welt springt
   es von selbst auf Auto zurück.
-- `F9`: Beute-Menü des separaten Mods
-  [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet). Ohne ihn steht im
-  Menü "Beute-Mod nicht geladen".
 
 **Höhlenmodus.** Unter Tage (nach etwa 8 Sekunden) und in den Hallen der Erloschenen (sofort)
 zeigt die Minimap den Grundriss der Höhle auf deiner Etage und die Wege, die du gelaufen bist.

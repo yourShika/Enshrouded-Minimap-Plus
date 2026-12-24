@@ -15,7 +15,6 @@
       "active": true,
       "position": "bottom-right",
       "toggle_key": "F10",
-      "loot_menu_key": "F9",
       "render_camera_fallback": true,
       "debug_logging": false,
       "show_other_players": true,

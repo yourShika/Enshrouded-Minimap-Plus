@@ -107,18 +107,14 @@
     <ClInclude Include="src\rework\gpu_minimap.h" />
     <ClInclude Include="src\rework\output_color.h" />
     <ClInclude Include="src\rework\vk_min.h" />
+    <ClInclude Include="src\rework\key_names.h" />
     <ClInclude Include="src\rework\minimap_shaders_spv.h" />
-    <ClInclude Include="src\rework\game_input.h" />
     <ClInclude Include="src\rework\camera_iterators.h" />
     <ClInclude Include="src\rework\local_player_layout.h" />
-    <ClInclude Include="src\rework\loot_menu.h" />
-    <ClInclude Include="src\rework\menu_labels.h" />
-    <ClInclude Include="src\rework\gpu_menu.h" />
     <ClInclude Include="src\rework\cave_halls_table.h" />
     <ClInclude Include="src\rework\cave_detect.h" />
     <ClInclude Include="src\rework\cave_map.h" />
     <ClInclude Include="src\rework\cave_layout.h" />
-    <ClInclude Include="include\embervale_loot_shared.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\dllmain.cpp" />
@@ -128,10 +124,6 @@
     <ClCompile Include="src\rework\live_altars.cpp" />
     <ClCompile Include="src\rework\map_layers.cpp" />
     <ClCompile Include="src\rework\gpu_minimap.cpp" />
-    <ClCompile Include="src\rework\game_input.cpp" />
-    <ClCompile Include="src\rework\loot_menu.cpp" />
-    <ClCompile Include="src\rework\menu_labels.cpp" />
-    <ClCompile Include="src\rework\gpu_menu.cpp" />
     <ClCompile Include="src\rework\cave_detect.cpp" />
     <ClCompile Include="src\rework\cave_map.cpp" />
     <ClCompile Include="src\rework\cave_layout.cpp" />

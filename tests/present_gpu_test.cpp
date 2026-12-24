@@ -1,7 +1,7 @@
 // Runs the production swapchain records, renderer build and submit on a real GPU with offscreen
 // "swapchain" images: HDR10 switched on and off on a reused handle, unsupported outputs, a
-// changed white level, the classic style (textured and raster frame), the menu renderer and the
-// cave view (docs/cave-map.md; images in <outdir>\cave).
+// changed white level, the classic style (textured and raster frame) and the cave view
+// (docs/cave-map.md; images in <outdir>\cave).
 //
 //   present_gpu_test.exe <assets folder> <output folder for PNGs> [--gpu <name>]
 //
@@ -181,48 +181,6 @@ namespace
         g_hdrWhiteNits = MinimapColor::kHdrWhiteDefault;
     }
 
-    // The menu renderer the mod creates for this swapchain, with a white box instead of the menu.
-    void RunMenu()
-    {
-        std::printf("menu renderer\n");
-        const struct { const OutputMode* mode; std::uint32_t colorSpace; int white; std::uint32_t code; } cases[] = {
-            { &kHdr, kHdr10, 250, 616 }, { &kHdr, kHdr10, 100, 520 }, { &kSdr10, 0, 100, 1023 } };
-        for (const auto& c : cases)
-        {
-            DecodedImage image;
-            g_hdrWhiteNits = c.white;
-            Recreate(*c.mode, c.colorSpace);
-            bool ok = Frame(*c.mode, image) && EnsureLootMenuRendererLocked(g_renderer);
-            LootMenu::MenuFrame frame;
-            frame.count = 1;
-            frame.sprites[0].mode = 8;
-            const float rect[4] = { 100.0f, 100.0f, 50.0f, 50.0f };
-            std::copy(rect, rect + 4, frame.sprites[0].rect);
-            frame.sprites[0].uv[0] = frame.sprites[0].uv[1] = 40.0f;
-            std::fill(frame.sprites[0].color, frame.sprites[0].color + 4, 1.0f);
-            const float black[3] = {};
-            ok = ok && GpuTest::BeginCommands(vk);
-            if (ok)
-            {
-                GpuTest::RecordClear(vk, targets.back(), GpuTest::ClearValue(*c.mode, black, 250.0));
-                ok = RecordLootMenuUploadsLocked(g_renderer, vk.commandBuffer, 0);
-                MinimapVk::VkRenderPassBeginInfo rp{};
-                rp.renderPass = reinterpret_cast<void*>(g_renderer.renderPass);
-                rp.framebuffer = reinterpret_cast<void*>(g_renderer.framebuffers[0]);
-                rp.renderArea.extent.width = kWidth;
-                rp.renderArea.extent.height = kHeight;
-                vk.cmdBeginRenderPass(vk.commandBuffer, &rp, 0);
-                ok = ok && g_renderer.menu->RecordDraw(vk.commandBuffer, 0, frame);
-                vk.cmdEndRenderPass(vk.commandBuffer);
-                GpuTest::RecordReadback(vk, targets.back());
-                ok = vk.endCommandBuffer(vk.commandBuffer) == 0 && GpuTest::SubmitAndWait(vk) && ok;
-            }
-            const std::uint32_t pixel = static_cast<const std::uint32_t*>(targets.back().mapped)[100 * kWidth + 100];
-            std::printf("  %s, %d nits: white box has code %u\n", c.mode->name, c.white, pixel & 1023u);
-            Check(ok && (pixel & 1023u) == c.code && ((pixel >> 10) & 1023u) == c.code, "the menu renderer uses the output and white level of its frame");
-        }
-        g_hdrWhiteNits = MinimapColor::kHdrWhiteDefault;
-    }
 #endif
 
     void TimeClassicRecording()
@@ -238,7 +196,7 @@ namespace
                 g_renderer.fns.deviceWaitIdle(vk.device);
                 g_playerPosition.lastUpdateTick = GetTickCount();
                 const double start = MonotonicMs();
-                RecordVulkanMinimapCommandLocked(0, 0, true, false);
+                RecordVulkanMinimapCommandLocked(0, 0);
                 ms.push_back(MonotonicMs() - start);
             }
             std::sort(ms.begin(), ms.end());
@@ -428,7 +386,6 @@ int main(int argc, char** argv)
     RunWhiteChange("classic");
     g_mapStylePergament = true;
     RunWhiteChange("pergament");
-    RunMenu();
     g_mapStylePergament = false;
 #endif
     TimeClassicRecording();

@@ -30,8 +30,7 @@ files; no game memory is read for it and none is written.
 
 `cave_view_key` (default **F7**) cycles **Auto -> Surface -> Cave -> Auto**. The mode starts
 as Auto in every process and is not saved (the mod never writes `shroudtopia.json`). The key
-is polled with the other minimap keys (`GetAsyncKeyState(vk) & 1`) and ignored while the loot
-menu is open, while `cave_map=false` and with `map_style=classic` (then one line per session
+is polled with the other minimap keys (`GetAsyncKeyState(vk) & 1`) and ignored while `cave_map=false` and with `map_style=classic` (then one line per session
 says why).
 
 A forced mode (Surface or Cave) holds while walking, also into and out of caves, but falls back
@@ -53,8 +52,8 @@ gold rim of the N badge (`FrameParams::forcedView`, drawn from the dot and chevr
 modes, no new shader or font). Rim pins keep clear of it as of the N badge. In Auto nothing is
 drawn and every frame is byte-identical to before.
 
-Key rules (`ResolveViewKey`): 0, F1, F12, Numpad *, `toggle_key` and the effective
-`loot_menu_key` are rejected; the fallback is F7, or F6 when F7 is one of the two. A rejected
+Key rules (`ResolveViewKey`): 0, F1, F12, Numpad * and `toggle_key` are
+rejected; the fallback is F7, or F6 when F7 is the toggle key. A rejected
 value writes one `cave view key` line.
 
 +/- change the cave view's own zoom step (5..9, default 6; disc radius about 101/77/58/44/33 m)
@@ -372,7 +371,7 @@ Always (rare):
 [Minimap] cave map off | reason=exception in update (bad_alloc)
 [Minimap] Pergament cave view ready | raster=256 | slots=3
 [Minimap] Pergament cave view unavailable | reason=vkCreateGraphicsPipelines failed
-[Minimap] cave view key | cave_view_key "F9" rejected (F1, F12, Numpad *, the toggle or loot menu key or unknown); using F7
+[Minimap] cave view key | cave_view_key "F9" rejected (F1, F12, Numpad *, the toggle key or unknown); using F7
 [Minimap] cave zoom step=7
 ```
 Only with `cave_detect_log=true` (floor, stair and exit lines at most one per 5 s, the summary

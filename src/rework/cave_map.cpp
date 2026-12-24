@@ -201,16 +201,16 @@ namespace MinimapCaveMap
         return true;
     }
 
-    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, std::uint32_t lootVk, bool* fellBack)
+    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, bool* fellBack)
     {
         constexpr std::uint32_t kF1 = 0x70, kF6 = 0x75, kF7 = 0x76, kF12 = 0x7B, kMultiply = 0x6A;
         const bool rejected = parsedVk == 0 || parsedVk == kF1 || parsedVk == kF12 || parsedVk == kMultiply ||
-            parsedVk == toggleVk || parsedVk == lootVk;
+            parsedVk == toggleVk;
         if (fellBack != nullptr)
             *fellBack = rejected;
         if (!rejected)
             return parsedVk;
-        return (toggleVk == kF7 || lootVk == kF7) ? kF6 : kF7;
+        return toggleVk == kF7 ? kF6 : kF7;
     }
 
     const char* KeyName(std::uint32_t vk)
@@ -1714,7 +1714,7 @@ namespace MinimapCaveMap
     std::size_t FormatKeyLine(char* out, std::size_t size, const char* raw, std::uint32_t fallbackVk)
     {
         Line line(out, size);
-        line.Add("[Minimap] cave view key | cave_view_key \"%s\" rejected (F1, F12, Numpad *, the toggle or loot menu key or unknown); using %s",
+        line.Add("[Minimap] cave view key | cave_view_key \"%s\" rejected (F1, F12, Numpad *, the toggle key or unknown); using %s",
             raw, KeyName(fallbackVk));
         return line.Length();
     }
@@ -2574,7 +2574,7 @@ namespace MinimapCaveMap
         return s_enabled.load() && s_pergament.load() && !s_broken.load();
     }
 
-    void OnViewKey(bool lootMenuOpen, LogSink sink)
+    void OnViewKey(LogSink sink)
     {
         char text[kLineSize];
         if (s_broken.load() || !s_enabled.load())
@@ -2592,8 +2592,6 @@ namespace MinimapCaveMap
                 Emit(sink, "[Minimap] cave view key ignored | reason=map_style=classic (the cave view is Pergament only)");
             return;
         }
-        if (lootMenuOpen)
-            return;
         const ViewMode next = NextViewMode(static_cast<ViewMode>(s_mode.load()));
         s_mode.store(static_cast<int>(next));
         FormatModeLine(text, sizeof(text), next, KeyName(s_viewKey.load()));

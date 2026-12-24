@@ -76,10 +76,10 @@ namespace MinimapCaveMap
         State m_state = State::Unknown;
     };
 
-    // cave_view_key (1.1): parsedVk from LootMenu::ParseKeyName. 0, F1, F12, Numpad *, the minimap
-    // toggle key and the effective loot menu key are rejected; the fallback is F7, or F6 when F7
-    // is one of the two. fellBack is set when the result is the fallback for a rejected key.
-    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, std::uint32_t lootVk, bool* fellBack);
+    // cave_view_key (1.1): parsedVk from KeyNames::Parse. 0, F1, F12, Numpad * and the minimap
+    // toggle key are rejected; the fallback is F7, or F6 when F7 is the toggle key. fellBack is
+    // set when the result is the fallback for a rejected key.
+    std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, bool* fellBack);
     const char* KeyName(std::uint32_t vk);                  // "F7", "Insert", ... "?" when unknown
 
     // ------------------------------------------------------------------ trail store (2.3)
@@ -414,10 +414,10 @@ namespace MinimapCaveMap
     bool IsActive();                                        // enabled, pergament, not broken
 
     // Present and Update threads: one cave_view_key press. Ignored (one line per session and
-    // reason) while the map is off or classic; ignored silently while the loot menu is open.
+    // reason) while the map is off or classic.
     // A forced mode falls back to Auto by itself at the next jump (Update) and at every session
     // end (ResetSession, a world change, a detector session reset), with one line each.
-    void OnViewKey(bool lootMenuOpen, LogSink sink);
+    void OnViewKey(LogSink sink);
     ViewMode Mode();
     bool IsViewShown();                                     // active and (mode Cave or (Auto and the auto view))
 

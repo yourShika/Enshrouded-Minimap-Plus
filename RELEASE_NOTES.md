@@ -22,9 +22,6 @@ have it).
   saved per world. **F7** cycles Auto / Surface / Cave; a rim badge shows a forced view, which
   ends by itself after fast travel, a portal or leaving the world.
 - **HDR10** output with correct colours and brightness (`hdr_white_nits`).
-- **F9 loot menu** for the separate mod
-  [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet) (German labels;
-  without that mod the menu says "Beute-Mod nicht geladen").
 - Implicit **Vulkan layer bridge** (`minimap_layer.dll`), added for the game process only.
 - The classic look of the original mod is still available (`map_style: "classic"`).
 
@@ -56,7 +53,6 @@ have it).
 - Game updates can switch features off until the mod is updated; the game keeps running and
   `shroudtopia.log` names the reason.
 - Only SDR and HDR10 swapchains are drawn on; other HDR modes show no minimap.
-- The F9 menu labels are German only.
 
 ## Files
 

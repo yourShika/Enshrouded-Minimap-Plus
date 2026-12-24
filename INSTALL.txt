@@ -46,8 +46,6 @@ Keys
   + / -    zoom (the cave view has its own zoom)
   F7       cave view: Auto -> Surface -> Cave -> Auto
            (a badge on the rim opposite the N shows a forced view)
-  F9       loot menu (needs the separate mod Enshrouded Loot Magnet;
-           without it the menu says "Beute-Mod nicht geladen")
 
 Settings
 --------

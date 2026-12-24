@@ -11,10 +11,9 @@
 #include "rework/cave_map.h"
 #include "rework/cave_layout.h"
 #include "rework/gpu_minimap.h"
-#include "rework/gpu_menu.h"
 #include "rework/minimap_shaders_spv.h"
 #include "rework/output_color.h"
-#include "rework/loot_menu.h"
+#include "rework/key_names.h"
 #include "rework/camera_iterators.h"
 #include "rework/local_player_layout.h"
 
@@ -1147,13 +1146,6 @@ namespace
         float caveWestX = 0.0f, caveNorthZ = 0.0f;  // window of that raster
         MinimapCaveMap::PresentFrame cavePresent;   // the last present copy (reused on contention)
         std::array<MinimapGpu::CaveSprite, MinimapGpu::kMaxCaveSprites> caveSprites{};
-        // Loot menu: created on the first frame that draws the menu,
-        // so a session that never opens it allocates nothing. Independent of map_style and of
-        // the Pergament renderer; a failure leaves the minimap untouched.
-        std::unique_ptr<MinimapGpu::MenuRenderer> menu;
-        bool menuReady = false;
-        bool menuFailed = false;                    // create/record failed; no retry until a rebuild
-        LootMenu::MenuFrame menuFrame;              // fixed size, reused every frame (no allocation)
         VulkanRendererFns fns;
     };
 
@@ -1360,20 +1352,6 @@ namespace
     // debug_force_frame: draw the widget without a player position to verify rendering.
     std::atomic<bool> g_debugForceFrame{ false };
     std::atomic<int> g_minimapToggleKey{ VK_F10 };
-    // Loot menu: open key from mods.minimap_mod.loot_menu_key. The
-    // config poll stores it; Mod::Update hands it to LootMenu (loader thread).
-    std::atomic<UINT> g_lootMenuKey{ VK_F9 };
-    // FNV-1a of the last loot_menu_key text, so a rejected value is logged once. Atomic because
-    // the config poll runs on both the present and the loader thread.
-    std::atomic<std::uint32_t> g_lootMenuKeyRawHash{ 0 };
-    bool g_lootMenuInitialized = false;             // loader thread only
-    // Set when the menu renderer cannot draw; the present thread then keeps the menu closed
-    // (no invisible menu swallowing keys). Cleared when the renderer is rebuilt.
-    std::atomic<bool> g_lootMenuRendererFailed{ false };
-    DWORD g_lootMenuLastPublishTick = 0;            // present thread only
-    bool g_lootMenuLastUi = false;                  // present thread only
-    DWORD g_lootMenuOpenedTick = 0;                 // present thread only
-    DWORD g_lootMenuLastDrawTick = 0;               // present thread only (set under g_rendererMutex)
     std::atomic<bool> g_renderCameraFallbackEnabled{ true };
     std::atomic<bool> g_debugLoggingEnabled{ false };
     std::atomic<bool> g_showOtherPlayers{ true };
@@ -1499,8 +1477,6 @@ namespace
         kTimingFogTick,
         kTimingMarks,
         kTimingPresent,
-        kTimingLootMenu,                                      // menu key edges and state, every frame (present thread)
-        kTimingLootMenuDraw,                                  // menu uploads, frame build and recording, only while open
         kTimingFogPresent,                                    // fog reads the present thread had to do (TickIfOverdue)
         kTimingFogUpload,                                     // new fog version: copy, staging write, recording (present thread)
         kTimingSubmit,                                        // the overlay's vkQueueSubmit
@@ -1512,7 +1488,7 @@ namespace
     constexpr int kTimingFirstFrameSlot = kTimingFrameMapOn;  // from here on: frames line, not hook timing line
 
     constexpr const char* kTimingSlotNames[kTimingFirstFrameSlot] = {
-        "camera", "fog_reveal", "marker_clear", "fog_tick", "marks_tick", "present", "loot_menu", "loot_menu_draw",
+        "camera", "fog_reveal", "marker_clear", "fog_tick", "marks_tick", "present",
         "fog_present", "fog_upload", "submit", "config"
     };
     constexpr DWORD HOOK_TIMING_WINDOW_MS = 15000;
@@ -2042,8 +2018,6 @@ namespace
         const std::string caveWorld = MinimapCaveMap::SanitizeWorldKey(configuredCaveWorld);
         const bool previousCaveMap = g_caveMapEnabled.exchange(caveMap);
         const bool previousCaveSave = g_caveMapSave.exchange(caveSave);
-        std::string configuredLootMenuKey = "F9";
-        readOption("loot_menu_key", configuredLootMenuKey);
         std::string configuredPinHighlight = "true", configuredPinRimClamp = "true", configuredPinRimTicks = "3";
         std::string configuredAltarZones = "true", configuredAltarFallback = "0", configuredLiveHooks = "true";
         readOption("show_pin_highlight", configuredPinHighlight);
@@ -2099,18 +2073,11 @@ namespace
         const int maxIcons = ParseConfigInteger(configuredMaxIcons, MINIMAP_DEFAULT_MAX_DRAWN_POINTS, 8, 128);
         const int previous = g_minimapPlacement.exchange(static_cast<int>(placement));
         const int previousToggleKey = g_minimapToggleKey.exchange(toggleKey);
-        // loot_menu_key: F1, F12, the minimap toggle key and unknown names fall back to F9
-        // (LootMenu::ResolveMenuKey); so does Numpad *, the legacy minimap toggle.
-        // The fallback is F9, or F8 when F9 is the minimap toggle key, so the two never share a key.
-        bool lootMenuKeyFellBack = false;
-        const UINT lootMenuKey = static_cast<UINT>(LootMenu::ResolveMenuKey(configuredLootMenuKey.c_str(),
-            static_cast<std::uint32_t>(toggleKey), &lootMenuKeyFellBack));
-        const UINT previousLootMenuKey = g_lootMenuKey.exchange(lootMenuKey);
-        // cave_view_key (docs/cave-map.md 1.1): F1, F12, Numpad *, the toggle key, the effective
-        // loot menu key and unknown names fall back to F7, or F6 when F7 is taken.
+        // cave_view_key (docs/cave-map.md 1.1): F1, F12, Numpad *, the toggle key and unknown names
+        // fall back to F7, or F6 when F7 is the toggle key.
         bool caveViewKeyFellBack = false;
-        const UINT caveViewKey = static_cast<UINT>(MinimapCaveMap::ResolveViewKey(LootMenu::ParseKeyName(configuredCaveViewKey.c_str()),
-            static_cast<std::uint32_t>(toggleKey), static_cast<std::uint32_t>(lootMenuKey), &caveViewKeyFellBack));
+        const UINT caveViewKey = static_cast<UINT>(MinimapCaveMap::ResolveViewKey(KeyNames::Parse(configuredCaveViewKey.c_str()),
+            static_cast<std::uint32_t>(toggleKey), &caveViewKeyFellBack));
         const UINT previousCaveViewKey = g_caveViewKey.exchange(caveViewKey);
         {
             std::uint32_t hash = 2166136261u;
@@ -2129,16 +2096,6 @@ namespace
         for (const char ch : caveWorld)
             caveWorldHash = (caveWorldHash ^ static_cast<std::uint8_t>(ch)) * 16777619u;
         const std::uint32_t previousCaveWorldHash = g_caveWorldHash.exchange(caveWorldHash);
-        {
-            std::uint32_t hash = 2166136261u;
-            for (const char ch : configuredLootMenuKey)
-                hash = (hash ^ static_cast<std::uint8_t>(ch)) * 16777619u;
-            const std::uint32_t previousHash = g_lootMenuKeyRawHash.exchange(hash);
-            if (lootMenuKeyFellBack && previousHash != hash)
-                Log("[Minimap] loot menu | loot_menu_key \"" + configuredLootMenuKey +
-                    "\" rejected (F1, F12, the minimap toggle key, Numpad * or unknown); using " +
-                    (lootMenuKey == VK_F8 ? "F8" : "F9"));
-        }
         const bool previousRenderFallback = g_renderCameraFallbackEnabled.exchange(renderFallback);
         const bool previousDebugLogging = g_debugLoggingEnabled.exchange(debugLogging);
         // The modules cannot see g_debugLoggingEnabled; their 15 s status lines follow it.
@@ -2190,7 +2147,7 @@ namespace
             previousPinHighlight == pinHighlight && previousPinRimClamp == pinRimClamp &&
             previousPinRimTicks == pinRimTicks && previousAltarZones == altarZones &&
             previousAltarFallback == altarFallback && previousLiveHooks == liveHooks &&
-            previousLootMenuKey == lootMenuKey && previousCaveLog == caveLog &&
+            previousCaveLog == caveLog &&
             previousCaveMap == caveMap && previousCaveViewKey == caveViewKey && previousCaveSave == caveSave &&
             previousCaveWorldHash == caveWorldHash && previousCaveLayout == static_cast<int>(caveLayout))
         {
@@ -2205,7 +2162,6 @@ namespace
             << " | toggle_key=" << MinimapToggleKeyName(toggleKey)
             << " | toggle_raw=" << configuredToggleKey
             << " | toggle_source=" << toggleKeySource
-            << " | loot_menu_key=" << MinimapToggleKeyName(static_cast<int>(lootMenuKey))
             << " | render_camera_fallback=" << (renderFallback ? "on" : "off")
             << " | render_camera_fallback_source=" << renderFallbackSource
             << " | debug_logging=" << (debugLogging ? "on" : "off")
@@ -4631,16 +4587,6 @@ namespace
         return true;
     }
 
-    // True when BuildVulkanMinimapRendererLocked can draw on this swapchain as it is now. Nothing
-    // is remembered, so a recreated swapchain counts at once, also while no frame draws anything.
-    bool HasSupportedOutput(uintptr_t swapchain)
-    {
-        std::lock_guard<std::mutex> lock(g_swapchainMutex);
-        const SwapchainRuntimeInfo* runtime = FindSwapchainLocked(swapchain);
-        return runtime != nullptr &&
-            MinimapColor::Classify(runtime->createInfoKnown, runtime->format, runtime->colorSpace) != MinimapColor::Output::Off;
-    }
-
     std::size_t FindVulkanTableOffset(uintptr_t table, uintptr_t function)
     {
         if (table == 0 || function == 0)
@@ -5303,8 +5249,6 @@ namespace
 
         if (g_renderer.pergament)
             g_renderer.pergament->Destroy();
-        if (g_renderer.menu)
-            g_renderer.menu->Destroy();
 
         if (device != nullptr)
         {
@@ -5373,7 +5317,6 @@ namespace
         }
 
         g_renderer = VulkanMinimapRenderer{};
-        g_lootMenuRendererFailed.store(false);      // the next renderer may try the menu again
     }
 
     bool FetchRendererSwapchainImages(VulkanMinimapRenderer& renderer, const SwapchainRuntimeInfo& snapshot)
@@ -9268,168 +9211,8 @@ namespace
         return false;
     }
 
-    // ------------------------------------------------------------------ loot menu
-
-    void LogLootMenuRendererFailureOnce(VulkanMinimapRenderer& renderer, const char* reason)
-    {
-        renderer.menuReady = false;
-        renderer.menuFailed = true;
-        g_lootMenuRendererFailed.store(true);
-        LootMenu::NoteRenderer(false);
-        static std::atomic<bool> logged{ false };
-        if (!logged.exchange(true))
-            Log(std::string("[Minimap] loot menu | renderer=failed (") + reason + "); menu off, minimap unaffected");
-    }
-
-    bool LoadMenuDeviceApiGuarded(MinimapGpu::DeviceApi& api, void* device, GetDeviceProcAddrFn getDeviceProcAddr)
-    {
-        __try { return MinimapGpu::LoadDeviceApi(api, device, getDeviceProcAddr); }
-        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
-    }
-
-    // Lazily, on the first frame that draws the menu: a session that never opens it creates
-    // nothing. One attempt per renderer build; a failure keeps the menu closed until the
-    // swapchain is rebuilt. Present thread, under g_rendererMutex.
-    bool EnsureLootMenuRendererLocked(VulkanMinimapRenderer& renderer)
-    {
-        if (renderer.menuReady)
-            return true;
-        if (renderer.menuFailed)
-            return false;
-
-        void* device = reinterpret_cast<void*>(renderer.device);
-        MinimapGpu::DeviceApi api{};
-        const GetDeviceProcAddrFn resolvers[] = {
-            GetTableVulkanGetDeviceProcAddr(g_vulkanDeviceTable.load()),
-            GetExportedVulkanGetDeviceProcAddr()
-        };
-        bool apiReady = false;
-        for (GetDeviceProcAddrFn resolver : resolvers)
-        {
-            if (resolver != nullptr && LoadMenuDeviceApiGuarded(api, device, resolver) && api.Ready())
-            {
-                apiReady = true;
-                break;
-            }
-        }
-        if (!apiReady)
-        {
-            LogLootMenuRendererFailureOnce(renderer, "device functions missing");
-            return false;
-        }
-
-        MinimapGpu::TargetInfo target{};
-        target.device = device;
-        target.queueFamilyIndex = renderer.queueFamilyIndex;
-        target.renderPass = reinterpret_cast<void*>(renderer.renderPass);
-        target.colorFormat = renderer.format;
-        target.hdr10 = renderer.output == MinimapColor::Output::Hdr10;
-        target.width = renderer.width;
-        target.height = renderer.height;
-        target.imageCount = static_cast<std::uint32_t>(renderer.commandBuffers.size()); // frame slots
-        MinimapVk::VkPhysicalDeviceMemoryProperties memoryProperties{};
-        {
-            std::lock_guard<std::mutex> memoryLock(g_layerMemoryMutex);
-            if (g_layerMemoryDevice != 0 && g_layerMemoryDevice == renderer.device)
-            {
-                memoryProperties = g_layerMemoryProperties;
-                target.memoryProperties = &memoryProperties;
-            }
-        }
-
-        // An exception here must not reach HandleMinimapFrameExceptionLocked, which would
-        // switch the minimap's own Pergament path off.
-        std::unique_ptr<MinimapGpu::MenuRenderer> menu;
-        bool created = false;
-        try
-        {
-            menu = std::make_unique<MinimapGpu::MenuRenderer>();
-            created = menu->Create(api, target, ReworkLogSink);
-        }
-        catch (...)
-        {
-            created = false;
-        }
-        if (!created)
-        {
-            LogLootMenuRendererFailureOnce(renderer, "create failed");
-            return false;
-        }
-        renderer.menu = std::move(menu);
-        renderer.menuReady = true;
-        LootMenu::NoteRenderer(true);
-        return true;
-    }
-
-    // Minimap rectangle (frame and shadow included) as the widget draws it this frame, so the
-    // menu panel can avoid it. Mirrors DrawMinimapWidgetPergament and
-    // DrawMinimapWidget; the minimap is always on the right side.
-    void ComputeMinimapScreenRect(const VulkanMinimapRenderer& renderer, bool pergament, float& x0, float& y0, float& x1, float& y1)
-    {
-        int cx = 0, cy = 0, extent = 0;
-        if (pergament)
-        {
-            const int radius = ComputePergamentRadius(renderer.width, renderer.height);
-            const float uiScale = static_cast<float>(radius) / MinimapCoords::kDesignRadiusPx;
-            const int rimExtent = static_cast<int>(std::lround(12.0f * uiScale));
-            const int marginX = MaxValue(58, static_cast<int>(renderer.width) / 58) + rimExtent;
-            const int marginY = MaxValue(52, static_cast<int>(renderer.height) / 42);
-            cx = static_cast<int>(renderer.width) - marginX - radius;
-            cy = ComputeMinimapCenterY(renderer.height, radius + rimExtent, marginY);
-            extent = radius + static_cast<int>(std::lround(16.0f * uiScale));   // disc + rim + shadow
-        }
-        else
-        {
-            const int shortEdge = static_cast<int>(MinValue(renderer.width, renderer.height));
-            const int radius = ClampValue(shortEdge / 11, 104, 142);
-            const int marginX = MaxValue(58, static_cast<int>(renderer.width) / 58);
-            const int marginY = MaxValue(52, static_cast<int>(renderer.height) / 42);
-            cx = static_cast<int>(renderer.width) - marginX - radius;
-            cy = ComputeMinimapCenterY(renderer.height, radius, marginY);
-            extent = radius + MinimapRasterFrameExtra(radius) + 8;              // raster frame + margin
-        }
-        // Clipped to the screen: the shadow margin may reach past an edge at small sizes.
-        x0 = static_cast<float>(MaxValue(0, cx - extent));
-        x1 = static_cast<float>(MinValue(static_cast<int>(renderer.width), cx + extent));
-        y0 = static_cast<float>(MaxValue(0, cy - extent));
-        y1 = static_cast<float>(MinValue(static_cast<int>(renderer.height), cy + extent));
-    }
-
-    // Outside the render pass. False: the menu is not drawn this frame.
-    bool RecordLootMenuUploadsLocked(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t frameSlot)
-    {
-        if (!EnsureLootMenuRendererLocked(renderer))
-            return false;
-        renderer.menu->SetHdrWhite(renderer.hdrWhite);
-        if (renderer.menu->RecordUploads(commandBuffer, frameSlot))
-            return true;
-        LogLootMenuRendererFailureOnce(renderer, "label upload failed");
-        return false;
-    }
-
-    // Inside the render pass, after the minimap: the menu is drawn last.
-    void DrawLootMenuLocked(VulkanMinimapRenderer& renderer, void* commandBuffer, std::uint32_t frameSlot, bool minimapDrawn, bool pergament)
-    {
-        LootMenu::MenuViewport viewport;
-        viewport.width = renderer.width;
-        viewport.height = renderer.height;
-        viewport.minimapVisible = minimapDrawn;
-        if (minimapDrawn)
-            ComputeMinimapScreenRect(renderer, pergament, viewport.mapX0, viewport.mapY0, viewport.mapX1, viewport.mapY1);
-        viewport.placeRight = true;
-        viewport.placeBottom = g_minimapPlacement.load() == static_cast<int>(MinimapPlacement::BottomRight);
-        viewport.labels = renderer.menu->UploadedLabels();
-        viewport.nowMs = GetTickCount();
-        if (!LootMenu::BuildMenuFrame(viewport, renderer.menuFrame))
-            return;
-        if (renderer.menu->RecordDraw(commandBuffer, frameSlot, renderer.menuFrame))
-            g_lootMenuLastDrawTick = viewport.nowMs;
-        else
-            LogLootMenuRendererFailureOnce(renderer, "draw failed");
-    }
-
     // The frame slot owns the command buffer and the staging memory, the image the framebuffer.
-    bool RecordVulkanMinimapCommandLocked(std::uint32_t imageIndex, std::uint32_t frameSlot, bool drawMap, bool drawMenu)
+    bool RecordVulkanMinimapCommandLocked(std::uint32_t imageIndex, std::uint32_t frameSlot)
     {
         if (!g_renderer.ready || frameSlot >= g_renderer.commandBuffers.size() || imageIndex >= g_renderer.framebuffers.size())
             return false;
@@ -9444,19 +9227,8 @@ namespace
 
         // One white level for everything in this frame; a changed hdr_white_nits needs no rebuild.
         g_renderer.hdrWhite = static_cast<float>(g_hdrWhiteNits.load());
-        // With the minimap hidden (F10) only the menu records; nothing of the minimap is uploaded.
-        bool pergamentActive = false;
-        if (drawMap)
-        {
-            RecordFrameTextureUploadIfNeeded(g_renderer, commandBuffer);
-            pergamentActive = RecordPergamentUploadsLocked(g_renderer, commandBuffer, frameSlot);
-        }
-        bool menuActive = false;
-        if (drawMenu)
-        {
-            ScopedTiming timing(kTimingLootMenuDraw);
-            menuActive = RecordLootMenuUploadsLocked(g_renderer, commandBuffer, frameSlot);
-        }
+        RecordFrameTextureUploadIfNeeded(g_renderer, commandBuffer);
+        const bool pergamentActive = RecordPergamentUploadsLocked(g_renderer, commandBuffer, frameSlot);
 
         VkRenderPassBeginInfo renderPassBegin{};
         renderPassBegin.renderPass = reinterpret_cast<void*>(g_renderer.renderPass);
@@ -9469,18 +9241,8 @@ namespace
         g_renderer.fns.cmdBeginRenderPass(commandBuffer, &renderPassBegin, 0);
         // RecordDraw sets its own viewport, scissor and pipelines; the classic widget
         // binds everything it uses itself, so it can follow in the same pass.
-        bool pergamentDrawn = false;
-        if (drawMap)
-        {
-            pergamentDrawn = pergamentActive && DrawMinimapWidgetPergament(g_renderer, commandBuffer, frameSlot);
-            if (!pergamentDrawn)
-                DrawMinimapWidget(g_renderer, commandBuffer);
-        }
-        if (menuActive)
-        {
-            ScopedTiming timing(kTimingLootMenuDraw);
-            DrawLootMenuLocked(g_renderer, commandBuffer, frameSlot, drawMap, pergamentDrawn);
-        }
+        if (!pergamentActive || !DrawMinimapWidgetPergament(g_renderer, commandBuffer, frameSlot))
+            DrawMinimapWidget(g_renderer, commandBuffer);
         g_renderer.fns.cmdEndRenderPass(commandBuffer);
         return g_renderer.fns.endCommandBuffer(commandBuffer) == VK_SUCCESS;
     }
@@ -9511,9 +9273,9 @@ namespace
         return false;
     }
 
-    bool RecordVulkanMinimapCommandGuarded(std::uint32_t imageIndex, std::uint32_t frameSlot, bool drawMap, bool drawMenu)
+    bool RecordVulkanMinimapCommandGuarded(std::uint32_t imageIndex, std::uint32_t frameSlot)
     {
-        __try { return RecordVulkanMinimapCommandLocked(imageIndex, frameSlot, drawMap, drawMenu); }
+        __try { return RecordVulkanMinimapCommandLocked(imageIndex, frameSlot); }
         __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
         {
             return false;
@@ -9529,8 +9291,7 @@ namespace
         }
     }
 
-    bool SubmitVulkanMinimapFrameLocked(void* queue, const VkPresentInfoKHR& info, std::uint32_t imageIndex, VkPresentInfoKHR& adjustedInfo, const void** adjustedWaitSemaphore,
-        bool drawMap = true, bool drawMenu = false)
+    bool SubmitVulkanMinimapFrameLocked(void* queue, const VkPresentInfoKHR& info, std::uint32_t imageIndex, VkPresentInfoKHR& adjustedInfo, const void** adjustedWaitSemaphore)
     {
         const std::uint32_t frameSlot = g_renderer.nextFrameSlot;
         if (!g_renderer.ready || g_renderer.submissionFailed ||
@@ -9550,7 +9311,7 @@ namespace
         if (fenceStatus != VK_SUCCESS)
             return StopVulkanMinimapSubmissionLocked("fence status failed", fenceStatus, imageIndex);
 
-        if (!RecordVulkanMinimapCommandGuarded(imageIndex, frameSlot, drawMap, drawMenu))
+        if (!RecordVulkanMinimapCommandGuarded(imageIndex, frameSlot))
         {
             g_renderer.submissionFailed = true;
             Log("[Minimap] Vulkan minimap drawing stopped: command recording failed");
@@ -9642,48 +9403,10 @@ namespace
         }
     }
 
-    // Present thread, once per frame (the single consumer of the menu's key edges). A menu
-    // that cannot be drawn is kept closed, so it never swallows keys unseen: the swapchain's
-    // output is unsupported (the caller passes hasPlayer = false), the renderer failed, or the
-    // open menu has not reached the screen for a second (submissions stopped, no device).
-    void PumpLootMenu(DWORD now, bool cursorVisible, bool hasPlayer)
-    {
-        ScopedTiming timing(kTimingLootMenu);
-        const bool wasOpen = LootMenu::IsOpen();
-        const DWORD sinceShown = MinValue<DWORD>(now - g_lootMenuOpenedTick, now - g_lootMenuLastDrawTick);
-        const bool undrawn = wasOpen && sinceShown > 1000;
-        LootMenu::Pump(now, cursorVisible, hasPlayer && !undrawn && !g_lootMenuRendererFailed.load());
-        if (!wasOpen && LootMenu::IsOpen())
-            g_lootMenuOpenedTick = now;
-    }
-
-    // Present thread. minimapHeartbeat, the world-map/cursor flag and our own player's sample for
-    // loot_mod: at most 10 Hz, at once when the flag changes. The
-    // sample keeps the tick of its capture: the minimap draws a position for up to 15 s after the
-    // camera feed stopped, but loot_mod must not take such a position for a current one. A
-    // position without a verified player id is never published.
-    void PublishLootWorldState(DWORD now, bool cursorVisible, bool hasPlayer)
-    {
-        if (cursorVisible == g_lootMenuLastUi && now - g_lootMenuLastPublishTick < 100)
-            return;
-        g_lootMenuLastPublishTick = now;
-        g_lootMenuLastUi = cursorVisible;
-        CapturedPlayerPosition position{};
-        const bool havePosition = hasPlayer && TryGetPlayerPosition(position);
-        LootMenu::LocalSample sample;
-        sample.playerId = position.playerId;
-        sample.sampleTick = position.lastUpdateTick;
-        sample.pos[0] = position.x;
-        sample.pos[1] = position.y;
-        sample.pos[2] = position.z;
-        LootMenu::PublishWorld(now, cursorVisible, havePosition, havePosition && position.playerId != 0 ? &sample : nullptr);
-    }
-
     bool TrySubmitVulkanMinimap(void* queue, const VkPresentInfoKHR& info, uintptr_t firstSwapchain, std::uint32_t imageIndex, VkPresentInfoKHR& adjustedInfo, const void** adjustedWaitSemaphore)
     {
         if (g_minimapPresentDisabled.load())
         {
-            PumpLootMenu(GetTickCount(), true, false);   // nothing can draw: keep the menu closed
             CountMapFrame(kMapStopped);
             return false;
         }
@@ -9697,11 +9420,6 @@ namespace
         if (!HasFreshPlayerPosition() && g_renderCameraFallbackEnabled.load())
             TryCapturePlayerCameraFromRenderRoots();
 
-        // Loot menu: key edges are consumed here, once per frame
-        // (single consumer), and the world state goes to loot_mod at <= 10 Hz. While the menu
-        // is closed this is a few loads and short locks and no allocation; with the world map
-        // open it adds only the 10 Hz publish, which tells loot_mod to stay idle.
-        const DWORD menuNow = GetTickCount();
         bool cursorVisible = false;
         {
             CURSORINFO cursorInfo{};
@@ -9709,21 +9427,16 @@ namespace
             cursorVisible = GetCursorInfo(&cursorInfo) && (cursorInfo.flags & CURSOR_SHOWING) != 0;
         }
         const bool hasPlayer = HasFreshPlayerPosition();
-        PublishLootWorldState(menuNow, cursorVisible, hasPlayer);
-        PumpLootMenu(menuNow, cursorVisible, hasPlayer && HasSupportedOutput(firstSwapchain));
         // Same decision as ShouldDrawMinimapInWorld, from the cursor and player state read above.
-        const bool drawMap = g_minimapVisible.load() && !cursorVisible && (hasPlayer || g_debugForceFrame.load());
-        const bool drawMenu = LootMenu::IsOpen() && !cursorVisible && hasPlayer;
-        if (!drawMap)
+        if (!g_minimapVisible.load() || cursorVisible || (!hasPlayer && !g_debugForceFrame.load()))
+        {
             CountMapFrame(!g_minimapVisible.load() ? kMapHidden : cursorVisible ? kMapCursor : kMapNoPlayer);
-        if (!drawMap && !drawMenu)
             return false;
-        // A frame that wants the minimap counts exactly once, with the result of its last step.
-        const auto countIfMap = [drawMap](MapFrameResult result) { if (drawMap) CountMapFrame(result); };
+        }
 
         if (info.waitSemaphoreCount != 0 && info.pWaitSemaphores == nullptr)
         {
-            countIfMap(kMapNotReady);
+            CountMapFrame(kMapNotReady);
             return false;
         }
 
@@ -9736,13 +9449,12 @@ namespace
 
         if (snapshot.device == 0)
         {
-            countIfMap(kMapNotReady);
+            CountMapFrame(kMapNotReady);
             return false;
         }
 
         // The fog is read by the worker and Update. This thread only asks for it, and steps in
         // when both have been silent for kReadOverdueMs. It never takes g_rendererMutex.
-        if (drawMap)
         {
             const DWORD fogNow = GetTickCount();
             MinimapFog::RequestRefresh(fogNow);
@@ -9754,7 +9466,6 @@ namespace
         // Marked point (10 Hz) and altar zones (1 Hz): targeted reads of the UI state the marker
         // capture resolved. Only here, behind ShouldDrawMinimapInWorld, so nothing runs while the
         // world map or another cursor UI is open. Neither takes g_rendererMutex.
-        if (drawMap)
         {
             ScopedTiming timing(kTimingMarks);
             CapturedPlayerPosition position{};
@@ -9777,12 +9488,12 @@ namespace
         {
             if (!BuildVulkanMinimapRendererLocked(snapshot))
             {
-                countIfMap(kMapNotReady);
+                CountMapFrame(kMapNotReady);
                 return false;
             }
 
-            const bool submitted = SubmitVulkanMinimapFrameLocked(queue, info, imageIndex, adjustedInfo, adjustedWaitSemaphore, drawMap, drawMenu);
-            countIfMap(submitted ? kMapDrawn : g_renderer.submissionFailed ? kMapStopped :
+            const bool submitted = SubmitVulkanMinimapFrameLocked(queue, info, imageIndex, adjustedInfo, adjustedWaitSemaphore);
+            CountMapFrame(submitted ? kMapDrawn : g_renderer.submissionFailed ? kMapStopped :
                 imageIndex >= g_renderer.framebuffers.size() ? kMapNotReady : kMapBusy);
             return submitted;
         }
@@ -9791,7 +9502,7 @@ namespace
             // Nothing was submitted (submit is the last step and cannot throw), and the
             // frame's fence is reset only right before it, so the slot stays usable.
             HandleMinimapFrameExceptionLocked();
-            countIfMap(kMapError);
+            CountMapFrame(kMapError);
             return false;
         }
     }
@@ -9835,11 +9546,11 @@ namespace
         ApplyMinimapZoomKeys(plus, minus);
     }
 
-    // cave_view_key (docs/cave-map.md 1.1): Auto -> Surface -> Cave -> Auto. The module ignores
-    // it while the loot menu is open and says once why when the cave map is off or classic.
+    // cave_view_key (docs/cave-map.md 1.1): Auto -> Surface -> Cave -> Auto. The module says once
+    // why when the cave map is off or classic.
     void OnCaveViewKeyPressed()
     {
-        MinimapCaveMap::OnViewKey(LootMenu::IsOpen(), &CaveMapLogSink);
+        MinimapCaveMap::OnViewKey(&CaveMapLogSink);
         g_caveViewShown.store(MinimapCaveMap::IsViewShown() && g_caveRendererState.load() == 1);
     }
 
@@ -10330,6 +10041,15 @@ namespace
         }
     }
 
+    // The Vulkan layer keeps function pointers into this module for ever, so it must never leave
+    // the process, whatever loader calls FreeLibrary.
+    bool PinOwnModule()
+    {
+        HMODULE module = nullptr;
+        return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&PinOwnModule), &module) != FALSE;
+    }
+
     // Host thread. A worker that does not stop in time is left to finish: the module stays
     // pinned, and with the capture off its ticks read nothing.
     void StopFogWorker()
@@ -10338,33 +10058,6 @@ namespace
             Log("[Minimap] fog worker did not stop within 5 s; left to finish");
     }
 
-    // Loader thread (Load, Activate). Labels and the window subclass are set up once; the
-    // present path does nothing for the menu until this ran.
-    void InitializeLootMenu()
-    {
-        if (g_lootMenuInitialized)
-            return;
-        try
-        {
-            LootMenu::Initialize(&ReworkLogSink, g_lootMenuKey.load());
-            g_lootMenuInitialized = true;
-        }
-        catch (...)
-        {
-            // GDI baking or the subclass threw (allocation): the minimap runs without the menu.
-            Log("[Minimap] loot menu | initialization failed; menu off");
-        }
-    }
-
-    // Loader thread (Deactivate, Unload): closes the menu, restores the window procedure if it
-    // is still ours and closes the shared block.
-    void ShutdownLootMenu()
-    {
-        if (!g_lootMenuInitialized)
-            return;
-        g_lootMenuInitialized = false;
-        LootMenu::Shutdown();
-    }
 }
 
 // The mod class is in a named namespace: a polymorphic class in an unnamed namespace carries a
@@ -10384,6 +10077,8 @@ namespace MinimapPlus
             }
 
             g_modContext = modContext;
+            if (!PinOwnModule())
+                Log("[Minimap] the module could not be pinned");
             g_shroudtopiaConfigPath = ResolveShroudtopiaConfigPath(modContext);
             RefreshMinimapConfig(modContext, true);
             g_exeBase = reinterpret_cast<uintptr_t>(GetModuleHandle(nullptr));
@@ -10557,16 +10252,11 @@ namespace MinimapPlus
                 << " | vulkan_probe=disabled";
             modContext->Log(oss.str().c_str());
 
-            // Loot menu: first label bake and the window subclass, on the
-            // loader thread. It talks to loot_mod.dll only through the shared block; without
-            // loot_mod the menu shows "Beute-Mod nicht geladen".
-            InitializeLootMenu();
             loaded = true;
         }
 
         void Unload(ModContext* modContext) override
         {
-            ShutdownLootMenu();
             StopFogWorker();
             // Section 4: stop the capture, remove the hooks, reset, then the renderer.
             MinimapFog::SetCaptureEnabled(false);
@@ -10699,8 +10389,6 @@ namespace MinimapPlus
             const bool fogCapture = ActivateHook(g_fogRevealHook) && g_fogRevealHook->active;
             MinimapFog::SetCaptureEnabled(fogCapture);
             const bool fogWorker = fogCapture && MinimapFog::StartWorker(&TimedFogTick);
-            if (loaded)
-                InitializeLootMenu();               // no-op unless a Deactivate shut it down
 
             std::string forceFrame = "false";
             std::string forceFrameSource = "default";
@@ -10730,9 +10418,6 @@ namespace MinimapPlus
         void Deactivate(ModContext* modContext) override
         {
             g_modActivated.store(false);
-            // The present path stops with the mod, so nothing would close the menu or consume
-            // its keys: shut it down (window procedure restored); Activate starts it again.
-            ShutdownLootMenu();
             StopFogWorker();
             // Section 4: stop the capture, remove the hooks, reset, then the renderer.
             MinimapFog::SetCaptureEnabled(false);
@@ -10796,11 +10481,6 @@ namespace MinimapPlus
                 ServiceCaveDetect(GetTickCount());
                 TimedFogTick(GetTickCount());
                 LogHookTimingIfDue(GetTickCount());
-                if (g_lootMenuInitialized)
-                {
-                    LootMenu::SetOpenKey(g_lootMenuKey.load());   // no-op unless loot_menu_key changed
-                    LootMenu::OnUpdate(GetTickCount());
-                }
             }
         }
 
