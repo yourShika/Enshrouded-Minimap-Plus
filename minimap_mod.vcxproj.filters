@@ -113,6 +113,18 @@
     <ClInclude Include="src\rework\key_names.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>
+    <ClInclude Include="src\module_entry.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\version.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="sdk\esl_sdk.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="sdk\esl_shroudtopia_shim.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="src\rework\overlay_focus.h">
       <Filter>Header Files\rework</Filter>
     </ClInclude>
@@ -127,5 +139,10 @@
     <None Include="shaders\pergament_sprite.hlsl">
       <Filter>Shaders</Filter>
     </None>
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="src\version.rc">
+      <Filter>Source Files</Filter>
+    </ResourceCompile>
   </ItemGroup>
 </Project>
