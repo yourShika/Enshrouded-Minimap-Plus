@@ -39,6 +39,7 @@ namespace MinimapAltars
     constexpr std::uint32_t kFlameAltarKey = 0xA447CBA3;      // == WORLD_MAP_FLAME_ALTAR in dllmain
     constexpr std::uint32_t kTickIntervalMs = 1000;
     constexpr std::uint32_t kKeepLastGoodMs = 5000;           // after a failed / empty read
+    constexpr std::uint32_t kAnyAgeMs = 0x7FFFFFFF;
     constexpr std::uint32_t kDisableAfterFailures = 5;        // consecutive read or validation failures
     constexpr std::uint32_t kMaxZones = 32;
     constexpr std::uint32_t kMaxBases = 64;                   // list count
@@ -112,7 +113,8 @@ namespace MinimapAltars
     void ResetSession();
     // Call only for frames that show the map, with the game in front. Rate limited to kTickIntervalMs and serialized.
     void Tick(std::uint32_t nowMs);
-    bool CopySnapshot(Snapshot& out, std::uint32_t nowMs);
+    // False when the last good read is older than maxAgeMs; kAnyAgeMs: any read of this session.
+    bool CopySnapshot(Snapshot& out, std::uint32_t nowMs, std::uint32_t maxAgeMs = kKeepLastGoodMs);
     bool IsReady();                                           // initialized, enabled, not disabled
 
     struct Status
@@ -121,4 +123,6 @@ namespace MinimapAltars
         std::uint32_t bases = 0, elements = 0, altars = 0, zones = 0, fallback = 0, reads = 0, failures = 0;
     };
     Status GetStatus();
+
+    void PublishForTest(const Snapshot* snapshot);            // as if Tick had read it; nullptr: as before Initialize
 }

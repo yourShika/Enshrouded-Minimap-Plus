@@ -641,7 +641,7 @@ namespace MinimapAltars
         s_tickBusy.clear(std::memory_order_release);
     }
 
-    bool CopySnapshot(Snapshot& out, std::uint32_t nowMs)
+    bool CopySnapshot(Snapshot& out, std::uint32_t nowMs, std::uint32_t maxAgeMs)
     {
         out.zones.clear();
         out.tick = 0;
@@ -651,7 +651,7 @@ namespace MinimapAltars
         std::lock_guard<std::mutex> lock(s_zoneMutex);
         const std::int32_t age = static_cast<std::int32_t>(nowMs - s_snapshot.tick);
         out.tick = s_snapshot.tick;
-        if (!s_snapshot.valid || age > static_cast<std::int32_t>(kKeepLastGoodMs))
+        if (!s_snapshot.valid || age > static_cast<std::int32_t>(maxAgeMs))
             return false;
         out.zones.assign(s_snapshot.zones.begin(), s_snapshot.zones.end());
         out.valid = true;
@@ -679,5 +679,17 @@ namespace MinimapAltars
         for (const Zone& zone : s_snapshot.zones)
             status.fallback += zone.fallback ? 1u : 0u;
         return status;
+    }
+
+    void PublishForTest(const Snapshot* snapshot)
+    {
+        ClearPublished();
+        if (snapshot != nullptr)
+        {
+            std::lock_guard<std::mutex> lock(s_zoneMutex);
+            s_snapshot = *snapshot;
+        }
+        s_initialized.store(snapshot != nullptr);
+        s_enabled.store(snapshot != nullptr);
     }
 }

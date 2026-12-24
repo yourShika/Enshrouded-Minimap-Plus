@@ -366,30 +366,56 @@ namespace
         const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("cave_worlds_" + std::to_string(GetCurrentProcessId()));
         std::filesystem::remove_all(folder);
         MinimapCaveMap::SetStorageDirectory(folder.wstring());
-        const std::string tail = "[online] Added peer 0(1) (12345)\n[Session] finished transition from 'Lobby' to 'Client_Online' (current='Client_Online')!\n";
-        const auto session = [&](bool profiles) {
-            ClearLiveMarkers();
+        std::string tail = "[online] Added peer 0(1) (12345)\n[Session] finished transition from 'Lobby' to 'Client_Online' (current='Client_Online')!\n";
+        // One session of 195 s, a poll per second. drawn(now): the map is drawn, so the altars are read.
+        std::size_t linesBeforeEnd = 0;
+        MinimapAltars::Snapshot altars;
+        const auto session = [&](bool profiles, const auto& drawn) {
             g_caveWorldProfiles.store(profiles);
             lines.clear();
             int polls = 0;
             for (DWORD now = 5000; now <= 200000; now += 1000)
             {
+                if (drawn(now))
+                {
+                    altars.tick = now;
+                    MinimapAltars::PublishForTest(&altars);
+                }
                 ServiceCaveWorldKey(tail, now);
                 polls += MinimapCaveMap::HasWorldKey() ? 1 : 0;
             }
+            linesBeforeEnd = lines.size();
+            ClearLiveMarkers();
             return polls;
         };
+        const auto never = [](DWORD) { return false; };
+        const auto always = [](DWORD) { return true; };
+        ClearLiveMarkers();
         const auto count = [&](const char* text) {
             return std::count_if(lines.begin(), lines.end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
         };
-        Check(session(false) == 196 && lines.size() == 1 && count("[Minimap] cave worlds | profiles=off | flame altars seen=") == 1 &&
-            !std::filesystem::exists(folder), "cave_world_profiles off: the key at the first poll, one line per session, no file");
-        Check(session(false) == 196 && lines.size() == 1, "and one line in the next session");
-        Check(session(true) == 136 && lines.size() == 1 && count("profile=online-1 | reason=new, no altars yet") == 1 && count("12345") == 0,
+        const char* const unread = "[Minimap] cave worlds | profiles=off | flame altars seen=not read";
+        Check(session(false, never) == 196 && lines.size() == 1 && linesBeforeEnd == 0 && count(unread) == 1 && !std::filesystem::exists(folder),
+            "cave_world_profiles off: the key at the first poll, no file; altars that were never read are no zero, one line at the session end");
+        altars.valid = true;
+        Check(session(false, always) == 196 && lines.size() == 1 && linesBeforeEnd == 1 && count("flame altars seen=0") == 1, "a list without altars is a real zero");
+        altars.zones.resize(3);
+        for (std::size_t i = 0; i < altars.zones.size(); ++i)
+            altars.zones[i].x = 100.0f * static_cast<float>(i + 1);
+        Check(session(false, [](DWORD now) { return now <= 40000 || now >= 90000; }) == 196 && lines.size() == 1 && linesBeforeEnd == 1 &&
+            count("flame altars seen=3") == 1, "the map hidden after 60 s: the altars are counted when it is drawn again");
+        Check(session(false, [](DWORD now) { return now <= 40000; }) == 196 && lines.size() == 1 && count(unread) == 1,
+            "and not at all when it stays hidden");
+        MinimapAltars::PublishForTest(nullptr);
+        Check(session(true, never) == 136 && lines.size() == 1 && count("profile=online-1 | reason=new, no altars yet") == 1 && count("12345") == 0,
             "cave_world_profiles on: a server without altars gets its profile after 60 s, the id is not in the log");
-        Check(session(true) == 196 && count("profile=online-1 | reason=known server") == 1, "and is known at once in the next session");
+        Check(session(true, never) == 196 && count("profile=online-1 | reason=known server") == 1, "and is known at once in the next session");
+        // another server: its altars were read at the start, then the map was hidden
+        tail.replace(tail.find("12345"), 5, "67890");
+        session(true, [](DWORD now) { return now <= 10000; });
+        Check(count("profile=online-2 | reason=new, other altars | altars=3") == 1, "altars read earlier in the session still tell the world");
+        MinimapAltars::PublishForTest(nullptr);
         g_caveWorldProfiles.store(false);
-        ClearLiveMarkers();
         MinimapCaveMap::Shutdown(1000);
         std::filesystem::remove_all(folder);
         g_modContext = previousContext;

@@ -1406,7 +1406,8 @@ namespace
     std::atomic<bool> g_caveWorldProfiles{ false };
     MinimapCaveWorlds::Tracker g_caveWorlds;
     std::string g_caveAutoKey;                       // this session's key from the game log
-    bool g_caveAltarsLogged = false;
+    enum class AltarCount { Early, Due, Done };      // the log line: too early, waiting for a good read, written
+    AltarCount g_caveAltarCount = AltarCount::Early;
     DWORD g_caveOnlineTick = 0;                      // the first poll of this session, 0 = none
     MinimapCaveMap::WorldKeyWait g_caveKeyWait;      // Update thread: online without a world key since, the 60 s full read
     // Marked point and altar zones.
@@ -3016,15 +3017,23 @@ namespace
         return ReadFileTail(g_gameLogPath, 16u * 1024u * 1024u, text);
     }
 
-    std::vector<MinimapCaveWorlds::Altar> PlayerAltars(DWORD now)
+    // The altars are only read while the map is drawn. False: not read, or longer ago than maxAgeMs.
+    bool PlayerAltars(DWORD now, std::uint32_t maxAgeMs, std::vector<MinimapCaveWorlds::Altar>& altars)
     {
-        std::vector<MinimapCaveWorlds::Altar> altars;
         MinimapAltars::Snapshot snapshot;
-        if (MinimapAltars::CopySnapshot(snapshot, now))
-            for (const MinimapAltars::Zone& zone : snapshot.zones)
-                if (!zone.fallback)
-                    altars.push_back({ zone.x, zone.y, zone.z });
-        return altars;
+        if (!MinimapAltars::CopySnapshot(snapshot, now, maxAgeMs))
+            return false;
+        for (const MinimapAltars::Zone& zone : snapshot.zones)
+            if (!zone.fallback)
+                altars.push_back({ zone.x, zone.y, zone.z });
+        return true;
+    }
+
+    // Is the altar list good enough to tell worlds apart? Only the count, once per session.
+    void LogAltarCount(const std::string& count)
+    {
+        g_caveAltarCount = AltarCount::Done;
+        Log("[Minimap] cave worlds | profiles=off | flame altars seen=" + count);
     }
 
     void ServiceCaveWorldKey(const std::string& tail, DWORD now)
@@ -3034,12 +3043,12 @@ namespace
         const bool profiles = g_caveWorldProfiles.load();
         if (g_caveOnlineTick == 0)
             g_caveOnlineTick = now != 0 ? now : 1;
-        if (!profiles && !g_caveAltarsLogged && static_cast<LONG>(now - g_caveOnlineTick) >= static_cast<LONG>(MinimapCaveWorlds::kWaitMs))
+        std::vector<MinimapCaveWorlds::Altar> altars;
+        if (!profiles && g_caveAltarCount != AltarCount::Done && static_cast<LONG>(now - g_caveOnlineTick) >= static_cast<LONG>(MinimapCaveWorlds::kWaitMs))
         {
-            // Is the altar list good enough to tell worlds apart? Only the count, once per session.
-            g_caveAltarsLogged = true;
-            Log("[Minimap] cave worlds | profiles=off | flame altars seen=" +
-                (MinimapAltars::IsReady() ? std::to_string(PlayerAltars(now).size()) : std::string("not read")));
+            g_caveAltarCount = AltarCount::Due;             // the first good read from now on
+            if (PlayerAltars(now, MinimapAltars::kKeepLastGoodMs, altars))
+                LogAltarCount(std::to_string(altars.size()));
         }
         // With profiles the service goes on after the trail is chosen: new altars, a provisional profile.
         const bool tracking = profiles && g_caveWorlds.Chosen();
@@ -3062,9 +3071,11 @@ namespace
             return;
         }
         g_caveAutoKey = key;
+        altars.clear();
+        PlayerAltars(now, MinimapAltars::kAnyAgeMs, altars);
         const MinimapCaveWorlds::Tracker::Result result = g_caveWorlds.Service(folder, key,
             source == MinimapCaveMap::KeySource::Online ? MinimapCaveWorlds::ServerIdFromLog(tail.data(), tail.size()) : std::string(),
-            PlayerAltars(now), now);
+            altars, now);
         if (!result.line.empty())
             Log(result.line);
         if (result.kind == MinimapCaveWorlds::Tracker::Result::Use)
@@ -3089,7 +3100,9 @@ namespace
         g_caveKeyWait.Reset();
         g_caveWorlds.EndSession();
         g_caveAutoKey.clear();
-        g_caveAltarsLogged = false;
+        if (g_caveAltarCount == AltarCount::Due)
+            LogAltarCount("not read");
+        g_caveAltarCount = AltarCount::Early;
         g_caveOnlineTick = 0;
         MinimapCave::ResetSession();
         {
