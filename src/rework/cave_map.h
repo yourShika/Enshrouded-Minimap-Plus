@@ -5,9 +5,9 @@
 //
 // On top of the step-1 detector (cave_detect.h): the detector's accepted samples (no new game
 // read, no hook, no write to the game) feed
-//   - a view controller (Auto: underground held >= 6 s, a hall at once; back after 10 s on the
-//     surface; a jump switches at once), overridden by the cave_view_key mode until the next
-//     jump or session end (then Auto again),
+//   - a view controller (Auto: evidence for sky or rock adds up until the view switches, see
+//     ViewController; a hall or a jump switches at once), overridden by the cave_view_key mode
+//     until the next jump or session end (then Auto again),
 //   - a recorder: 1 m cells in 2 m height bands, sparse 32x32-cell chunks, bounded (4096 chunks),
 //   - stairs (steeper than ~45 degrees) and entrances, a floor reference with a dead band,
 //   - a 256x256 RGBA8 raster around the player (R current floor, G other floors, B underlay),
@@ -45,35 +45,51 @@ namespace MinimapCaveMap
     const char* ViewModeName(ViewMode mode);                // "auto", "surface", "cave"
     ViewMode NextViewMode(ViewMode mode);                   // Auto -> Surface -> Cave -> Auto
 
-    struct ViewParams
+    // What the floor plan says about the player's place (CaveUnderlay::Probe). It is only used as
+    // evidence for rock: the plan is not complete, so "not in the plan" never means "surface".
+    struct PlanEvidence
     {
-        std::uint32_t enterMs = 6000;                       // underground held this long: cave view
-        std::uint32_t leaveMs = 10000;                      // surface held this long: surface view
-        std::uint32_t maxGapMs = 1000;                      // a larger gap restarts the hold timer
+        bool known = false;                                 // a plan is loaded; without one the other two mean nothing
+        bool mapped = false;                                // the player stands on a mapped cave floor
+        bool nearRock = false;                              // a mapped cave floor is close by
     };
 
     struct ViewChange
     {
         bool cave = false;
-        std::uint32_t heldMs = 0;
-        char reason[32] = {};                               // "hall", "jump", "underground 6.0s", "surface 10.0s"
+        std::uint32_t heldMs = 0;                           // since the first evidence for this switch (pauses included)
+        char reason[32] = {};                               // "sky 1.2s", "sky near rock 3.9s", "walked out 9.9s",
+                                                            // "mapped 1.4s", "deep 5.9s", "hall 0.0s", "jump 0.0s"
     };
 
-    // Pure. Ticks are wrap-safe (int32(now - then)).
+    // Pure. Every sample is evidence for open sky, for rock, or for neither ("band"); the time adds
+    // up and the view switches when there is enough of it. A pause of the position feed adds nothing
+    // and restarts nothing; a jump, or more than 15 m moved over a pause, is judged at once.
+    // Ticks are wrap-safe (int32(now - then)).
     class ViewController
     {
     public:
-        explicit ViewController(const ViewParams& params = ViewParams{});
-        void Reset();                                       // surface, timers cleared
-        bool Feed(const Sample& sample, ViewChange& change); // true: the auto view switched
+        void Reset();                                       // surface, evidence cleared
+        bool Feed(const Sample& sample, const PlanEvidence& plan, ViewChange& change); // true: the auto view switched
         bool Cave() const { return m_cave; }
-        const ViewParams& params() const { return m_params; }
 
     private:
-        ViewParams m_params;
+        struct Evidence                                     // time counted so far and when it began
+        {
+            std::uint32_t ms = 0, since = 0;
+            void Add(std::uint32_t dt, std::uint32_t tick);
+            void Sub(std::uint32_t dt) { ms = ms > dt ? ms - dt : 0; }
+        };
+        void ClearEvidence();
+        bool Switch(const char* reason, std::uint32_t since, std::uint32_t tick, ViewChange& change);
+
         bool m_cave = false, m_have = false;
-        std::uint32_t m_lastTick = 0, m_since = 0;
-        State m_state = State::Unknown;
+        std::uint32_t m_lastTick = 0;
+        float m_x = 0.0f, m_y = 0.0f, m_z = 0.0f;
+        Evidence m_sky, m_rock, m_band;
+        float m_bandTravel = 0.0f;                          // m walked in the band
+        std::uint32_t m_changes = 0;                        // view changes so far (0..2 is all that matters)
+        std::uint32_t m_changeTicks[2] = {};                // the last two, newest first
     };
 
     // cave_view_key (1.1): parsedVk from KeyNames::Parse. 0, F1, F12, Numpad * and the minimap
@@ -186,7 +202,7 @@ namespace MinimapCaveMap
         // changes it.
         ViewMode Mode() const { return m_mode; }
         // Writes 0..kMaxNotes notes and returns how many (more are dropped).
-        int Feed(const Sample& sample, Note* notes, int maxNotes);
+        int Feed(const Sample& sample, Note* notes, int maxNotes, const PlanEvidence& plan = PlanEvidence{});
         // Re-evaluates the shown view (after a mode change); sets floorY when it becomes shown.
         void Refresh();
 
@@ -217,6 +233,7 @@ namespace MinimapCaveMap
         void UpdateFloor(const Sample& s, bool airborne, Note* notes, int maxNotes, int& count);
         void UpdateStairs(const Sample& s, bool broke, Note* notes, int maxNotes, int& count);
         void AddExitNote(float x, float y, float z, std::uint8_t kind, Note* notes, int maxNotes, int& count);
+        bool FindMouth(const Sample& s);
         void CommitMouth(Note* notes, int maxNotes, int& count);
         void ApplyShown(float y);
 
@@ -281,6 +298,12 @@ namespace MinimapCaveMap
         {
             (void)trailRgba;
             return Fill(window, plane);
+        }
+        // Update thread, once per sample: what the plan says about the player's place. Must not allocate.
+        virtual PlanEvidence Probe(float x, float y, float z) const
+        {
+            (void)x; (void)y; (void)z;
+            return PlanEvidence{};
         }
         // True when the underlay changed and the raster must be rebuilt.
         virtual bool Changed() { return false; }

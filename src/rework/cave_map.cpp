@@ -22,6 +22,19 @@ namespace MinimapCaveMap
         constexpr float kBreakDistance = 15.0f;            // 2.2 step 4
         constexpr float kMinMove = 1.0f;                   // 2.2 step 5
         constexpr float kStepLength = 0.5f;                // 2.2 step 6
+        // The auto view (1.2): what counts as evidence and how much of it switches.
+        constexpr float kSkyDepth = 1.0f;                  // at most this far under the lowest terrain around: maybe open sky
+        constexpr float kDeepDepth = 8.0f;                 // more than this: underground
+        constexpr float kJumpDepth = 20.0f;                // a jump that lands this deep shows the cave at once
+        constexpr float kViewJump = 15.0f;                 // moved this far between two samples: judged like a jump
+        constexpr std::uint32_t kViewMaxStepMs = 250;      // one sample counts at most this long (pauses count nothing)
+        constexpr std::uint32_t kSkyMs = 1300;             // + 100 ms sample + 500 ms Update period: at most 1.9 s
+        constexpr std::uint32_t kSkyNearRockMs = 4000;     // maybe a lit gap in a cave
+        constexpr std::uint32_t kRestlessMs = 5000, kRestlessWindowMs = 30000;   // two view changes in the last 30 s
+        constexpr std::uint32_t kBandMs = 10000;           // neither sky nor rock (a gorge floor): only after a walk
+        constexpr float kBandTravel = 15.0f;
+        constexpr std::uint32_t kDeepMs = 6000;            // deep, but not in the plan (a dug cellar)
+        constexpr std::uint32_t kMappedWeight = 4;         // deep on a mapped cave floor counts fourfold: 1.5 s
         constexpr float kFloorDeadBand = 3.0f;             // 2.4
         constexpr float kFloorJump = 8.0f;
         constexpr std::uint32_t kFloorHoldMs = 1000;
@@ -147,58 +160,95 @@ namespace MinimapCaveMap
         }
     }
 
-    ViewController::ViewController(const ViewParams& params) : m_params(params)
+    void ViewController::Evidence::Add(std::uint32_t dt, std::uint32_t tick)
     {
-        Reset();
+        if (ms == 0)
+            since = tick;
+        ms += dt;
+    }
+
+    void ViewController::ClearEvidence()
+    {
+        m_sky = m_rock = m_band = Evidence{};
+        m_bandTravel = 0.0f;
     }
 
     void ViewController::Reset()
     {
-        m_cave = false;
-        m_have = false;
-        m_lastTick = 0;
-        m_since = 0;
-        m_state = State::Unknown;
+        *this = ViewController{};
     }
 
-    bool ViewController::Feed(const Sample& sample, ViewChange& change)
+    bool ViewController::Switch(const char* reason, std::uint32_t since, std::uint32_t tick, ViewChange& change)
     {
-        const std::uint32_t tick = sample.tick;
-        const bool gap = !m_have || static_cast<std::int32_t>(tick - m_lastTick) > static_cast<std::int32_t>(m_params.maxGapMs);
-        if (sample.state != m_state || gap)
-            m_since = tick;                                 // the hold starts (again) with this sample
-        m_state = sample.state;
-        m_have = true;
-        m_lastTick = tick;
-        const std::uint32_t held = AgeMs(tick, m_since);
-        const bool jump = (sample.flags & MinimapCave::SampleJump) != 0;
+        m_cave = !m_cave;
+        ClearEvidence();
+        m_changeTicks[1] = m_changeTicks[0];
+        m_changeTicks[0] = tick;
+        m_changes = (std::min)(m_changes + 1, 2u);
+        change.cave = m_cave;
+        change.heldMs = AgeMs(tick, since);
+        std::snprintf(change.reason, sizeof(change.reason), "%s %.1fs", reason, change.heldMs / 1000.0);
+        return true;
+    }
 
+    bool ViewController::Feed(const Sample& s, const PlanEvidence& plan, ViewChange& change)
+    {
         change = ViewChange{};
+        if (!Finite(s.x) || !Finite(s.y) || !Finite(s.z))
+            return false;
+        const float moved = m_have ? Distance3(m_x, m_y, m_z, s.x, s.y, s.z) : 0.0f;
+        const std::uint32_t dt = m_have ? (std::min)(AgeMs(s.tick, m_lastTick), kViewMaxStepMs) : 0u;
+        const bool jump = (s.flags & MinimapCave::SampleJump) != 0 || moved > kViewJump;
+        m_have = true;
+        m_lastTick = s.tick;
+        m_x = s.x; m_y = s.y; m_z = s.z;
+
+        const bool hall = s.state == State::Hall;
+        if (!hall && !Finite(s.depth))
+            return false;                                   // no terrain: no evidence
+        const bool onGround = Finite(s.ground) && s.y >= s.ground - 1.0f;
+        const bool mapped = plan.known && plan.mapped;
+        const bool nearRock = !onGround && (!plan.known || plan.nearRock);
+        const bool sky = !hall && s.depth <= kSkyDepth && (!mapped || onGround);
+        const bool deep = hall || s.depth > kDeepDepth;
+        const bool rock = mapped && !onGround;
+
+        if (hall && !m_cave)
+            return Switch(jump ? "jump" : "hall", s.tick, s.tick, change);
+        if (jump)
+        {
+            ClearEvidence();
+            const bool under = hall || s.depth > kJumpDepth || (rock && s.depth > kSkyDepth);
+            if (m_cave ? sky : under)
+                return Switch("jump", s.tick, s.tick, change);
+        }
         if (!m_cave)
         {
-            if (sample.state == State::Hall)
-                std::snprintf(change.reason, sizeof(change.reason), "%s", jump ? "jump" : "hall");
-            else if (jump && sample.state == State::Underground)
-                std::snprintf(change.reason, sizeof(change.reason), "jump");
-            else if (sample.state == State::Underground && held >= m_params.enterMs)
-                std::snprintf(change.reason, sizeof(change.reason), "underground %.1fs", held / 1000.0);
-            else
-                return false;
-            m_cave = true;
+            if (deep)
+                m_rock.Add(mapped ? dt * kMappedWeight : dt, s.tick);
+            else if (sky)
+                m_rock.Sub(2 * dt);
+            return m_rock.ms >= kDeepMs && Switch(mapped ? "mapped" : "deep", m_rock.since, s.tick, change);
+        }
+        if (sky)
+            m_sky.Add(dt, s.tick);
+        else if (rock || deep)
+        {
+            m_sky.Sub(2 * dt);
+            m_band = Evidence{};
+            m_bandTravel = 0.0f;
         }
         else
         {
-            if (jump && sample.state == State::Surface)
-                std::snprintf(change.reason, sizeof(change.reason), "jump");
-            else if (sample.state == State::Surface && held >= m_params.leaveMs)
-                std::snprintf(change.reason, sizeof(change.reason), "surface %.1fs", held / 1000.0);
-            else
-                return false;
-            m_cave = false;
+            m_band.Add(dt, s.tick);
+            m_bandTravel += moved;
         }
-        change.cave = m_cave;
-        change.heldMs = held;
-        return true;
+        // The view flipped back a moment ago: hold longer.
+        const bool restless = m_changes == 2 && AgeMs(s.tick, m_changeTicks[1]) < kRestlessWindowMs;
+        const std::uint32_t need = (std::max)(nearRock ? kSkyNearRockMs : kSkyMs, restless ? kRestlessMs : 0u);
+        if (m_sky.ms >= need)
+            return Switch(nearRock ? "sky near rock" : "sky", m_sky.since, s.tick, change);
+        return m_band.ms >= kBandMs && m_bandTravel >= kBandTravel && Switch("walked out", m_band.since, s.tick, change);
     }
 
     std::uint32_t ResolveViewKey(std::uint32_t parsedVk, std::uint32_t toggleVk, bool* fellBack)
@@ -744,6 +794,30 @@ namespace MinimapCaveMap
         AddNote(notes, maxNotes, count, note);
     }
 
+    // The newest sample before s with a depth < 2 m, within 25 s: the mouth candidate. s is already
+    // in the history.
+    bool Core::FindMouth(const Sample& s)
+    {
+        m_mouthPending = false;
+        m_pendingCount = 0;
+        for (std::size_t back = 1; back < m_historyCount; ++back)
+        {
+            const std::size_t found = m_historyCount - 1 - back;
+            const Sample& h = m_history[(m_historyStart + found) % kHistorySize];
+            if (AgeMs(s.tick, h.tick) > kMouthSearchMs)
+                return false;
+            if (!Finite(h.depth) || h.depth >= kMouthDepth || !Finite(h.x) || !Finite(h.y) || !Finite(h.z))
+                continue;
+            // keep the history from the mouth to this sample (<= kHistorySize < kPendingSize)
+            m_mouthPending = true;
+            m_mouth = h;
+            for (std::size_t index = found; index < m_historyCount && m_pendingCount < kPendingSize; ++index)
+                m_pending[m_pendingCount++] = m_history[(m_historyStart + index) % kHistorySize];
+            return true;
+        }
+        return false;
+    }
+
     void Core::CommitMouth(Note* notes, int maxNotes, int& count)
     {
         m_mouthPending = false;
@@ -758,7 +832,7 @@ namespace MinimapCaveMap
         m_pendingCount = 0;
     }
 
-    int Core::Feed(const Sample& s, Note* notes, int maxNotes)
+    int Core::Feed(const Sample& s, Note* notes, int maxNotes, const PlanEvidence& plan)
     {
         int count = 0;
         ++m_stats.samples;
@@ -784,7 +858,7 @@ namespace MinimapCaveMap
         ViewChange change;
         bool entered = false;
         int viewNote = -1;
-        if (m_view.Feed(s, change))
+        if (m_view.Feed(s, plan, change))
         {
             entered = change.cave;
             Note note;
@@ -821,38 +895,14 @@ namespace MinimapCaveMap
         const bool jump = (s.flags & MinimapCave::SampleJump) != 0;
         const std::size_t evictionsBefore = m_store.Evictions();
 
-        bool candidate = false;                             // the mouth candidate was found with this sample
-        // entrances (2.4): surface -> underground on foot while the auto view is on the surface. The
-        // mouth is only a candidate until the auto view enters the cave: a false alarm (the view
-        // never switches) or a surface spell inside a cave (the view is already on) adds no exit.
-        if (valid && m_havePrev && m_prevState == State::Surface && s.state == State::Underground && !jump && !m_view.Cave())
-        {
-            // newest sample before this one with a finite depth < 2 m, within 25 s
-            m_mouthPending = false;
-            m_pendingCount = 0;
-            std::size_t found = kHistorySize;
-            for (std::size_t back = 1; back < m_historyCount; ++back)
-            {
-                const std::size_t index = m_historyCount - 1 - back;
-                const Sample& h = m_history[(m_historyStart + index) % kHistorySize];
-                if (AgeMs(s.tick, h.tick) > kMouthSearchMs)
-                    break;
-                if (Finite(h.depth) && h.depth < kMouthDepth && Finite(h.x) && Finite(h.y) && Finite(h.z))
-                {
-                    found = index;
-                    break;
-                }
-            }
-            if (found != kHistorySize)
-            {
-                // keep the history from the mouth to this sample (<= kHistorySize < kPendingSize)
-                m_mouthPending = true;
-                m_mouth = m_history[(m_historyStart + found) % kHistorySize];
-                for (std::size_t index = found; index < m_historyCount && m_pendingCount < kPendingSize; ++index)
-                    m_pending[m_pendingCount++] = m_history[(m_historyStart + index) % kHistorySize];
-                candidate = true;
-            }
-        }
+        // entrances (2.4): surface -> underground on foot. The mouth is only a candidate until the auto
+        // view enters the cave: a false alarm (the view never switches) or a surface spell inside a
+        // cave (the view is already on) adds no exit. On a mapped cave floor the view enters before
+        // the detector's own timer says underground; the mouth is looked for at that moment then.
+        const bool onSurface = m_havePrev && m_prevState == State::Surface;
+        const bool wentUnder = s.state == State::Underground && !m_view.Cave();
+        const bool enteredFirst = entered && s.state != State::Hall && !m_mouthPending;
+        const bool candidate = valid && onSurface && !jump && (wentUnder || enteredFirst) && FindMouth(s);
         if (m_mouthPending)
         {
             if (jump || (s.state == State::Surface && !m_view.Cave()))
@@ -2705,11 +2755,15 @@ namespace MinimapCaveMap
         std::uint32_t dropped = 0;
         const std::size_t count = MinimapCave::DrainSamples(samples, MinimapCave::kSampleRingSize, dropped);
         rt.dropped += dropped;
-        Note notes[kMaxNotes];
+        const auto feed = [&](const Sample& s) {
+            const PlanEvidence plan = s_underlay != nullptr ? s_underlay->Probe(s.x, s.y, s.z) : PlanEvidence{};
+            Note notes[kMaxNotes];
+            ProcessNotes(rt, notes, rt.core.Feed(s, notes, kMaxNotes, plan), config, nowMs, sink);
+        };
         for (std::size_t i = 0; i < count; ++i)
-            ProcessNotes(rt, notes, rt.core.Feed(samples[i], notes, kMaxNotes), config, nowMs, sink);
+            feed(samples[i]);
         for (const Sample& s : rt.injected)
-            ProcessNotes(rt, notes, rt.core.Feed(s, notes, kMaxNotes), config, nowMs, sink);
+            feed(s);
         rt.injected.clear();
         // A jump ended a forced mode (Core::Feed): publish Auto unless the key was pressed in the
         // meantime (then that press wins and the next Update takes it).

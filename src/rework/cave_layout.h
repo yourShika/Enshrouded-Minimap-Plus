@@ -129,6 +129,11 @@ namespace MinimapCaveLayout
         // Floor entries of the 1 m cell (x, z) = world [x, x+1) x [z, z+1). Returns the count (may exceed max).
         std::uint32_t CellEntries(std::int32_t x, std::int32_t z, std::uint16_t* out, std::uint32_t max) const;
 
+        // The view's evidence (MinimapCaveMap::PlanEvidence) for a player at (x, y, z): mapped = a floor
+        // within 1.5 m of y in at least 3 of the 3x3 cells around, nearRock = one within 3 m of y in a
+        // cell at most 3 m away. known is set. No allocation.
+        MinimapCaveMap::PlanEvidence Probe(float x, float y, float z) const;
+
         // plane[size*size] (size 1..kMaxFillSize), texel (col, row) = cell (westX + col, northZ - 1 - row)
         // (MinimapCaveMap::RasterWindow). Floor cells with |height - floorY| <= floorHalf get floorValue (> 1).
         // With continueValue != 0 (2 .. floorValue - 2, not wallValue; needs scratch[size*size]), an empty
@@ -210,6 +215,7 @@ namespace MinimapCaveLayout
         const char* Name() const override { return "cave layout"; }
         bool Fill(const MinimapCaveMap::RasterWindow& window, std::uint8_t* plane) override;
         bool FillWithTrail(const MinimapCaveMap::RasterWindow& window, const std::uint8_t* trailRgba, std::uint8_t* plane) override;
+        MinimapCaveMap::PlanEvidence Probe(float x, float y, float z) const override;   // not known until Ready, or when Off
         bool Changed() override;                            // once after the load finished or the mode changed
         const char* Status() const override;                // "full", "near", "off", "full (loading)", "unavailable", ...
 

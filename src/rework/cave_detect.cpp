@@ -892,6 +892,7 @@ namespace MinimapCave
                 sample.state = snap.state;
                 sample.flags = static_cast<std::uint8_t>((snap.lastFresh ? SampleFresh : 0) | (snap.lastJump ? SampleJump : 0));
                 sample.hallMarker = snap.hallMarker;
+                sample.ground = snap.terrain.valid ? snap.terrain.cell : std::numeric_limits<float>::quiet_NaN();
                 ++s_sampleCount;
             }
         }

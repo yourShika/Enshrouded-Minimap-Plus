@@ -88,125 +88,289 @@ namespace
 
     // ------------------------------------------------------------------ 1. view controller
 
-    struct Switch { std::uint32_t tick; bool cave; };
+    struct Switch { std::uint32_t tick; bool cave; std::string reason; };
 
-    // The expected auto view switches of the 2026-12-05 log (enter, leave, ...). The third one comes
-    // 6 s after the 2.2 s position-lost spell that ended at 22:22:36.2.
-    constexpr std::size_t kReplaySwitches = 14;
-    std::uint32_t ReplayWant(std::size_t i)
+    // One stretch of a 10 Hz trace: what the detector and the floor plan say about the place.
+    struct Place { float depth; bool mapped, nearRock, onGround; float speed; };
+    constexpr Place kDeep{ 30, true, true, false, 5 };      // a mapped cave, 30 m down
+    constexpr Place kOpen{ -3, false, false, true, 5 };     // open ground under the sky
+    constexpr Place kMouth{ -1, true, true, false, 5 };     // the mapped mouth of a cave
+    constexpr Place kLit{ -1, false, true, false, 5 };      // open to the sky, not in the plan, rock close by
+    constexpr Place kHallPlace{ 400, false, false, false, 5 }; // a Hollow Hall (the detector's hall state)
+
+    struct Step10 { std::uint32_t tick; Place place; float moved; bool jump; };
+    class Trace
     {
-        static const double want[kReplaySwitches][3] = { { 22, 21, 47 }, { 22, 22, 20 }, { 22, 22, 42.2 }, { 22, 23, 47 }, { 22, 23, 56 },
-            { 22, 24, 11 }, { 22, 26, 53 }, { 22, 40, 3 }, { 22, 43, 1 }, { 22, 44, 17 }, { 22, 46, 54 }, { 22, 47, 27 }, { 22, 49, 9 },
-            { 22, 52, 14 } };
-        return static_cast<std::uint32_t>(((static_cast<int>(want[i][0]) * 60 + static_cast<int>(want[i][1])) * 60) * 1000 +
-            std::lround(want[i][2] * 1000.0));
+    public:
+        Trace& Stay(double seconds, const Place& p)
+        {
+            for (int i = 0, n = static_cast<int>(std::lround(seconds * 10)); i < n; ++i, m_tick += 100)
+            {
+                m_steps.push_back({ m_tick, p, p.speed / 10.0f + m_extra, m_jump });
+                m_extra = 0.0f;
+                m_jump = false;
+            }
+            return *this;
+        }
+        Trace& Gap(double seconds) { m_tick += static_cast<std::uint32_t>(std::lround(seconds * 1000)); return *this; }
+        Trace& Jump(float metres) { m_extra = metres; m_jump = true; return *this; }
+        std::uint32_t Now() const { return m_tick; }
+        const std::vector<Step10>& Steps() const { return m_steps; }
+
+    private:
+        std::vector<Step10> m_steps;
+        std::uint32_t m_tick = 0xFFFF0000u;                 // the ticks wrap 65 s into every trace
+        float m_extra = 0.0f;
+        bool m_jump = false;
+    };
+    bool IsHall(const Place& p) { return p.depth == kHallPlace.depth; }
+
+    // The rule of 1.0.0, kept here only for the "before" column: the detector's 2 s / 3 s depth timers
+    // in series with a 6 s / 10 s hold in the view, both restarted by a pause of more than 1 s.
+    std::vector<Switch> RunOld(const std::vector<Step10>& trace)
+    {
+        std::vector<Switch> out;
+        enum { Sky, Under, Hall } det = Sky, was = Sky;
+        bool cave = false, have = false, timer = false;
+        std::uint32_t last = 0, timerStart = 0, since = 0;
+        for (const Step10& s : trace)
+        {
+            const bool fresh = !have || s.tick - last > 1000 || s.jump;
+            timer = timer && !fresh;
+            if (IsHall(s.place))
+                det = Hall;
+            else if (det == Hall)
+                det = Under;
+            if (det != Hall && fresh && s.place.depth < 2)
+                det = Sky;
+            else if (det != Hall && fresh && s.place.depth > 20)
+                det = Under;
+            else if (det != Hall && (det == Under ? s.place.depth < 2 : s.place.depth > 8))
+            {
+                timerStart = timer ? timerStart : s.tick;
+                timer = true;
+                if (s.tick - timerStart >= (det == Under ? 3000u : 2000u))
+                {
+                    det = det == Under ? Sky : Under;
+                    timer = false;
+                }
+            }
+            else
+                timer = false;
+            if (det != was || fresh)
+                since = s.tick;
+            was = det;
+            last = s.tick;
+            have = true;
+            const bool to = !cave && (det == Hall || (det == Under && (s.jump || s.tick - since >= 6000))) ? true
+                : cave && det == Sky && (s.jump || s.tick - since >= 10000) ? false : cave;
+            if (to != cave)
+                out.push_back({ s.tick, cave = to, "" });
+        }
+        return out;
     }
 
-    std::vector<Switch> FeedView(CM::ViewController& view, const std::vector<Sample>& samples, std::vector<std::string>* reasons = nullptr)
+    // The real controller on the same trace. plan false: the floor plan is not loaded.
+    std::vector<Switch> RunNew(const std::vector<Step10>& trace, bool plan = true)
+    {
+        std::vector<Switch> out;
+        CM::ViewController view;
+        float x = 1000.0f;
+        for (const Step10& s : trace)
+        {
+            Sample sample = S(s.tick, x += s.moved, 100.0f, 2000.0f, IsHall(s.place) ? State::Hall : State::Unknown,
+                s.jump ? MinimapCave::SampleJump : 0, s.place.depth);
+            sample.ground = s.place.onGround ? 100.0f : 100.0f + (std::max)(s.place.depth, 5.0f);
+            CM::ViewChange change;
+            if (view.Feed(sample, { plan, plan && s.place.mapped, plan && s.place.nearRock }, change))
+                out.push_back({ s.tick, change.cave, change.reason });
+        }
+        return out;
+    }
+
+    // Seconds from `from` to the first switch to `cave`, -1 when there is none.
+    double Delay(const std::vector<Switch>& switches, std::uint32_t from, bool cave)
+    {
+        for (const Switch& s : switches)
+            if (static_cast<std::int32_t>(s.tick - from) >= 0 && s.cave == cave)
+                return (s.tick - from) / 1000.0;
+        return -1.0;
+    }
+    std::size_t CountAfter(const std::vector<Switch>& switches, std::uint32_t from)
+    {
+        std::size_t n = 0;
+        for (const Switch& s : switches)
+            n += static_cast<std::int32_t>(s.tick - from) >= 0 ? 1 : 0;
+        return n;
+    }
+
+    struct ViewCase
+    {
+        const char* name;
+        Trace trace;
+        std::uint32_t from;                                 // the moment the player's place changes
+        int want;                                           // 1 cave, 0 surface, -1 the view must not switch, -2 only shown
+        double maxSeconds;                                  // the switch comes at most this long after `from`
+        const char* reason;                                 // the reason starts with this
+        std::size_t flips;                                  // switches after `from` in total
+        bool plan;
+    };
+
+    // The 15 traces of the analysis (view_sim.py) and the places the contract names in addition.
+    std::vector<ViewCase> ViewCases()
+    {
+        std::vector<ViewCase> cases;
+        const auto add = [&](const char* name, Trace before, const auto& after, int want, double maxSeconds, const char* reason, std::size_t flips,
+            bool plan = true) {
+            const std::uint32_t from = before.Now();
+            after(before);
+            cases.push_back({ name, before, from, want, maxSeconds, reason, flips, plan });
+        };
+        const Trace cave = Trace().Stay(20, kDeep), open = Trace().Stay(10, kOpen);
+        add("exit to open ground", cave, [](Trace& t) { t.Stay(30, kOpen); }, 0, 1.2, "sky 1.2s", 1);
+        add("exit through a mapped mouth (3 s)", cave, [](Trace& t) { t.Stay(3, kMouth).Stay(30, kOpen); }, 0, 4.2, "sky 1.2s", 1);
+        add("exit, 60 s pause after 1 s", cave, [](Trace& t) { t.Stay(1, kOpen).Gap(60).Stay(30, kOpen); }, 0, 61.1, "sky 61.1s", 1);
+        add("exit, three 8 s pauses", cave, [](Trace& t) { t.Stay(1, kOpen).Gap(8).Stay(1, kOpen).Gap(8).Stay(1, kOpen).Gap(8).Stay(30, kOpen); },
+            0, 9.1, "sky 9.1s", 1);
+        add("enter a mapped cave", open, [](Trace& t) { t.Stay(30, kDeep); }, 1, 1.4, "mapped 1.4s", 1);
+        add("enter an unmapped cellar, 10 m deep", open, [](Trace& t) { t.Stay(30, { 10, false, false, false, 1 }); }, 1, 5.9, "deep 5.9s", 1);
+        add("teleport cave -> surface", cave, [](Trace& t) { t.Jump(500).Stay(20, kOpen); }, 0, 0.0, "jump", 1);
+        add("lit gap 3 s in a cave", cave, [](Trace& t) { t.Stay(3, kLit).Stay(20, kDeep); }, -1, 0, "", 0);
+        // Accepted (minimap.md 1.4 a): a lit gap of more than 4 s is the same signal as an exit.
+        add("lit gap 8 s in a cave", cave, [](Trace& t) { t.Stay(8, kLit).Stay(20, kDeep); }, 0, 3.9, "sky near rock 3.9s", 2);
+        add("shallow real cave, -2 m, 60 s", cave, [](Trace& t) { t.Stay(60, { -2, true, true, false, 3 }); }, -1, 0, "", 0);
+        add("bridge 3 s, surface view", open, [](Trace& t) { t.Stay(0.5, { 12, true, true, false, 5 }).Stay(3, { 12, false, true, false, 5 }).Stay(10, kOpen); },
+            -1, 0, "", 0);
+        add("gorge floor, 5 m deep, walking", cave, [](Trace& t) { t.Stay(60, { 5, false, false, false, 4 }); }, 0, 9.9, "walked out 9.9s", 1);
+        add("cellar, 5 m deep, standing", cave, [](Trace& t) { t.Stay(60, { 5, false, false, false, 0 }); }, -1, 0, "", 0);
+        add("zigzag at the mouth, 1 s / 1 s", cave, [](Trace& t) { for (int i = 0; i < 20; ++i) t.Stay(1, i % 2 ? kMouth : kDeep); }, -1, 0, "", 0);
+        add("zigzag open / deep, 2 s / 2 s", cave, [](Trace& t) { for (int i = 0; i < 20; ++i) t.Stay(2, i % 2 ? kOpen : kDeep); }, -2, 0, "", 0);
+        // slope: a hillside is far above the lowest terrain around it; the way out leads over a ramp that
+        // first turns shallow (still rock), then a steep slope
+        add("slope, surface, 60 s", open, [](Trace& t) { for (int i = 0; i < 20; ++i) t.Stay(3, { i % 2 ? -14.0f : 0.8f, false, false, true, 4 }); }, -1, 0, "", 0);
+        add("exit over a ramp onto a steep slope", cave, [](Trace& t) { t.Stay(2, { 6, true, true, false, 4 }).Stay(20, { -12, false, true, true, 4 }); },
+            0, 3.2, "sky 1.2s", 1);
+        // ruin: a cellar without a plan under a ruin, 4 m down, seen from both views
+        add("ruin cellar, 4 m, surface view", open, [](Trace& t) { t.Stay(40, { 4, false, false, false, 2 }).Stay(5, kOpen); }, -1, 0, "", 0);
+        add("exit through a ruin cellar (4 s)", cave, [](Trace& t) { t.Stay(4, { 4, false, true, false, 3 }).Stay(20, kOpen); }, 0, 5.2, "sky 1.2s", 1);
+        // tunnel: in at one side of a hill, out at the other
+        add("tunnel, 1 s under the rock", open, [](Trace& t) { t.Stay(1, { 14, true, true, false, 6 }).Stay(20, kOpen); }, -1, 0, "", 0);
+        add("tunnel, 12 s under the rock", open, [](Trace& t) { t.Stay(12, { 14, true, true, false, 6 }).Stay(30, kOpen); }, 1, 1.4, "mapped 1.4s", 2);
+        // several floors: up and down inside one cave, some floors at the height of the terrain outside
+        add("several floors, 35 .. -4 m", cave, [](Trace& t) {
+            for (const float depth : { 35.0f, 22.0f, 9.0f, 3.0f, -4.0f, 0.5f, 6.0f, 18.0f, 35.0f }) t.Stay(6, { depth, true, true, false, 3 }); }, -1, 0, "", 0);
+        // Hollow Hall: in by portal, a pause, out by portal to the surface or back into a cave
+        add("Hollow Hall by portal", open, [](Trace& t) { t.Jump(8000).Stay(60, kHallPlace).Gap(30).Stay(20, kHallPlace); }, 1, 0.0, "jump", 1);
+        add("Hollow Hall -> surface by portal", Trace().Stay(5, kOpen).Jump(8000).Stay(40, kHallPlace), [](Trace& t) { t.Jump(8000).Stay(30, kOpen); },
+            0, 0.0, "jump", 1);
+        add("Hollow Hall -> cave by portal", Trace().Stay(5, kOpen).Jump(8000).Stay(40, kHallPlace), [](Trace& t) { t.Jump(8000).Stay(30, kDeep); },
+            -1, 0, "", 0);
+        // re-entry: out for 20 s and in again; the exit after that is held longer (it flipped a moment ago)
+        add("re-entry after 20 s", Trace().Stay(20, kDeep).Stay(20, kOpen), [](Trace& t) { t.Stay(60, kDeep); }, 1, 1.4, "mapped 1.4s", 1);
+        add("exit 5 s after a re-entry", Trace().Stay(40, kDeep).Stay(10, kOpen).Stay(5, kDeep), [](Trace& t) { t.Stay(30, kOpen); }, 0, 4.9, "sky 4.9s", 1);
+        // without a floor plan nothing is known about rock: only the own ground proves the sky
+        add("no plan: exit to open ground", Trace().Stay(20, kDeep), [](Trace& t) { t.Stay(30, kOpen); }, 0, 1.2, "sky 1.2s", 1, false);
+        add("no plan: exit onto a roof", Trace().Stay(20, kDeep), [](Trace& t) { t.Stay(30, { -1, false, false, false, 1 }); }, 0, 3.9, "sky near rock 3.9s",
+            1, false);
+        add("no plan: enter a cave", Trace().Stay(10, kOpen), [](Trace& t) { t.Stay(30, kDeep); }, 1, 5.9, "deep 5.9s", 1, false);
+        return cases;
+    }
+
+    std::string Cell(const std::vector<Switch>& switches, std::uint32_t from, int want)
+    {
+        char text[32];
+        if (want >= 0)
+        {
+            const double d = Delay(switches, from, want == 1);
+            std::snprintf(text, sizeof(text), d < 0 ? "never" : "%.1f s", d);
+        }
+        else
+            std::snprintf(text, sizeof(text), CountAfter(switches, from) == 0 ? "stays" : "%zu flips", CountAfter(switches, from));
+        return text;
+    }
+
+    void TestViewTraces()
+    {
+        std::printf("view, seconds after the player's place changed:\n  %-38s %9s %9s  %s\n", "case", "1.0.0", "2.0.0", "reason");
+        for (const ViewCase& c : ViewCases())
+        {
+            const std::vector<Switch> before = RunOld(c.trace.Steps()), after = RunNew(c.trace.Steps(), c.plan);
+            std::string reason;
+            for (const Switch& s : after)
+                if (reason.empty() && static_cast<std::int32_t>(s.tick - c.from) >= 0)
+                    reason = s.reason;
+            std::printf("  %-38s %9s %9s  %s\n", c.name, Cell(before, c.from, c.want).c_str(), Cell(after, c.from, c.want).c_str(), reason.c_str());
+            if (c.want == -2)
+                continue;
+            const double d = Delay(after, c.from, c.want == 1);
+            Check(CountAfter(after, c.from) == c.flips && (c.want == -1 || (d >= 0 && d <= c.maxSeconds + 0.001)) && reason.rfind(c.reason, 0) == 0,
+                std::string("view: ") + c.name + " (" + std::to_string(d) + " s, " + std::to_string(CountAfter(after, c.from)) + " switches, " + reason + ")");
+        }
+
+        // A proven exit as the player sees it: the sky is reached at any moment between two samples and
+        // the view changes with the next Update (every 500 ms), at any phase of both.
+        double worst = 0;
+        for (std::uint32_t phase = 0; phase < 500; phase += 10)
+        {
+            const Trace cave = Trace().Stay(20, kDeep);
+            Trace trace = cave;
+            trace.Stay(5, kOpen);
+            const std::vector<Switch> out = RunNew(trace.Steps());
+            const std::uint32_t left = cave.Now() - 99;     // just after the last sample underground
+            std::uint32_t update = left - 500 + phase;
+            while (static_cast<std::int32_t>(update - out.back().tick) < 0)
+                update += 500;
+            worst = (std::max)(worst, (update - left) / 1000.0);
+        }
+        std::printf("view: a proven exit is drawn at most %.2f s after the last step in the cave (sample and Update period included)\n", worst);
+        Check(worst <= 2.0, "view: a proven exit takes at most 2.0 s with the sample and Update periods");
+    }
+
+    std::vector<Switch> FeedView(CM::ViewController& view, const std::vector<Sample>& samples)
     {
         std::vector<Switch> out;
         for (const Sample& s : samples)
         {
             CM::ViewChange change;
-            if (view.Feed(s, change))
-            {
-                out.push_back({ s.tick, change.cave });
-                if (reasons != nullptr)
-                    reasons->push_back(change.reason);
-            }
+            if (view.Feed(s, {}, change))
+                out.push_back({ s.tick, change.cave, change.reason });
         }
         return out;
     }
 
-    std::vector<Sample> Hold(std::uint32_t start, std::uint32_t ms, State state, std::uint32_t step = 100)
-    {
-        std::vector<Sample> v;
-        for (std::uint32_t t = 0; t <= ms; t += step)
-            v.push_back(S(start + t, 100.0f, 50.0f, 100.0f, state));
-        return v;
-    }
-
     void TestViewController()
     {
+        const auto fresh = MinimapCave::SampleFresh;
+        const auto jump = static_cast<std::uint8_t>(MinimapCave::SampleFresh | MinimapCave::SampleJump);
         {
             CM::ViewController v;
-            std::vector<std::string> reasons;
-            auto sw = FeedView(v, { S(1000, 0, 0, 0, State::Surface, MinimapCave::SampleFresh), S(1100, 0, 0, 0, State::Hall) }, &reasons);
-            Check(sw.size() == 1 && sw[0].cave && reasons[0] == "hall" && v.Cave(), "view: surface -> hall switches at once (reason hall)");
+            const auto sw = FeedView(v, { S(1000, 0, 0, 0, State::Surface, fresh, 0.0f), S(1100, 0, 0, 0, State::Hall) });
+            Check(sw.size() == 1 && sw[0].cave && sw[0].reason == "hall 0.0s" && v.Cave(), "view: surface -> hall switches at once (reason hall)");
         }
         {
             CM::ViewController v;
-            std::vector<std::string> reasons;
-            auto sw = FeedView(v, { S(1000, 0, 0, 0, State::Surface, MinimapCave::SampleFresh),
-                S(1100, 900, 0, 0, State::Underground, MinimapCave::SampleFresh | MinimapCave::SampleJump) }, &reasons);
-            Check(sw.size() == 1 && sw[0].cave && reasons[0] == "jump", "view: a jump landing underground switches at once (reason jump)");
+            const auto sw = FeedView(v, { S(1000, 0, 0, 0, State::Surface, fresh, 0.0f), S(1100, 900, 0, 0, State::Underground, jump) });
+            Check(sw.size() == 1 && sw[0].cave && sw[0].reason == "jump 0.0s", "view: a jump landing underground switches at once (reason jump)");
         }
         {
-            CM::ViewController v;
-            auto sw = FeedView(v, { S(900, 0, 0, 0, State::Surface) });
-            std::vector<Sample> held = Hold(1000, 5900, State::Underground);
-            held.push_back(S(6999, 0, 0, 0, State::Underground));
-            sw = FeedView(v, held);
-            Check(sw.empty(), "view: underground held 5999 ms keeps the surface");
-            std::vector<std::string> reasons;
-            sw = FeedView(v, { S(7000, 0, 0, 0, State::Underground) }, &reasons);
-            Check(sw.size() == 1 && sw[0].cave && reasons[0] == "underground 6.0s", "view: underground held 6000 ms switches (reason underground 6.0s)");
-            sw = FeedView(v, { S(7100, 0, 0, 0, State::Surface) });
-            for (std::uint32_t t = 7200; t <= 17000; t += 100)
-                sw = FeedView(v, { S(t, 0, 0, 0, State::Surface) });
-            Check(v.Cave(), "view: surface held 9900 ms keeps the cave view");
-            reasons.clear();
-            CM::ViewController w;
-            FeedView(w, { S(0, 0, 0, 0, State::Hall) });
-            FeedView(w, { S(100, 0, 0, 0, State::Surface) });
-            for (std::uint32_t t = 200; t < 10100; t += 100)
-                FeedView(w, { S(t, 0, 0, 0, State::Surface) });
-            sw = FeedView(w, { S(10099, 0, 0, 0, State::Surface) });
-            Check(sw.empty() && w.Cave(), "view: surface held 9999 ms keeps the cave view");
-            sw = FeedView(w, { S(10100, 0, 0, 0, State::Surface) }, &reasons);
-            Check(sw.size() == 1 && !sw[0].cave && reasons[0] == "surface 10.0s", "view: surface held 10000 ms switches back (reason surface 10.0s)");
+            CM::ViewController v;                           // the feed was silent and the player is somewhere else: no jump flag
+            const auto sw = FeedView(v, { S(1000, 0, 0, 0, State::Surface, fresh, 0.0f), S(60000, 16, 0, 0, State::Underground, fresh) });
+            Check(sw.size() == 1 && sw[0].cave && sw[0].reason == "jump 0.0s", "view: more than 15 m moved over a pause is judged at once");
         }
         {
             CM::ViewController v;
             FeedView(v, { S(0, 0, 0, 0, State::Hall) });
-            std::vector<std::string> reasons;
-            auto sw = FeedView(v, { S(100, 5000, 0, 0, State::Surface, MinimapCave::SampleFresh | MinimapCave::SampleJump) }, &reasons);
-            Check(sw.size() == 1 && !sw[0].cave && reasons[0] == "jump", "view: a jump landing on the surface switches back at once");
+            const auto sw = FeedView(v, { S(100, 5000, 0, 0, State::Surface, jump, -5.0f) });
+            Check(sw.size() == 1 && !sw[0].cave && sw[0].reason == "jump 0.0s", "view: a jump landing on the surface switches back at once");
         }
         {
             CM::ViewController v;
             std::vector<Sample> s;
             for (std::uint32_t t = 0; t <= 3000; t += 100) s.push_back(S(t, 0, 0, 0, State::Underground));
-            for (std::uint32_t t = 3100; t <= 3500; t += 100) s.push_back(S(t, 0, 0, 0, State::Unknown));
-            for (std::uint32_t t = 3600; t <= 9500; t += 100) s.push_back(S(t, 0, 0, 0, State::Underground));
-            auto sw = FeedView(v, s);
-            Check(sw.empty() && !v.Cave(), "view: unknown changes nothing and the underground hold restarts after it");
-            sw = FeedView(v, { S(9600, 0, 0, 0, State::Underground) });
-            Check(sw.size() == 1 && sw[0].cave, "view: ... and switches 6 s after the hold restarted");
-        }
-        {
-            CM::ViewController v;
-            std::vector<Sample> s;
-            for (std::uint32_t t = 0; t <= 4000; t += 100) s.push_back(S(t, 0, 0, 0, State::Underground));
-            for (std::uint32_t t = 5100; t <= 11000; t += 100) s.push_back(S(t, 0, 0, 0, State::Underground));   // gap 1100 ms
-            auto sw = FeedView(v, s);
-            Check(sw.empty(), "view: a gap > 1000 ms restarts the hold timer");
-            sw = FeedView(v, { S(11100, 0, 0, 0, State::Underground) });
-            Check(sw.size() == 1 && sw[0].tick == 11100, "view: ... which then runs from the sample after the gap");
-            CM::ViewController g;
-            std::vector<Sample> h;
-            for (std::uint32_t t = 0; t <= 4000; t += 100) h.push_back(S(t, 0, 0, 0, State::Underground));
-            for (std::uint32_t t = 5000; t <= 6000; t += 100) h.push_back(S(t, 0, 0, 0, State::Underground));   // gap exactly 1000 ms
-            sw = FeedView(g, h);
-            Check(sw.size() == 1 && sw[0].tick == 6000, "view: a gap of exactly 1000 ms keeps the timer");
-        }
-        {
-            CM::ViewController v;
-            std::vector<Sample> s;
-            const std::uint32_t start = 0xFFFFF000u;
-            for (std::uint32_t t = 0; t <= 6000; t += 100) s.push_back(S(start + t, 0, 0, 0, State::Underground));
-            auto sw = FeedView(v, s);
-            Check(sw.size() == 1 && sw[0].tick == start + 6000u, "view: the tick wrap is safe");
+            for (std::uint32_t t = 3100; t <= 3500; t += 100) s.push_back(S(t, 0, 0, 0, State::Unknown, 0, std::nanf("")));
+            for (std::uint32_t t = 3600; t <= 7000; t += 100) s.push_back(S(t, 0, 0, 0, State::Underground));
+            const auto sw = FeedView(v, s);
+            Check(sw.size() == 1 && sw[0].tick == 6500, "view: samples without terrain are no evidence and restart nothing");
         }
         {
             CM::Core core;
@@ -223,7 +387,12 @@ namespace
                 CM::NextViewMode(CM::ViewMode::Cave) == CM::ViewMode::Auto, "view: the key cycles auto -> surface -> cave -> auto");
         }
 
-        // The log of 2026-12-05 (detector state lines, UTC): exactly 14 switches.
+        // The log of 2026-12-05 (detector state lines, UTC). 1.0.0 gave exactly 14 switches for it, each
+        // 6 s (in) or 10 s (out) after its line. The expectation changed on purpose with the evidence
+        // rule: the view no longer waits for the detector's lines (they come 2 s / 3 s after the depth
+        // changed, their held=), so the replay feeds the depth from the start of each spell, on mapped
+        // rock and open ground. Every spell of the log is long enough to show now, also the ones of 4 to
+        // 5 s that the old holds hid (documented in minimap.md 1.4 b).
         const auto T = [](int h, int m, double s) { return static_cast<std::uint32_t>(((h * 60 + m) * 60) * 1000 + std::lround(s * 1000.0)); };
         struct Change { std::uint32_t t; State s; };
         const Change changes[] = {
@@ -236,38 +405,46 @@ namespace
             { T(22, 47, 17), State::Surface }, { T(22, 49, 3), State::Underground }, { T(22, 50, 50), State::Surface },
             { T(22, 50, 58), State::Underground }, { T(22, 52, 4), State::Surface } };
         const std::uint32_t end = T(22, 59, 17);
-        // Every "position lost" .. "position back" spell of the log (no samples in between). The one at
-        // 22:22:34 (2.2 s, more than maxGapMs) restarts the underground hold.
+        // Every "position lost" .. "position back" spell of the log (no samples in between).
         const std::uint32_t lost[6][2] = { { T(22, 17, 8.2), T(22, 17, 12) }, { T(22, 20, 11.9), T(22, 20, 14) }, { T(22, 22, 34), T(22, 22, 36.2) },
             { T(22, 27, 51.5), T(22, 28, 19) }, { T(22, 29, 21), T(22, 29, 48) }, { T(22, 41, 21.7), T(22, 41, 31) } };
+        const auto began = [](const Change& c) { return c.t - (c.s == State::Underground ? 2000u : 3000u); };
         CM::ViewController replay;
         std::vector<Switch> got;
-        std::size_t next = 0;
-        State state = State::Unknown;
-        bool first = true;
+        std::size_t next = 1;
         for (std::uint32_t t = changes[0].t; t <= end; t += 100)
         {
-            while (next < sizeof(changes) / sizeof(changes[0]) && changes[next].t <= t)
-                state = changes[next++].s;
+            while (next < std::size(changes) && began(changes[next]) <= t)
+                ++next;
+            const bool under = changes[next - 1].s == State::Underground;
             bool isLost = false;
             for (const auto& l : lost)
                 isLost = isLost || (t > l[0] && t < l[1]);
             if (isLost)
                 continue;
-            Sample s = S(t, 5900.0f, 760.0f, 1495.0f, state, first ? MinimapCave::SampleFresh : 0);
-            first = false;
+            Sample s = S(t, 5900.0f, 760.0f, 1495.0f, under ? State::Underground : State::Surface, 0, under ? 30.0f : -3.0f);
+            s.ground = under ? 790.0f : 760.0f;
             CM::ViewChange change;
-            if (replay.Feed(s, change))
-                got.push_back({ t, change.cave });
+            if (replay.Feed(s, { true, under, under }, change))
+                got.push_back({ t, change.cave, change.reason });
         }
-        bool same = got.size() == kReplaySwitches;
-        for (std::size_t i = 0; same && i < got.size(); ++i)
-            same = got[i].tick == ReplayWant(i) && got[i].cave == (i % 2 == 0);
         std::printf("replay of 2026-12-05: %zu switches:", got.size());
         for (const Switch& s : got)
-            std::printf(" %s %02u:%02u:%04.1f", s.cave ? "enter" : "leave", s.tick / 3600000, s.tick / 60000 % 60, (s.tick % 60000) / 1000.0);
+            std::printf(" %s %02u:%02u:%04.1f (%s)", s.cave ? "enter" : "leave", s.tick / 3600000, s.tick / 60000 % 60, (s.tick % 60000) / 1000.0, s.reason.c_str());
         std::printf("\n");
-        Check(same, "view: the replay of the 2026-12-05 log (all six position-lost spells) gives exactly the 14 switches");
+        // every state line has its switch, never later than the line itself, and nothing else switches
+        bool same = true;
+        std::size_t used = 0;
+        for (std::size_t i = 1; i < std::size(changes) && same; ++i)
+        {
+            const bool under = changes[i].s == State::Underground;
+            if (used < got.size() && got[used].cave == under && got[used].tick >= began(changes[i]) &&
+                (i + 1 == std::size(changes) || got[used].tick < began(changes[i + 1])))
+                ++used;
+            else if (i + 1 < std::size(changes) && began(changes[i + 1]) - began(changes[i]) > 5000)
+                same = false;                               // a longer spell must show
+        }
+        Check(same && used == got.size(), "view: the replay of the 2026-12-05 log switches with every spell of the log and nothing else");
     }
 
     // ------------------------------------------------------------------ 2. recorder
@@ -635,6 +812,15 @@ namespace
         Check(std::fabs(e.x - 1010.0f) < 0.6f, "entrance: at the newest sample with depth < 2 m (x " + std::to_string(e.x) + ")");
         Check(core.store().TestCell(1015, 2000, CM::BandOf(300.0f - 0.2f * 30)), "entrance: the trail is back-filled from the mouth");
 
+        // on a mapped cave floor the view enters after 1.5 s, before the detector's 2 s: the same mouth
+        CM::Core quick;
+        t = WalkToMouth(quick, 1000);
+        for (int i = 0; i < 40; ++i)
+            quick.Feed(S(t += 100, 1020.5f + 0.2f * i, 291.8f, 2000.0f, i < 20 ? State::Surface : State::Underground, 0, 12.0f), nullptr, 0,
+                { true, true, true });
+        Check(quick.AutoCave() && quick.store().exits().size() == 1 && std::fabs(quick.store().exits()[0].x - 1010.0f) < 0.6f &&
+            quick.store().TestCell(1015, 2000, CM::BandOf(300.0f - 0.2f * 30)), "entrance: a quick entry on mapped rock finds the same mouth and back-fills");
+
         // a false alarm: 4 s underground, then the surface again: no exit, ever
         CM::Core alarm;
         t = WalkToMouth(alarm, 1000);
@@ -644,14 +830,15 @@ namespace
             alarm.Feed(S(t += 100, 1024.5f, 291.8f, 2000.0f, State::Surface, 0, 0.0f), nullptr, 0);
         Check(alarm.store().exits().empty() && !alarm.AutoCave(), "entrance: a 4 s false alarm adds no exit");
 
-        // a surface spell inside a cave (the view stays on, 8 s) adds no exit when it ends
+        // a surface spell inside a cave (the view stays on, 8 s) adds no exit when it ends. Since 2.0.0
+        // it is the floor plan that keeps the view on (1.0.0: the 10 s hold), so the plan is given here.
         CM::Core spell;
         t = WalkToMouth(spell, 1000);
         for (int i = 0; i < 70; ++i)
             spell.Feed(S(t += 100, 1020.5f + 0.3f * i, 291.8f, 2000.0f, State::Underground, 0, 12.0f), nullptr, 0);
         const std::size_t before = spell.store().exits().size();
         for (int i = 0; i < 80; ++i)                        // 8 s "surface" deep inside (depth < 2 m by the height layer)
-            spell.Feed(S(t += 100, 1060.0f + 0.3f * i, 285.0f, 2000.0f, State::Surface, 0, 1.0f), nullptr, 0);
+            spell.Feed(S(t += 100, 1060.0f + 0.3f * i, 285.0f, 2000.0f, State::Surface, 0, 1.0f), nullptr, 0, { true, true, true });
         for (int i = 0; i < 70; ++i)
             spell.Feed(S(t += 100, 1084.0f + 0.3f * i, 285.0f, 2000.0f, State::Underground, 0, 12.0f), nullptr, 0);
         Check(before == 1 && spell.store().exits().size() == 1 && spell.AutoCave(), "entrance: a surface spell inside the cave view adds no exit");
@@ -755,8 +942,10 @@ namespace
     // ------------------------------------------------------------------ 5b. the 2026-12-05 log through Core
 
     // Positions of the detector state, jump, position lost/back and summary lines of the log,
-    // interpolated at 10 Hz (no interpolation across a teleport). depth: -5 m on the surface, 10 m in
-    // the 2.1 s before a switch to underground (the detector's 2 s hold), 50 m underground.
+    // interpolated at 10 Hz (no interpolation across a teleport). depth: -5 m on open ground and in the
+    // 3 s before a switch to the surface (the detector's hold), 10 m in the 2.1 s before a switch to
+    // underground (its other hold), 50 m underground. The floor plan is loaded but does not know the
+    // place, so the view enters after 6 s underground, as in 1.0.0, and leaves after 1.3 s.
     void TestCoreReplay()
     {
         const auto T = [](int h, int m, double s) { return static_cast<std::uint32_t>(((h * 60 + m) * 60) * 1000 + std::lround(s * 1000.0)); };
@@ -831,6 +1020,9 @@ namespace
             Sample s = S(t, a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f, a.s, 0, a.s == U ? 50.0f : -5.0f);
             if (a.s == Su && b.s == U && b.t - t <= 2100)
                 s.depth = 10.0f;
+            if (a.s == U && b.s == Su && b.t - t <= 3000)
+                s.depth = -5.0f;
+            s.ground = s.y + s.depth;
             if (first || prevLost)
                 s.flags |= MinimapCave::SampleFresh;
             if (a.jumpTo && a.t > prevT && a.t <= t)
@@ -838,24 +1030,24 @@ namespace
             first = prevLost = false;
             prevT = t;
             const std::uint32_t cellsBefore = core.stats().cells;
-            const int n = core.Feed(s, notes, CM::kMaxNotes);
+            const int n = core.Feed(s, notes, CM::kMaxNotes, { true, false, false });
             if (t >= T(22, 17, 0) && t < T(22, 17, 30))
                 cellsFalseAlarm += core.stats().cells - cellsBefore;
             bool entered = false;
             for (int i = 0; i < n; ++i)
                 if (notes[i].kind == CM::NoteKind::View)
                 {
-                    views.push_back({ t, notes[i].view.cave });
+                    views.push_back({ t, notes[i].view.cave, notes[i].view.reason });
                     entered = entered || notes[i].view.cave;
                 }
             for (int i = 0; i < n; ++i)
                 if (notes[i].kind == CM::NoteKind::Exit)
                     exits.push_back({ t, notes[i].x, notes[i].y, notes[i].z, entered });
         }
-        bool same = views.size() == kReplaySwitches;
-        for (std::size_t i = 0; same && i < views.size(); ++i)
-            same = views[i].tick == ReplayWant(i) && views[i].cave == (i % 2 == 0);
-        Check(same, "core replay: the 14 view switches of the log (" + std::to_string(views.size()) + ")");
+        std::printf("core replay: %zu switches:", views.size());
+        for (const Switch& v : views)
+            std::printf(" %s %02u:%02u:%04.1f (%s)", v.cave ? "enter" : "leave", v.tick / 3600000, v.tick / 60000 % 60, (v.tick % 60000) / 1000.0, v.reason.c_str());
+        std::printf("\n");
         bool onlyAtEntry = true, falseAlarm = false, insideSpell = false;
         for (const ExitAt& e : exits)
         {
@@ -869,12 +1061,14 @@ namespace
             core.store().chunks().size(), cellsFalseAlarm);
         Check(onlyAtEntry && !exits.empty(), "core replay: every mouth is added when the auto view enters");
         Check(!falseAlarm, "core replay: the 4 s false alarm at 6030/2255 adds no exit");
-        Check(!insideSpell, "core replay: the 8 s surface spell inside the cave (22:50:50) adds no exit");
+        // Changed on purpose: 1.0.0 took the 8 s surface spell at 22:50:50 for a place inside the cave. The
+        // floor plan of the game has no cave floor there: it is open sky, and the way in again is a mouth.
+        Check(insideSpell, "core replay: the way in again after 8 s under the open sky (22:50:58) is a mouth");
         bool atCamp = true;
         for (const CM::Exit& e : core.store().exits())
-            atCamp = atCamp && e.x > 5860.0f && e.x < 5930.0f && e.z > 1310.0f && e.z < 1510.0f;
-        Check(core.store().exits().size() == 6 && atCamp,
-            "core replay: 6 exits, all at the cliff camp mouths, one per entry with a mouth (was 8 with the false alarm and the spell in the cave)");
+            atCamp = atCamp && ((e.x > 5860.0f && e.x < 5930.0f && e.z > 1310.0f && e.z < 1510.0f) || (std::fabs(e.x - 6016.0f) < 20.0f && std::fabs(e.z - 1324.0f) < 20.0f));
+        Check(core.store().exits().size() == 7 && atCamp,
+            "core replay: 7 exits, six at the cliff camp mouths and the one of 22:50:58 (was 8 with the false alarm)");
     }
 
     // ------------------------------------------------------------------ 6. store bound
@@ -1455,13 +1649,13 @@ namespace
         g_lines.clear();
         std::vector<Sample> walk;
         std::uint32_t t = 100000;
-        walk.push_back(S(t, 3746.0f, 843.0f, 1430.0f, State::Surface, MinimapCave::SampleFresh, 0.0f));
+        walk.push_back(S(t, 3746.0f, 803.0f, 1430.0f, State::Surface, MinimapCave::SampleFresh, 0.0f)); // a step of more than 15 m would be a jump
         for (int i = 0; i < 80; ++i)
             walk.push_back(S(t += 100, 3746.0f + 0.5f * i, 800.0f, 1430.0f, State::Underground, 0, 40.0f));
         CM::InjectForTest(walk.data(), walk.size());
         CM::Update(t, ctx, &Sink);
         Check(CM::IsViewShown() && CM::PublishedRasterVersion() != 0, "runtime: 8 s underground shows the cave view and publishes a raster");
-        Check(Count("[Minimap] cave view=cave (was surface) | reason=underground 6.0s | mode=auto | floor_y=800.0") == 1, "runtime: the view line");
+        Check(Count("[Minimap] cave view=cave (was surface) | reason=deep 5.9s | mode=auto | floor_y=800.0") == 1, "runtime: the view line");
         CM::PresentFrame frame;
         Check(CM::CopyPresentFrame(frame) && frame.viewShown && frame.raster && frame.size == 256 && frame.tail, "runtime: the present frame");
         struct Got { std::uint64_t version = 0; std::uint32_t size = 0; int r = 0; } got;
@@ -1569,7 +1763,7 @@ namespace
         Check(CM::Mode() == CM::ViewMode::Auto && !CM::IsViewShown() && frame.mode == CM::ViewMode::Auto && !frame.viewShown,
             "runtime forced: the jump home ends the forced mode: Auto, the surface view, no badge");
         Check(Count("[Minimap] cave view mode=auto (was cave) | reason=jump | view=surface") == 1 &&
-            Count("[Minimap] cave view=surface (was cave) | reason=jump | mode=auto") == 1,
+            Count("[Minimap] cave view=surface (was cave) | reason=jump 0.0s | mode=auto") == 1,
             "runtime forced: one mode line, then the view line with mode=auto");
         // the key again: Surface; the session end puts it back to Auto with one line
         CM::OnViewKey(&Sink);
@@ -2133,14 +2327,14 @@ namespace
         Same(l, "[Minimap] cave map world | key=local-0 | source=log");
         CM::ViewChange in;
         in.cave = true;
-        std::snprintf(in.reason, sizeof(in.reason), "underground %.1fs", 6.0);
+        std::snprintf(in.reason, sizeof(in.reason), "mapped %.1fs", 1.4);
         CM::FormatViewLine(l, sizeof(l), in, CM::ViewMode::Auto, true, 762.5f, 5899.3f, 755.0f, 1495.0f, 312);
-        Same(l, "[Minimap] cave view=cave (was surface) | reason=underground 6.0s | mode=auto | floor_y=762.5 | player=5899.3/755.0/1495.0 | chunks=312");
+        Same(l, "[Minimap] cave view=cave (was surface) | reason=mapped 1.4s | mode=auto | floor_y=762.5 | player=5899.3/755.0/1495.0 | chunks=312");
         CM::ViewChange out;
         out.cave = false;
-        std::snprintf(out.reason, sizeof(out.reason), "surface %.1fs", 10.0);
+        std::snprintf(out.reason, sizeof(out.reason), "sky %.1fs", 1.2);
         CM::FormatViewLine(l, sizeof(l), out, CM::ViewMode::Auto, true, 762.5f, 5882.0f, 757.1f, 1467.0f, 318);
-        Same(l, "[Minimap] cave view=surface (was cave) | reason=surface 10.0s | mode=auto | player=5882.0/757.1/1467.0 | chunks=318");
+        Same(l, "[Minimap] cave view=surface (was cave) | reason=sky 1.2s | mode=auto | player=5882.0/757.1/1467.0 | chunks=318");
         CM::FormatModeLine(l, sizeof(l), CM::ViewMode::Surface, "F7");
         Same(l, "[Minimap] cave view mode=surface | key=F7");
         CM::FormatModeAutoLine(l, sizeof(l), CM::ViewMode::Cave, "jump", false);
@@ -2199,6 +2393,7 @@ int main(int argc, char** argv)
     CreateDirectoryA(temp.c_str(), nullptr);
     const std::wstring tempRoot(temp.begin(), temp.end());
 
+    TestViewTraces();
     TestViewController();
     TestRecorder();
     TestFloors();

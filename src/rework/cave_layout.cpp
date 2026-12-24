@@ -1,10 +1,12 @@
 #include "pch.h"
 #include "cave_layout.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <utility>
 
@@ -211,6 +213,43 @@ namespace MinimapCaveLayout
             ++n;
         });
         return n;
+    }
+
+    MinimapCaveMap::PlanEvidence Reader::Probe(float x, float y, float z) const
+    {
+        MinimapCaveMap::PlanEvidence out;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) || std::fabs(x) > 65536.0f || std::fabs(z) > 65536.0f)
+            return out;
+        out.known = true;
+        constexpr std::int32_t kReach = 3;
+        const std::int32_t px = static_cast<std::int32_t>(std::floor(x)), pz = static_cast<std::int32_t>(std::floor(z));
+        bool stands[3][3] = {};
+        for (std::int32_t cz = pz - kReach; cz <= pz + kReach; ++cz)
+        {
+            if (cz < 0)
+                continue;
+            for (std::int32_t chunkX = (std::max)(px - kReach, 0) >> 5; chunkX <= (px + kReach) >> 5; ++chunkX)
+            {
+                const std::uint8_t* c = Chunk(chunkX, cz >> 5);
+                if (c == nullptr)
+                    continue;
+                ForRow(c, static_cast<std::uint32_t>(cz & 31), [&](std::uint32_t lx, std::uint32_t h, bool) {
+                    const std::int32_t dx = chunkX * 32 + static_cast<std::int32_t>(lx) - px, dz = cz - pz;
+                    if (dx * dx + dz * dz > kReach * kReach)
+                        return;
+                    const float dy = std::fabs(static_cast<float>(h) * 0.5f - y);
+                    out.nearRock = out.nearRock || dy <= 3.0f;
+                    if (dy <= 1.5f && std::abs(dx) <= 1 && std::abs(dz) <= 1)
+                        stands[dz + 1][dx + 1] = true;
+                });
+            }
+        }
+        int cells = 0;
+        for (const auto& row : stands)
+            for (const bool cell : row)
+                cells += cell ? 1 : 0;
+        out.mapped = cells >= 3;
+        return out;
     }
 
     bool BandUnits(float floorY, float floorHalf, std::int32_t& lo, std::int32_t& hi)
@@ -835,6 +874,11 @@ namespace MinimapCaveLayout
             return MaskNear(trailRgba, window.size, kNearRadius, plane, m_dist.data());
         }
         return FillPlan(window, plane);
+    }
+
+    MinimapCaveMap::PlanEvidence Provider::Probe(float x, float y, float z) const
+    {
+        return GetMode() != Mode::Off && GetState() == State::Ready ? m_reader.Probe(x, y, z) : MinimapCaveMap::PlanEvidence{};
     }
 
     void Provider::AllocateBuffers()
