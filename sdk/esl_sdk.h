@@ -3,7 +3,7 @@
  *
  * Plain C. No C++ types, no exceptions and no memory ownership cross this border.
  *
- * Rules (binding, analysis/CONTRACTS.md section 3):
+ * Rules (binding):
  *  - x64 only. All text is UTF-8 (char) or UTF-16 (wchar_t), zero terminated.
  *  - Structs only grow at the end. struct_size is set by the side that fills the struct; a reader
  *    uses a field only if struct_size covers it (ESL_HAS_FIELD).
