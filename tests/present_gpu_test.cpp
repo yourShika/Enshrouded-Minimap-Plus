@@ -210,7 +210,8 @@ namespace
     MinimapCave::Sample CaveSample(std::uint32_t tick, float x, float y, float z, MinimapCave::State state, std::uint8_t flags = 0)
     {
         MinimapCave::Sample s;
-        s.tick = tick; s.x = x; s.y = y; s.z = z; s.state = state; s.flags = flags; s.depth = 40.0f;
+        s.tick = tick; s.x = x; s.y = y; s.z = z; s.state = state; s.flags = flags;
+        s.depth = state == MinimapCave::State::Surface ? 0.0f : 40.0f;
         return s;
     }
 
@@ -248,15 +249,15 @@ namespace
         Check(g_renderer.pergament != nullptr && g_renderer.pergament->HasCave() && g_caveRendererState.load() == 1 &&
             CountLog("Pergament cave view ready") > 0 && CountLog("cave view unavailable") == 0, "cave: the renderer has the cave resources");
 
-        // 3 s underground: the auto view stays on the surface, the key forces the cave view.
+        // 1 s underground, without a jump: the auto view stays on the surface, the key forces the cave view.
         std::uint32_t t = GetTickCount();
         std::vector<MinimapCave::Sample> walk;
-        walk.push_back(CaveSample(t, 3746.0f, 843.0f, 1430.0f, MinimapCave::State::Surface, MinimapCave::SampleFresh));
-        for (int i = 0; i < 30; ++i)
+        walk.push_back(CaveSample(t, 3739.0f, 803.0f, 1430.0f, MinimapCave::State::Surface, MinimapCave::SampleFresh));
+        for (int i = 0; i < 10; ++i)
             walk.push_back(CaveSample(t += 100, 3740.0f + 1.0f * i, 800.0f, 1430.0f, MinimapCave::State::Underground));
         MinimapCaveMap::InjectForTest(walk.data(), walk.size());
         ServiceCaveMap(t);
-        Check(!MinimapCaveMap::IsViewShown() && MinimapCaveMap::PublishedRasterVersion() != 0, "cave: 3 s underground builds a raster, the auto view stays");
+        Check(!MinimapCaveMap::IsViewShown() && MinimapCaveMap::PublishedRasterVersion() != 0, "cave: 1 s underground builds a raster, the auto view stays");
         Check(Frame(kRgba8, image) && image.hash == surface.hash && !CaveDrawn(), "cave: auto view on the surface draws hash A");
 
         const std::size_t builds = CountLog("renderer ready");
