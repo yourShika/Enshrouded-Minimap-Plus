@@ -28,10 +28,12 @@ cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\rework_marks_test.cpp 
 .\build\tests\rework_marks_test.exe <exe copy of build 27093864> <exe copy of build 27063612> <exe copy of build 27054636> <exe copy of build 26430625>
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_detect_test.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_detect_test.exe
 .\build\tests\cave_detect_test.exe .
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
 .\build\tests\cave_map_test.exe . build\cave_map_test
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
 .\build\tests\cave_layout_test.exe .
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_worlds_test.cpp src\rework\cave_worlds.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_worlds_test.exe
+.\build\tests\cave_worlds_test.exe build\cave_worlds_test
 node tools\mapdata\verify_mapdata.js --assets assets --out build\mapdata_preview
 ```
 
@@ -45,8 +47,10 @@ It prints the lines of a short walk on the real layer and fails if it can't find
 `assets\embervale_height_1280.u16` and `assets\embervale_shroud_1280.bin` under the folder
 it is given. It takes under a second.
 
-`cave_map_test` covers the cave map (`docs/cave-map.md`): the auto view rules and a replay
-of the in-game log of 2026-12-05 (14 switches), the key rules, the trail store (cells, bands,
+`cave_map_test` covers the cave map (`docs/cave-map.md`): the auto view rules on made-up traces (open exit,
+pauses, shallow caves, lit gaps, gorges, teleports; a table prints the times of the 1.0.0 rule next to
+the new ones, a proven exit must be drawn within 2 s), a replay of the in-game log of 2026-12-05
+(22 switches), the trace file, the key rules, the trail store (cells, bands,
 chunk keys, the fixed index, eviction, merge), recording and polyline breaks, floors, stairs
 and entrances, the raster (texel layout, dilation, floors, border, underlay hook), sprites,
 the file format (round trip, every invalid case, `.bad`/`.bak`, a newer version), the world
@@ -94,6 +98,19 @@ must take under 0.5 ms, the whole raster
 and nothing may allocate. It fails if it can't find `assets\embervale_caves.bin` under the
 folder it is given. It takes about 3 seconds.
 
+`cave_levels_test` covers the levels (`docs/cave-map.md` 3.2) on the real plan: the brightness curve and
+its steepest step, the two layers of the raster against a plain reference, stairs and rings of other
+levels, the height follower (stairs, falls), and at the 24 densest windows that every floor of the
+current level has full weight, that all others are darker, that climbing 240 steps of 0.1 m changes no
+texel by more than 0.05, and the median time of a rebuild (under 2 ms). It writes the picture
+`build\cave_levels_test\levels.ppm` with a CPU copy of the shader (`cave_shade.h`). `-Trails` adds a
+real trail to it.
+
+`cave_worlds_test` covers the world profiles (2.8): the list file and damaged ones, the altar matching,
+the server id in a game log (made-up ids), whole sessions of every case in the table of 2.8 with the
+files they leave, that no id is in `worlds.json` or in a log line, and a merge through the runtime of
+`cave_map`.
+
 `rework_marks_test` covers the marked-point feed and the altar zones
 and takes about 12 s.
 
@@ -123,7 +140,8 @@ flags, the `altar_zone_fallback` rounding, the hook timing slots, the minimap fr
 line, the single read of the config file per poll, an even map rotation at 40..144 fps
 and that the marked-point and altar feeds draw nothing without a decoded layout. It also
 checks the cave map keys (`cave_map`, `cave_view_key`, `cave_world`, `cave_map_save`,
-`cave_layout`: defaults, file values, the config line), the floor plan service (`off` loads
+`cave_layout`, `cave_levels`, `cave_world_profiles`, `cave_trace`: defaults, file values, the config
+line), the world key with the profiles off (as in 1.0.0, one line per session) and on, the floor plan service (`off` loads
 nothing, a missing file logs one `cave layout unavailable` line, the shipped file copied to a
 temporary mod folder logs `cave layout ready` and switches to `near`), that `cave_detect_log=false` keeps the detector stepping for
 the cave map, the view key cycle and the cave zoom.
@@ -138,7 +156,7 @@ Read-only validators against the running game (they open it with
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_fog.cpp src\rework\live_fog.cpp /Fe:build\tools\validate_fog.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_markers.cpp src\rework\live_map_markers.cpp /Fe:build\tools\validate_markers.exe
 cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tools\validate_marks.cpp src\rework\live_waypoint.cpp src\rework\live_altars.cpp src\rework\live_map_markers.cpp /Fe:build\tools\validate_marks.exe
-cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp src\rework\map_layers.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp /Fe:build\tools\gpu_offscreen_test.exe
+cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools /I include tools\gpu_offscreen_test.cpp src\rework\gpu_minimap.cpp src\rework\map_layers.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\cave_layout.cpp /Fe:build\tools\gpu_offscreen_test.exe
 ```
 
 `--exe <enshrouded.exe>` checks the file only; the comment at the top of each tool lists its options.

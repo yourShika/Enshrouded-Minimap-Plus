@@ -1,6 +1,6 @@
 // cave_map_test: MinimapCaveMap without the game or a GPU (docs/cave-map.md 6.1).
 // Build (developer prompt, repo root):
-//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
+//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_map_test.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_map_test.exe
 // Usage: cave_map_test.exe <repo root> <empty temp folder for trail files> [folder with real trail files, only read]
 // The temp folder must not be inside the game folder; the test writes and deletes files there.
 

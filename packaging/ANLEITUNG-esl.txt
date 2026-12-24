@@ -26,6 +26,11 @@ Die Tasten wirken nur, solange das Spiel im Vordergrund ist.
 Einstellungen
 Im Launcher bei der Minimap auf "Einstellungen". Fast alles wirkt sofort.
 
+Höhlen
+In einer Höhle zeigt die Karte alle Etagen gleichzeitig: deine hell, die anderen
+dunkler. Unter freiem Himmel kommt die normale Karte nach höchstens 2 Sekunden
+zurück. Der Test im Spiel ist für diese Version noch offen.
+
 Entfernen
 Im Launcher bei der Minimap auf "Entfernen". Spielstände werden nie verändert.
 

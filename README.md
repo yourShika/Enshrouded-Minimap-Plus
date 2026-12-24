@@ -56,11 +56,11 @@ adds the "Pergament" map style, live markers, HDR10 support and a full cave map.
 
 **Underground (cave map)**
 
-- Underground (after about 8 s) and in the Hollow Halls (at once) the minimap switches to a cave
-  view: dark rock, the floor plan of your current floor as dim parchment with ink walls, and the
-  paths you have walked.
-- The current floor is strong, other floors are faint; gold chevrons mark stairs, ladders and
-  shafts; a ring marks where you came in.
+- In a cave (after about 2 s) and in the Hollow Halls (at once) the minimap switches to a cave
+  view: dark rock, the floor plan as dim parchment with ink walls, and the paths you have walked. Back
+  under the open sky the surface map returns within 2 s.
+- All levels show at once: yours is bright, the others get darker the farther they are above or below
+  you. Gold chevrons mark stairs, ladders and shafts; a ring marks where you came in.
 - The trail is saved per world, so the map grows each time you explore.
 - `F7` forces the surface or the cave view; a small badge on the rim shows that a view is forced.
 
@@ -181,7 +181,8 @@ per profile in `esl\config\<profile>\minimap_mod\settings.json`, as one object w
       "flame_level": 0,
       "cave_map": true,
       "cave_view_key": "F7",
-      "cave_layout": "full"
+      "cave_layout": "full",
+      "cave_levels": "all"
     }
   }
 }
@@ -233,10 +234,13 @@ known for the current builds, so on 27054636 and later they are not drawn.
 |---|---|---|
 | `cave_map` | `true` | The cave view and its trail recording (Pergament only). |
 | `cave_view_key` | `"F7"` | Key for Auto / Surface / Cave. |
-| `cave_layout` | `"full"` | Floor plan under the trail: `"full"` (whole plan of your floor), `"near"` (only about 24 m around the paths you walked, grows as you explore) or `"off"`. |
+| `cave_layout` | `"full"` | Floor plan under the trail: `"full"` (whole plan), `"near"` (only about 24 m around the paths you walked, grows as you explore) or `"off"`. |
+| `cave_levels` | `"all"` | `"all"`: every level at once, yours bright and the others darker. `"current"`: only your level, as in 1.0.0. |
 | `cave_map_save` | `true` | Save the trail per world in `mods\minimap_mod\cave_trails\<world>.bin`. `false` = memory only. |
 | `cave_world` | `""` | Name of the trail file. Empty = automatic (`local-<slot>` for a local world, `online` on a server). Letters, digits, `_`, `-`, up to 32. |
+| `cave_world_profiles` | `false` | Being tested. A trail of its own for every server, and a fresh one when a save slot gets a new world. The mod knows a world again by a salted hash of the server id or by your flame altars. See [docs/cave-map.md](docs/cave-map.md) 2.8. |
 | `cave_detect_log` | `true` | Log lines of the cave detector and the cave map. |
+| `cave_trace` | `false` | For bug reports about a wrong switch: writes `cave_trace-<n>.csv` next to the `cave_trails` folder, at most 20 minutes per session, without real places, names or ids. |
 
 **Advanced**
 
@@ -264,7 +268,7 @@ known for the current builds, so on 27054636 and later they are not drawn.
   your position. The floor plan comes from `embervale_caves.bin`, which `tools/cavegen` computes
   offline from the game's voxel world. Details: [docs/cave-map.md](docs/cave-map.md) and
   [docs/cave-detect.md](docs/cave-detect.md).
-- **Files the mod writes.** Only log lines and the trail files in `cave_trails`. It does not write saves, game files or `shroudtopia.json`.
+- **Files the mod writes.** Only log lines, the files in `cave_trails` and, with `cave_trace`, the trace files next to that folder. It does not write saves, game files or `shroudtopia.json`.
 
 ![Cave data of the whole world](docs/images/cave_data_overview.png)
 
@@ -367,6 +371,12 @@ or `embervale_height_1280.u16` is missing next to the DLL.
 **The cave view switches in my basement.** A basement or a rock overhang can count as a cave.
 Press `F7` to force the surface view.
 
+**The view switches at a wrong place.** Set `cave_trace` to `true`, walk there again and attach the
+`cave_trace-<n>.csv` to your report.
+
+**All servers share one cave map.** That is the default. `cave_world` gives a server its own name by
+hand; `cave_world_profiles` does it by itself but has not been tested in the game yet.
+
 **There is no floor plan in the cave view.** `cave layout unavailable` in the log means
 `embervale_caves.bin` is missing or was made for another build. The trail still works.
 
@@ -454,12 +464,15 @@ entpacken). Einstellungen und Höhlenwege aus Shroudtopia werden übernommen, di
   mit Pfeil nach unten = Höhle). Nach Schnellreise, Portal oder beim Verlassen der Welt springt
   es von selbst auf Auto zurück.
 
-**Höhlenmodus.** Unter Tage (nach etwa 8 Sekunden) und in den Hallen der Erloschenen (sofort)
-zeigt die Minimap den Grundriss der Höhle auf deiner Etage und die Wege, die du gelaufen bist.
+**Höhlenmodus.** In einer Höhle (nach etwa 2 Sekunden) und in den Hallen der Erloschenen (sofort)
+zeigt die Minimap den Grundriss der Höhle und die Wege, die du gelaufen bist. Alle Etagen sind
+gleichzeitig zu sehen: deine hell, die anderen dunkler (`cave_levels`: `"all"` oder `"current"`).
+Unter freiem Himmel kommt die normale Karte nach höchstens 2 Sekunden zurück.
 Goldene Pfeile zeigen Treppen und Schächte, ein Ring den Eingang. Die Spur wird pro Welt in
 `mods\minimap_mod\cave_trails` gespeichert; Datei löschen = Höhlenkarte dieser Welt zurücksetzen.
 `cave_layout` in `shroudtopia.json`: `"full"` (ganzer Grundriss), `"near"` (nur etwa 24 m um
-deine Wege) oder `"off"`.
+deine Wege) oder `"off"`. `cave_world_profiles` führt für jeden Server eine eigene Höhlenkarte; das
+ist implementiert, der Test im Spiel ist aber noch offen, deshalb ist es normalerweise aus.
 
 **Einstellungen** stehen in `<Spielordner>\shroudtopia.json` unter `mods.minimap_mod` (Tabellen
 oben unter [Configuration](#configuration)). Die Datei wird jede Sekunde neu gelesen.

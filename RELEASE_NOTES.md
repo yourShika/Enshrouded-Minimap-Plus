@@ -15,6 +15,16 @@ a session in the game.
   elsewhere no longer changes the minimap.
 - **Enshrouded Modloader** (live test open): own package `-esl.zip` with a settings page. Settings and
   cave trails are taken over from Shroudtopia.
+- **The cave view follows you faster** (live test open). Back under the open sky the surface map
+  returns within 2 seconds instead of about 13, and a menu or a lost position no longer starts the
+  wait again. A mapped cave shows after about 2 seconds instead of 8. A shallow cave stays a cave.
+- **All cave levels at once** (live test open): your level is bright, the others are darker the farther
+  they are above or below you, and it changes smoothly on stairs. `cave_levels: "current"` brings back
+  the old picture.
+- **A cave map per server** (`cave_world_profiles`, off, live test open): the mod knows a server again
+  and gives each its own trail; a new world in an old save slot starts a fresh one. Nothing is deleted.
+- **`cave_trace`** (off): a small file for bug reports about a wrong switch, without real places or
+  names.
 - **Four times larger cave maps**: up to 16384 chunks per world instead of 4096. Larger trails are
   saved in file version 2. Before the first such save, the old file is kept in `cave_trails\v1`.
 - Only one copy of the minimap runs in a game, whatever loader started it.
@@ -34,7 +44,9 @@ back, copy the file from `cave_trails\v1` one folder up.
 - The cave floor plan is generated from build 27093864's world data. Buildings, water and your
   own terraforming are not in it; overhangs (giant trees, arches) can appear in it; caves reached
   only by a long drop or the grappling hook can be missing. A basement or overhang can switch the
-  view to "cave" (use F7).
+  view to "cave" (use F7). Standing under a hole in a cave roof for more than about 4 seconds can show
+  the surface map for a moment, and running in and out of a mouth every two seconds switches the view
+  a few times.
 - Game updates can switch features off until the mod is updated; the game keeps running and the log
   names the reason.
 - Only SDR and HDR10 swapchains are drawn on; other HDR modes show no minimap.

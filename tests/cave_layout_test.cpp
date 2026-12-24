@@ -4,7 +4,7 @@
 // a per-cell reference, the near mask, the config value, the load line, the provider and its kept
 // plan, and the time of Fill and of the whole raster at the densest windows of the file.
 // Build (developer prompt, repo root):
-//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
+//   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_layout_test.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_layout_test.exe
 // Usage: cave_layout_test.exe <repo root>
 // Reads only; writes nothing.
 

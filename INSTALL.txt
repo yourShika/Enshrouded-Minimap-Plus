@@ -55,7 +55,8 @@ mods\minimap_mod\mod.json under "shroudtopia" > "default". Examples:
      "position": "bottom-right",
      "toggle_key": "F10",
      "minimap_size": 100,
-     "cave_layout": "full"
+     "cave_layout": "full",
+     "cave_levels": "all"
    }
 
 All keys are explained in the README on the project page.

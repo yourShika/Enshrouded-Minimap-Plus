@@ -29,6 +29,11 @@ Einstellungen
 In shroudtopia.json im Spielordner, Abschnitt "mods", "minimap_mod". Die
 Vorgaben stehen in mods\minimap_mod\mod.json.
 
+Höhlen
+In einer Höhle zeigt die Karte alle Etagen gleichzeitig: deine hell, die anderen
+dunkler. Unter freiem Himmel kommt die normale Karte nach höchstens 2 Sekunden
+zurück. Der Test im Spiel ist für diese Version noch offen.
+
 Entfernen
 Den Ordner mods\minimap_mod löschen. Spielstände werden nie verändert.
 
