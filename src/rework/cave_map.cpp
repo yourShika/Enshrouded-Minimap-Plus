@@ -36,6 +36,7 @@ namespace MinimapCaveMap
         constexpr std::uint32_t kBandMs = 10000;           // neither sky nor rock (a gorge floor): only after a walk
         constexpr float kBandTravel = 15.0f;
         constexpr std::uint32_t kDeepMs = 6000;            // deep, but not in the plan (a dug cellar)
+        constexpr std::uint32_t kBandFade = 5;             // band samples take a fifth of their time off the other evidence
         constexpr std::uint32_t kMappedWeight = 4;         // deep on a mapped cave floor counts fourfold: 1.5 s
         constexpr float kFloorDeadBand = 3.0f;             // 2.4
         constexpr float kFloorJump = 8.0f;
@@ -221,7 +222,8 @@ namespace MinimapCaveMap
         {
             ClearEvidence();
             const bool under = hall || s.depth > kJumpDepth || (rock && s.depth > kSkyDepth);
-            if (m_cave ? sky : under)
+            // Out of a cave everything counts as the surface that is not deep and not at a mapped cave.
+            if (m_cave ? sky || !(deep || rock || nearRock) : under)
                 return Switch("jump", s.tick, s.tick, change);
         }
         if (!m_cave)
@@ -230,6 +232,8 @@ namespace MinimapCaveMap
                 m_rock.Add(mapped ? dt * kMappedWeight : dt, s.tick);
             else if (sky)
                 m_rock.Sub(2 * dt);
+            else if (!mapped)
+                m_rock.Sub(dt / kBandFade);
             return m_rock.ms >= kDeepMs && Switch(mapped ? "mapped" : "deep", m_rock.since, s.tick, change);
         }
         if (sky)
@@ -242,6 +246,7 @@ namespace MinimapCaveMap
         }
         else
         {
+            m_sky.Sub(dt / kBandFade);
             m_band.Add(dt, s.tick);
             m_bandTravel += moved;
         }

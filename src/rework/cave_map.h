@@ -64,8 +64,9 @@ namespace MinimapCaveMap
     };
 
     // Pure. Every sample is evidence for open sky, for rock, or for neither ("band"); the time adds
-    // up and the view switches when there is enough of it. A pause of the position feed adds nothing
-    // and restarts nothing; a jump, or more than 15 m moved over a pause, is judged at once.
+    // up and the view switches when there is enough of it. Band samples let the other two fade slowly, so
+    // short spells minutes apart never add up. A pause of the position feed adds nothing and restarts
+    // nothing; a jump, or more than 15 m moved over a pause, is judged at once.
     // Ticks are wrap-safe (int32(now - then)).
     class ViewController
     {

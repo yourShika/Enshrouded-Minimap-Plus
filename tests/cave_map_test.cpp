@@ -235,6 +235,10 @@ namespace
         add("enter a mapped cave", open, [](Trace& t) { t.Stay(30, kDeep); }, 1, 1.4, "mapped 1.4s", 1);
         add("enter an unmapped cellar, 10 m deep", open, [](Trace& t) { t.Stay(30, { 10, false, false, false, 1 }); }, 1, 5.9, "deep 5.9s", 1);
         add("teleport cave -> surface", cave, [](Trace& t) { t.Jump(500).Stay(20, kOpen); }, 0, 0.0, "jump", 1);
+        // a target that is neither open sky nor deep: the surface, except next to mapped rock
+        add("teleport cave -> dug base, 5 m deep", cave, [](Trace& t) { t.Jump(500).Stay(20, { 5, false, false, false, 0 }); }, 0, 0.0, "jump", 1);
+        add("teleport cave -> 1.5 m down, own ground", cave, [](Trace& t) { t.Jump(500).Stay(20, { 1.5f, false, false, true, 0 }); }, 0, 0.0, "jump", 1);
+        add("teleport cave -> ramp of a cave, 5 m deep", cave, [](Trace& t) { t.Jump(500).Stay(20, { 5, true, true, false, 0 }); }, -1, 0, "", 0);
         add("lit gap 3 s in a cave", cave, [](Trace& t) { t.Stay(3, kLit).Stay(20, kDeep); }, -1, 0, "", 0);
         // Accepted (minimap.md 1.4 a): a lit gap of more than 4 s is the same signal as an exit.
         add("lit gap 8 s in a cave", cave, [](Trace& t) { t.Stay(8, kLit).Stay(20, kDeep); }, 0, 3.9, "sky near rock 3.9s", 2);
@@ -243,6 +247,11 @@ namespace
             -1, 0, "", 0);
         add("gorge floor, 5 m deep, walking", cave, [](Trace& t) { t.Stay(60, { 5, false, false, false, 4 }); }, 0, 9.9, "walked out 9.9s", 1);
         add("cellar, 5 m deep, standing", cave, [](Trace& t) { t.Stay(60, { 5, false, false, false, 0 }); }, -1, 0, "", 0);
+        // short spells minutes apart are no evidence together
+        add("gorge, 0.4 s at 8.5 m every 20 s, 20 min", open, [](Trace& t) {
+            for (int i = 0; i < 60; ++i) t.Stay(19.6, { 5, false, false, false, 4 }).Stay(0.4, { 8.5f, false, false, false, 4 }); }, -1, 0, "", 0);
+        add("cellar, 0.2 s at 0.5 m every 30 s, 20 min", cave, [](Trace& t) {
+            for (int i = 0; i < 40; ++i) t.Stay(29.8, { 5, false, false, false, 0 }).Stay(0.2, { 0.5f, false, false, false, 0 }); }, -1, 0, "", 0);
         add("zigzag at the mouth, 1 s / 1 s", cave, [](Trace& t) { for (int i = 0; i < 20; ++i) t.Stay(1, i % 2 ? kMouth : kDeep); }, -1, 0, "", 0);
         add("zigzag open / deep, 2 s / 2 s", cave, [](Trace& t) { for (int i = 0; i < 20; ++i) t.Stay(2, i % 2 ? kOpen : kDeep); }, -2, 0, "", 0);
         // slope: a hillside is far above the lowest terrain around it; the way out leads over a ramp that
