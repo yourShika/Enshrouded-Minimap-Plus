@@ -2,6 +2,7 @@
 #include "../src/dllmain.cpp"
 #include <filesystem>
 #include <iostream>
+#include <map>
 
 namespace
 {
@@ -419,6 +420,162 @@ namespace
         MinimapCaveMap::Shutdown(1000);
         std::filesystem::remove_all(folder);
         g_modContext = previousContext;
+    }
+
+    // A device for the Pergament renderer that draws nothing: its memory is plain memory, every other
+    // object only a number.
+    namespace FakeVulkan
+    {
+        void* NewHandle()
+        {
+            static std::uintptr_t next = 0x1000;
+            return reinterpret_cast<void*>(++next);
+        }
+        std::vector<std::unique_ptr<std::uint8_t[]>> memory;
+        std::map<void*, std::uint64_t> bufferSizes;
+        std::int32_t __fastcall Create(void*, const void*, const void*, void** out) { *out = NewHandle(); return 0; }
+        std::int32_t __fastcall CreateBuffer(void*, const MinimapVk::VkBufferCreateInfo* info, const void*, void** out)
+        {
+            *out = NewHandle();
+            bufferSizes[*out] = info->size;
+            return 0;
+        }
+        std::int32_t __fastcall CreatePipelines(void*, void*, std::uint32_t, const void*, const void*, void** out) { *out = NewHandle(); return 0; }
+        std::int32_t __fastcall AllocateSets(void*, const MinimapVk::VkDescriptorSetAllocateInfo* info, void** out)
+        {
+            for (std::uint32_t i = 0; i < info->descriptorSetCount; ++i)
+                out[i] = NewHandle();
+            return 0;
+        }
+        void __fastcall BufferRequirements(void*, void* buffer, MinimapVk::VkMemoryRequirements* out)
+        {
+            *out = {};
+            out->size = bufferSizes[buffer];
+            out->alignment = 16;
+            out->memoryTypeBits = 1;
+        }
+        void __fastcall ImageRequirements(void*, void*, MinimapVk::VkMemoryRequirements* out)
+        {
+            *out = {};
+            out->size = out->alignment = 16;
+            out->memoryTypeBits = 1;
+        }
+        std::int32_t __fastcall Allocate(void*, const MinimapVk::VkMemoryAllocateInfo* info, const void*, void** out)
+        {
+            memory.push_back(std::make_unique<std::uint8_t[]>(static_cast<std::size_t>(info->allocationSize)));
+            *out = memory.back().get();
+            return 0;
+        }
+        std::int32_t __fastcall Map(void*, void* block, std::uint64_t offset, std::uint64_t, std::uint32_t, void** out)
+        {
+            *out = static_cast<std::uint8_t*>(block) + offset;
+            return 0;
+        }
+        std::int64_t __fastcall Nothing() { return 0; }
+        void* __fastcall Get(void*, const char* name)
+        {
+            const std::string fn = name;
+            if (fn == "vkCreateBuffer") return reinterpret_cast<void*>(&CreateBuffer);
+            if (fn == "vkCreateGraphicsPipelines") return reinterpret_cast<void*>(&CreatePipelines);
+            if (fn.rfind("vkCreate", 0) == 0) return reinterpret_cast<void*>(&Create);
+            if (fn == "vkAllocateDescriptorSets") return reinterpret_cast<void*>(&AllocateSets);
+            if (fn == "vkAllocateMemory") return reinterpret_cast<void*>(&Allocate);
+            if (fn == "vkGetBufferMemoryRequirements") return reinterpret_cast<void*>(&BufferRequirements);
+            if (fn == "vkGetImageMemoryRequirements") return reinterpret_cast<void*>(&ImageRequirements);
+            if (fn == "vkMapMemory") return reinterpret_cast<void*>(&Map);
+            return reinterpret_cast<void*>(&Nothing);
+        }
+    }
+
+    // The cave view is on, but this session has no raster yet: an empty dark disc, never the surface map.
+    // Also with a renderer that was made while a raster was there already.
+    void CheckCaveDiscWithoutRaster()
+    {
+        const auto quiet = [](const char*) {};
+        MinimapCaveMap::Config cave;
+        cave.save = false;
+        cave.pergament = true;
+        MinimapCaveMap::SetConfig(cave);
+        MinimapCaveMap::UpdateContext context;
+        context.renderer = "cave";
+        std::uint32_t tick = 1000;
+        const auto walk = [&](bool levels) {
+            context.levels = levels;
+            for (int i = 0; i < 80; ++i, tick += 100)
+            {
+                MinimapCave::Sample sample;
+                sample.x = 1000.0f + static_cast<float>(i % 2);
+                sample.y = 500.0f;
+                sample.z = 1000.0f;
+                sample.tick = tick;
+                sample.state = MinimapCave::State::Underground;
+                sample.depth = 30.0f;
+                sample.ground = 530.0f;
+                sample.flags = MinimapCave::SampleFresh;
+                MinimapCaveMap::InjectForTest(&sample, 1);
+                MinimapCaveMap::Update(tick, context, quiet);
+            }
+        };
+        const auto nextSession = [&] {
+            MinimapCaveMap::ResetSession(0, quiet);
+            MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Cave);
+            MinimapCaveMap::Update(tick += 500, context, quiet);
+        };
+
+        const std::vector<std::uint8_t> map(64 * 64 * 4, 200);
+        MinimapGpu::StaticData data;
+        data.mapRgba = map.data();
+        data.mapSize = 64;
+        MinimapGpu::TargetInfo target;
+        target.device = target.renderPass = reinterpret_cast<void*>(0x1);
+        target.width = 1920;
+        target.height = 1080;
+        target.imageCount = 2;
+        MinimapGpu::DeviceApi api;
+        Check(MinimapGpu::LoadDeviceApi(api, target.device, &FakeVulkan::Get), "a renderer on a device that draws nothing");
+        g_playerPosition = {};
+        g_playerPosition.valid = true;
+        g_playerPosition.lastUpdateTick = DisplayTick();
+        const auto make = [&](VulkanMinimapRenderer& renderer, bool levels) {
+            renderer.width = target.width;
+            renderer.height = target.height;
+            renderer.pergament = std::make_unique<MinimapGpu::Renderer>();
+            MinimapGpu::Renderer::SetCaveFailForTest(levels ? MinimapGpu::Renderer::kCaveFailOff : MinimapGpu::Renderer::kCaveFailLevels);
+            renderer.pergamentReady = renderer.pergament->Create(api, target, data, quiet);
+            MinimapGpu::Renderer::SetCaveFailForTest(MinimapGpu::Renderer::kCaveFailOff);
+            return renderer.pergamentReady && renderer.pergament->HasCave() && renderer.pergament->HasCaveLevels() == levels;
+        };
+        const auto drawsCave = [&](VulkanMinimapRenderer& renderer) {
+            void* const commands = reinterpret_cast<void*>(0x2);
+            return RecordPergamentUploadsLocked(renderer, commands, 0) && DrawMinimapWidgetPergament(renderer, commands, 0) &&
+                renderer.pergament->LastCaveDrawn();
+        };
+
+        MinimapCaveMap::ResetSession(0, quiet);
+        MinimapCaveMap::SetViewModeForTest(MinimapCaveMap::ViewMode::Cave);
+        walk(true);
+        {
+            VulkanMinimapRenderer renderer;
+            Check(make(renderer, true) && drawsCave(renderer) && renderer.caveLevels, "a renderer made while a raster is there draws all levels");
+            nextSession();
+            Check(drawsCave(renderer), "and in the next session an empty dark disc before the first raster");
+            walk(false);
+            Check(drawsCave(renderer) && !renderer.caveLevels, "the current level only");
+            nextSession();
+            Check(drawsCave(renderer), "an empty disc after that too");
+            renderer.pergament->Destroy();
+        }
+        walk(true);
+        {
+            VulkanMinimapRenderer renderer;
+            Check(make(renderer, false) && drawsCave(renderer), "a renderer that cannot draw the levels: an empty disc until the raster of the current level comes");
+            renderer.pergament->Destroy();
+        }
+        g_playerPosition = {};
+        g_caveViewShown.store(false);
+        MinimapCaveMap::ResetSession(0, quiet);
+        MinimapCaveMap::Shutdown(1000);
+        FakeVulkan::memory.clear();
     }
 
     // shroudtopia.json with the block and the own loader's flat settings.json give the same settings.
@@ -871,6 +1028,7 @@ int main(int argc, char** argv)
     CheckOldMenuKey();
     CheckFlatSettings();
     CheckCaveWorldKey();
+    CheckCaveDiscWithoutRaster();
     CheckConfigFile();
     CheckCaveMapConfig();
     CheckCaveLayoutService();

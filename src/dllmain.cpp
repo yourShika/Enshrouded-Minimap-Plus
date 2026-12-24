@@ -5659,6 +5659,7 @@ namespace
         renderer.fogScratch.clear();
         renderer.fogVersion = 0;
         renderer.caveVersion = 0;                   // a new renderer gets the cave raster again
+        renderer.caveLevels = false;
         return true;
     }
 
@@ -9279,7 +9280,7 @@ namespace
             caveFrame.tailX = cavePresent.tailX;
             caveFrame.tailZ = cavePresent.tailZ;
             caveFrame.underlay = current && cavePresent.underlay;
-            caveFrame.levels = current && renderer.caveLevels;
+            caveFrame.levels = renderer.caveLevels;         // also for the empty disc: the other texture may never have been filled
             caveFrame.height = playerHeight - renderer.caveFloorY;
             const std::uint32_t count = current ? MinValue<std::uint32_t>(cavePresent.spriteCount, MinimapGpu::kMaxCaveSprites) : 0u;
             for (std::uint32_t i = 0; i < count; ++i)
@@ -9326,7 +9327,7 @@ namespace
         renderer.pergament->SetCaveRaster(raster.rgba, raster.size, raster.levels, raster.version);
         renderer.caveWestX = static_cast<float>(raster.westX);
         renderer.caveNorthZ = static_cast<float>(raster.northZ);
-        renderer.caveLevels = raster.levels;
+        renderer.caveLevels = raster.levels && renderer.pergament->HasCaveLevels();   // else the raster was not taken
         renderer.caveFloorY = raster.floorY;
     }
 
