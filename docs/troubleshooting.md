@@ -17,8 +17,8 @@ The mod writes to the log of the loader that started it. Every line of this mod 
 `[Minimap]`.
 
 - Shroudtopia: `<Enshrouded folder>\shroudtopia.log`
-- Enshrouded Modloader: `<Enshrouded folder>\esl\logs\esl-client.log`, or the page *Protokoll* in the
-  launcher.
+- ESL Loader: `<Enshrouded folder>\esl\logs\esl-client.log`, or *Hilfe › Protokoll* (help, log) in its
+  window.
 
 The game folder: in Steam, right-click Enshrouded › Manage › Browse local files.
 
@@ -37,7 +37,7 @@ The game folder: in Steam, right-click Enshrouded › Manage › Browse local fi
 - Does the log say `overlay off: unsupported swapchain output`? Then the game uses an HDR mode the mod
   does not know. Only SDR and HDR10 work.
 - With both loaders installed, only one copy of the minimap runs
-  ([moving from Shroudtopia](compatibility.md#moving-from-shroudtopia-to-the-enshrouded-modloader)).
+  ([moving from Shroudtopia](compatibility.md#moving-from-shroudtopia-to-esl-loader)).
 
 **The whole map is smoke and there are no markers.** The log says `fog-of-war hook unavailable`,
 `live fog unavailable` or `world-map marker layout unavailable`. Usually a game update changed the code:
@@ -55,7 +55,8 @@ for the surface.
 
 **The cave view stays on outside.** Next to a cave mouth it takes about 4 to 5 seconds. In gorges and in
 ruins without a roof that lie lower than the land around them it takes about 10 seconds and 15 m of
-walking. `F7` switches at once.
+walking. Under an arch or a big tree it takes about 10 seconds, and the high hall in the middle of a tower
+changes to the surface map after that time too. `F7` switches at once.
 
 **The view switches at a wrong place.** See [below](#the-cave-view-switches-wrongly).
 
@@ -68,7 +69,7 @@ not in the plan, for example those you reach only by a long drop or with the gra
 ([settings](configuration.md#cave-map)).
 
 **How do I reset the cave map of a world?** Close the game and delete the file of the world in
-`mods\minimap_mod\cave_trails`, or in `esl\data\minimap_mod\cave_trails` with the Enshrouded Modloader.
+`mods\minimap_mod\cave_trails`, or in `esl\data\minimap_mod\cave_trails` with ESL Loader.
 
 **The game stutters.** Set `live_hooks` to `false`, restart the game and compare. The minimap then shows
 only smoke and no markers, so set it back afterwards. `debug_logging` writes the frame times with and
@@ -111,8 +112,9 @@ With Shroudtopia:
 The files `Enshrouded-Minimap-Plus-*` from the zip (license, notices, guides) are not needed by the game.
 Keep or delete them.
 
-With the Enshrouded Modloader the mod is in `esl\mods`, its settings in `esl\config` and your cave paths
-in `esl\data\minimap_mod\cave_trails`. The launcher checks the files.
+With ESL Loader the mod is in `esl\mods`, its settings in `esl\config` and your cave paths
+in `esl\data\minimap_mod\cave_trails`. To check the files, open *Hilfe › Bericht* (help, report)
+in ESL Loader and press *Jetzt prüfen* (check now).
 
 ## A healthy start
 

@@ -53,6 +53,7 @@ namespace MinimapCaveMap
         bool known = false;                                 // a plan is loaded; without one the other two mean nothing
         bool mapped = false;                                // the player stands on a mapped cave floor
         bool nearRock = false;                              // a mapped cave floor is close by
+        bool inside = false;                                // mapped, and the way to the open sky is long (a cellar, deep in a cave)
     };
 
     struct ViewChange

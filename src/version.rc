@@ -23,7 +23,7 @@ BEGIN
             VALUE "FileDescription", FILE_TEXT
             VALUE "FileVersion", MINIMAP_VERSION_STRING
             VALUE "InternalName", FILE_NAME
-            VALUE "LegalCopyright", "MIT License, elxokker, Nick Herks, yourShika"
+            VALUE "LegalCopyright", "(c) 2026 yourShika, non-commercial license; parts by elxokker and Nick Herks, MIT License"
             VALUE "OriginalFilename", FILE_NAME
             VALUE "ProductName", "Enshrouded Minimap Plus"
             VALUE "ProductVersion", MINIMAP_VERSION_STRING

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Enshrouded Minimap Plus is released under the MIT License (see the license file, `LICENSE` or
+Enshrouded Minimap Plus has a non-commercial license from version 2.0.0 on (see the license file, `LICENSE` or
 `...LICENSE.txt`). This file lists the work it builds on and the data it ships that is not covered by
 that license.
 
@@ -72,7 +72,7 @@ The following files are derived from the game files of *Enshrouded* by Keen Game
 - in the source: `src/rework/cave_halls_table.h` and `tools/cavedata/halls_27093864.json`
   (Hollow Halls boxes)
 
-They are the property of Keen Games. They are **not** licensed under the MIT License and are
+They are the property of Keen Games. They are **not** covered by the licenses named here and are
 included only so that the mod can interoperate with the game and draw the game's own map. They
 will be removed on request of the rights holder. Enshrouded is a trademark of its owners; this
 project is not affiliated with or endorsed by Keen Games.

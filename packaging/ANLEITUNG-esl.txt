@@ -1,5 +1,5 @@
-Enshrouded Minimap Plus @VERSION@ - Paket für den Enshrouded Modloader
-================================================================
+Enshrouded Minimap Plus @VERSION@ - Paket für den ESL Loader
+=====================================================
 
 Was ist das?
 Eine Minimap direkt im Spielbild: Pergamentkarte, Nebel, Symbole der Weltkarte,
@@ -8,27 +8,25 @@ nichts zu installieren.
 
 Du brauchst
 - Windows 10 oder 11 und die Steam-Version von Enshrouded.
-- Den Enshrouded Launcher und den Enshrouded Modloader. Den Modloader
-  installierst du zuerst, auf demselben Weg wie dieses Paket.
+- Das Programm ESL Loader ab Version 0.11.0:
+  https://github.com/yourShika/Enshrouded-Modloader
 - Microsoft Visual C++ 2015-2022 Redistributable (x64), aktuelle Version, meist
   schon vorhanden.
 
 Installieren
 1. Enshrouded beenden.
-2. Den Enshrouded Launcher öffnen.
-3. "Paket installieren" wählen und diese Zip-Datei auswählen. Nicht entpacken.
-4. Das Spiel im Launcher mit einem Profil starten, in dem die Minimap an ist.
+2. ESL Loader öffnen und diese Zip-Datei in das Fenster ziehen. Nicht entpacken.
+3. Auf "Installieren" klicken, dann auf "Spielen".
 
-Hattest du die Minimap schon mit Shroudtopia benutzt? Der Launcher übernimmt
+Hattest du die Minimap schon mit Shroudtopia benutzt? ESL Loader übernimmt
 deine Einstellungen und deine Höhlenwege. Die alten Dateien bleiben liegen.
 Es darf immer nur eine Minimap laufen. Lädt Shroudtopia die alte noch, startet
-die neue nicht, und der Launcher zeigt das an. So löst du es:
-1. Im Launcher die Seite "Andere Loader" öffnen.
-2. Auf "Shroudtopia ausschalten" klicken und bestätigen.
-Damit sind auch alle anderen Mods aus, die Shroudtopia lädt. Auf derselben Seite
-nimmst du das mit "Änderung zurücknehmen" wieder zurück.
+die neue nicht, und ESL Loader zeigt das an. So löst du es:
+1. In ESL Loader die Seite "Andere Loader" öffnen.
+2. Bei Shroudtopia die alte Minimap ausschalten. Andere Mods bleiben an.
+Auf derselben Seite kannst du die letzte Änderung zurücknehmen.
 
-Das Menü auf F9 gehört nicht mehr zur Minimap. Aktualisiere den Mod, der es
+Das Menü auf F9 gehört nicht mehr zur Minimap. Aktualisiere die Mod, die es
 benutzt, ebenfalls auf Version 2.0.0.
 
 Tasten
@@ -38,26 +36,30 @@ Tasten
 Die Tasten wirken nur, solange das Spiel im Vordergrund ist.
 
 Einstellungen
-Im Launcher bei der Minimap auf "Einstellungen". Fast alles wirkt sofort.
+In ESL Loader bei der Minimap auf "Einstellungen". Fast alles wirkt sofort.
 
 Höhlen
 In einer Höhle zeigt die Karte alle Etagen gleichzeitig: deine hell, die anderen
 dunkler. Draußen auf offenem Gelände kommt die normale Karte nach höchstens
-2 Sekunden zurück. An zwei Stellen dauert es länger:
+2 Sekunden zurück. An drei Stellen dauert es länger:
 - am Hang direkt neben dem Höhleneingang etwa 4 bis 5 Sekunden,
 - in Schluchten und offenen Ruinen, die tiefer als das Gelände ringsum liegen,
-  etwa 10 Sekunden, und nur, wenn du dabei läufst.
+  etwa 10 Sekunden, und nur, wenn du dabei läufst,
+- unter Felsbögen und Riesenbäumen und in der hohen Halle mitten in einem Turm
+  etwa 10 Sekunden.
 Mit F7 wechselst du dort sofort zur Oberfläche.
-Der Test im Spiel ist für diese Version noch offen.
+Diese Version wurde mehrere Stunden allein gespielt. Nur ohne das Spiel geprüft
+sind die neuesten Änderungen für Keller und für Höhlen ohne Grundriss.
 
 Entfernen
-Im Launcher bei der Minimap auf "Entfernen". Spielstände werden nie verändert.
+In ESL Loader bei der Minimap auf "…" und dann auf "Entfernen …".
+Spielstände werden nie verändert.
 
 Probleme
-Der Launcher zeigt bei jedem Mod, ob er läuft und was sonst los ist.
+ESL Loader zeigt bei jeder Mod, ob sie läuft und was sonst los ist.
 Projektseite: https://github.com/yourShika/Enshrouded-Minimap-Plus
 
 Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Die Kartendaten
 stammen aus den Spieldateien und gehören Keen Games (siehe
-THIRD-PARTY-NOTICES.md). Quelltext: MIT-Lizenz (siehe LICENSE.txt).
-Nutzung auf eigene Gefahr.
+THIRD-PARTY-NOTICES.md). Lizenz: nur nicht-kommerzielle Nutzung
+(siehe LICENSE.txt). Nutzung auf eigene Gefahr.

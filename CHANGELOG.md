@@ -2,13 +2,13 @@
 
 Newest first. Versions are `major.minor.patch`.
 
-## 2.0.0 · not released yet
+## 2.0.0 · 2026-12-27
 
-Not tested in a world yet. In full, with the known limits: [RELEASE_NOTES.md](RELEASE_NOTES.md).
+In full, with the known limits: [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 **New**
 
-- **Enshrouded Modloader:** a package of its own (`-esl.zip`) with a settings page. Settings and cave paths are taken over from
+- **ESL Loader:** a package of its own (`-esl.zip`) with a settings page. Settings and cave paths are taken over from
   Shroudtopia, which works as before. Only one copy of the minimap runs, whatever loader started it.
 - **All cave levels at once:** yours is bright, the others are darker the farther they are above or below you.
   `cave_levels: "current"` brings back the old picture.
@@ -23,11 +23,15 @@ Not tested in a world yet. In full, with the known limits: [RELEASE_NOTES.md](RE
 
 **Fixed**
 
+- A cellar in a slope showed the surface map, because it is as high as the terrain around it. The floor plan now knows
+  which floors are far from the open sky.
+- Large caves that you reach only by a long drop were missing in the floor plan, so the map around you stayed black.
 - The minimap no longer blinks while you use another window.
 - Keys only count while the game is in front.
 
 **Changed**
 
+- New license: free for non-commercial use only, see [LICENSE](LICENSE). Version 1.0.0 stays under the MIT License.
 - The menu on `F9` is no longer part of this mod, and `loot_menu_key` is ignored. Update
   [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet) to 2.0.0 together with the minimap.
 

@@ -92,11 +92,13 @@ namespace
     struct Switch { std::uint32_t tick; bool cave; std::string reason; };
 
     // One stretch of a 10 Hz trace: what the detector and the floor plan say about the place.
-    struct Place { float depth; bool mapped, nearRock, onGround; float speed; };
+    struct Place { float depth; bool mapped, nearRock, onGround; float speed; bool inside = false; };
     constexpr Place kDeep{ 30, true, true, false, 5 };      // a mapped cave, 30 m down
     constexpr Place kOpen{ -3, false, false, true, 5 };     // open ground under the sky
     constexpr Place kMouth{ -1, true, true, false, 5 };     // the mapped mouth of a cave
     constexpr Place kLit{ -1, false, true, false, 5 };      // open to the sky, not in the plan, rock close by
+    constexpr Place kCellar{ -8.5f, true, true, true, 2, true };   // a cellar in a slope, as high as the terrain (8896/741/1838)
+    constexpr Place kArch{ -8.5f, true, true, true, 2 };    // the same place in the open, under an arch or a big tree
     constexpr Place kHallPlace{ 400, false, false, false, 5 }; // a Hollow Hall (the detector's hall state)
 
     struct Step10 { std::uint32_t tick; Place place; float moved; bool jump; };
@@ -183,7 +185,7 @@ namespace
                 s.jump ? MinimapCave::SampleJump : 0, s.place.depth);
             sample.ground = s.place.onGround ? 100.0f : 100.0f + (std::max)(s.place.depth, 5.0f);
             CM::ViewChange change;
-            if (view.Feed(sample, { plan, plan && s.place.mapped, plan && s.place.nearRock }, change))
+            if (view.Feed(sample, { plan, plan && s.place.mapped, plan && s.place.nearRock, plan && s.place.inside }, change))
                 out.push_back({ s.tick, change.cave, change.reason });
         }
         return out;
@@ -263,6 +265,15 @@ namespace
         // ruin: a cellar without a plan under a ruin, 4 m down, seen from both views
         add("ruin cellar, 4 m, surface view", open, [](Trace& t) { t.Stay(40, { 4, false, false, false, 2 }).Stay(5, kOpen); }, -1, 0, "", 0);
         add("exit through a ruin cellar (4 s)", cave, [](Trace& t) { t.Stay(4, { 4, false, true, false, 3 }).Stay(20, kOpen); }, 0, 5.2, "sky 1.2s", 1);
+        // cellar in a slope: only the plan's "inside" tells it from the open land under an arch
+        add("cellar in a slope", open, [](Trace& t) { t.Stay(60, kCellar); }, 1, 1.4, "mapped 1.4s", 1);
+        add("cellar in a slope, from a cave", cave, [](Trace& t) { t.Stay(60, kCellar); }, -1, 0, "", 0);
+        add("cellar in a slope, by teleport", open, [](Trace& t) { t.Jump(500).Stay(60, kCellar); }, 1, 0.0, "jump", 1);
+        add("out of the cellar", Trace().Stay(20, kCellar), [](Trace& t) { t.Stay(2, kArch).Stay(30, kOpen); }, 0, 2.0, "sky 2.0s", 1);
+        add("through the hall of a tower, 8 s", Trace().Stay(20, kCellar), [](Trace& t) { t.Stay(8, kArch).Stay(30, kCellar); }, -1, 0, "", 0);
+        add("out of a cave, standing under an arch", cave, [](Trace& t) { t.Stay(30, kArch); }, 0, 9.9, "sky under roof 9.9s", 1);
+        add("under an arch, 60 s", open, [](Trace& t) { t.Stay(60, kArch); }, -1, 0, "", 0);
+        add("no plan: cellar in a slope", open, [](Trace& t) { t.Stay(60, kCellar); }, -1, 0, "", 0, false);
         // tunnel: in at one side of a hill, out at the other
         add("tunnel, 1 s under the rock", open, [](Trace& t) { t.Stay(1, { 14, true, true, false, 6 }).Stay(20, kOpen); }, -1, 0, "", 0);
         add("tunnel, 12 s under the rock", open, [](Trace& t) { t.Stay(12, { 14, true, true, false, 6 }).Stay(30, kOpen); }, 1, 1.4, "mapped 1.4s", 2);

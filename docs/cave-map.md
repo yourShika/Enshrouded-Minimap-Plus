@@ -74,18 +74,24 @@ plan" is never evidence for the surface.
 
 | Evidence | Condition |
 |---|---|
-| sky | depth <= 1 m, and not on a mapped cave floor or at terrain height (not more than 1 m under it) |
-| rock | on a mapped cave floor under the terrain, or deeper than 8 m, or in a Hollow Hall |
+| sky | depth <= 1 m, and not on a mapped cave floor or at terrain height (not more than 1 m under it) without being inside |
+| rock | on a mapped cave floor under the terrain, or on one that is "inside" at any height (below), or deeper than 8 m, or in a Hollow Hall |
 | neither | the rest: a cave at -2 m that is not in the plan, a gorge floor, an overhang |
+
+**Inside.** A cellar in a slope is as high as the terrain around it, so height alone does not tell it from the ground under a
+rock arch. The plan marks the floors that are at least 4 m from the open sky, walked over covered floors, in a place that
+reaches 10 m or more from it and has 200 m² or more below the terrain (`tools/cavegen/FORMAT.md`). On those, terrain
+height counts for nothing. A smaller cellar at terrain height still counts as the surface.
 
 | Current | Enough evidence | Result | reason= |
 |---|---|---|---|
 | surface view | in a Hollow Hall | cave at once | `hall` |
-| surface view | 6 s deeper than 8 m; on a mapped cave floor each second counts fourfold (1.5 s). Sky takes it away twice as fast | cave | `deep`, `mapped` |
+| surface view | 6 s deeper than 8 m or inside; on a mapped cave floor each second counts fourfold (1.5 s). Sky takes it away twice as fast | cave | `deep`, `mapped` |
 | cave view | 1.3 s of sky. Rock takes it away twice as fast | surface | `sky` |
 | cave view | 4 s of sky under terrain height with a mapped cave floor within 3 m (or without a plan): maybe a lit gap in a cave. 5 s after two switches in the last 30 s | surface | `sky near rock` |
+| cave view | 10 s of sky at terrain height on a mapped floor that is not inside: the hall of a tower, near a door, or under an arch. Off the plan the first line counts | surface | `sky under roof` |
 | cave view | 10 s of "neither" and 15 m walked, no rock in between | surface | `walked out` |
-| any | a jump (teleport), or more than 15 m moved between two samples: judged by the landing place alone | at once: from the surface view to the cave when it is deeper than 20 m, on a mapped floor or a hall; from the cave view to the surface when it is sky, or neither sky nor rock and not within 3 m of a mapped cave floor (a dug base) | `jump` |
+| any | a jump (teleport), or more than 15 m moved between two samples: judged by the landing place alone | at once: from the surface view to the cave when it is deeper than 20 m, inside, on a mapped floor or a hall; from the cave view to the surface when it is sky, or neither sky nor rock and not within 3 m of a mapped cave floor (a dug base) | `jump` |
 | any | samples that are neither sky nor rock | take a fifth of their time off the collected evidence, so short spells minutes apart never add up | - |
 | any | a pause (menu, position lost), no terrain | adds nothing and restarts nothing | - |
 | any | session end (world change, Deactivate, Unload) | surface, evidence cleared | - |
@@ -210,7 +216,7 @@ clearing it goes back to the key from the log.
 
 ### 2.5 Files
 
-`<folder of minimap_mod.dll>\cave_trails\<key>.bin` (with the Enshrouded Modloader:
+`<folder of minimap_mod.dll>\cave_trails\<key>.bin` (with ESL Loader:
 `<data folder of the mod>\cave_trails\<key>.bin`), little endian, version 1 or 2. Both have the same
 layout; version 2 is written only for more than 4096 chunks, so 1.0.0 still reads every trail that
 fits. 1.0.0 takes a version 2 file for the file of a newer mod: it leaves the file alone and starts
@@ -266,7 +272,7 @@ finite, yLow <= yHigh, kind <= 1.
 
 ### 2.8 World profiles (`cave_world_profiles`, off by default)
 
-**Status: implemented and tested offline, live test open.** With the setting off, everything is as in
+**Status: implemented and tested offline, not tried in the game.** With the setting off, everything is as in
 2.4: all servers share `online.bin`, and a new world in an old save slot keeps the slot's trail. One
 line per session then says how many of the player's flame altars the mod sees after 60 s.
 
@@ -351,14 +357,14 @@ Hollow Halls are in the plan too (floors there need a ceiling but not the terrai
 <p align="center"><sub>Floor plans of the current level, drawn by the mod's own renderer outside the game, version 1.0.0.</sub></p>
 
 **Where it comes from.** `assets/embervale_caves.bin` (format EMCAVL01,
-`tools/cavegen/FORMAT.md`; 15,537,028 bytes, 38,897 chunks, 10,288,769 floor cells) is generated
+`tools/cavegen/FORMAT.md`; 16,610,432 bytes, 39,129 chunks, 10,905,845 floor cells) is generated
 by `tools/cavegen` from the local game files (`enshrouded.kfc` and the `.dat` files, the voxel
-world of game build 27093864, data 1317040), read-only. It contains no third-party map data.
+world of game build 27410447, data 1326332), read-only. It contains no third-party map data.
 The mod reads only this file; it reads no game memory for the plan. The file's header names the
 build it was made from, and the mod uses it only when that is the build the mod itself was made
 for (`kExpectedBuild` / `kExpectedData`); otherwise one `unavailable` line, the trail only. The
 mod does not see which build the game runs: after a game update it keeps drawing the plan of
-build 27093864, which may differ from the game, until `embervale_caves.bin` is regenerated and
+build 27410447, which may differ from the game, until `embervale_caves.bin` is regenerated and
 the mod updated for the new build (`tools/cavegen/README.md`).
 
 **Modes** (`cave_layout` in `shroudtopia.json`, read with the other keys):
@@ -474,9 +480,9 @@ works).
 Always (rare):
 ```
 [Minimap] cave map ready | world=local-0 (log) | file=loaded 312 chunks, 14 stairs, 3 exits (43.1 KB) | key=F7 | zoom=6 | view=auto | renderer=cave | layout=full
-[Minimap] cave layout ready | mode=full | file=embervale_caves.bin (14.8 MB, 38897 chunks, 10288769 floor cells) | build=27093864 data=1317040 | load=56 ms
+[Minimap] cave layout ready | mode=full | file=embervale_caves.bin (15.8 MB, 39129 chunks, 10905845 floor cells) | build=27410447 data=1326332 | load=56 ms
 [Minimap] cave layout unavailable | reason=missing (embervale_caves.bin) | mode=full | the cave view shows the trail only
-[Minimap] cave layout unavailable | reason=wrong build (file 27063612 data 1300000, mod 27093864 data 1317040) | file=embervale_caves.bin | mode=full | the cave view shows the trail only
+[Minimap] cave layout unavailable | reason=wrong build (file 27063612 data 1300000, mod 27410447 data 1326332) | file=embervale_caves.bin | mode=full | the cave view shows the trail only
 [Minimap] cave layout unavailable | reason=invalid (crc mismatch) | file=embervale_caves.bin | mode=full | the cave view shows the trail only
 [Minimap] cave layout loader still busy at unload (its memory is kept)
 [Minimap] cave map underlay off | name=cave layout | reason=exception
@@ -539,7 +545,8 @@ world or switching the setting off closes the file. The mod keeps up to 99 files
 
 ## 6. In-game test plan
 
-All of this is open for 2.0.0; the offline tests do not replace it.
+2.0.0 was played for several hours, but not along this plan. Not seen in the game yet: the newest changes for cellars
+and for caves without a floor plan, and `cave_world_profiles`. The offline tests do not replace it.
 
 1. A normal cave: the view switches about 2 s after entering and at most 2 s after leaving
    onto open ground, also when you go in and out again at once;
@@ -587,9 +594,9 @@ kommt die normale Karte zurück.
 Grundriss: Unter deiner Spur zeigt die Karte den Grundriss der Höhle: begehbarer Boden als blasses
 Pergament, Felswände als dunkle Tintenlinie. Das gilt auch in den Hallen der Erloschenen. Liegen
 drei Böden übereinander, siehst du den nächsten unter und den nächsten über dir. Er wurde mit tools/cavegen aus den lokalen Dateien des Spiels
-erzeugt und liegt als embervale_caves.bin im Mod-Ordner. Der Grundriss stammt aus Build 27093864; nach einem Spiel-Update kann er abweichen,
+erzeugt und liegt als embervale_caves.bin im Mod-Ordner. Der Grundriss stammt aus Build 27410447; nach einem Spiel-Update kann er abweichen,
 bis embervale_caves.bin neu erzeugt (und die Mod angepasst) wurde.
-Einstellung cave_layout in shroudtopia.json:
+Einstellung cave_layout (in shroudtopia.json, in ESL Loader bei der Minimap unter „Einstellungen“):
 - "full" (Standard): der ganze Grundriss im Kreis.
 - "near": nur der Grundriss bis etwa 24 m um die Wege, die du schon gelaufen bist; er wächst
   beim Erkunden.
@@ -607,10 +614,12 @@ Tasten:
   selbst auf Auto zurück. Erzwungene Höhle zeichnet auf freiem Gelände (Haus, Hof) keine Spur.
 - + / -: zoomen; im Höhlenmodus hat der Zoom eine eigene Stufe.
 
-Gespeichert wird die Spur pro Welt in mods\minimap_mod\cave_trails (lokale Welten nach
+Gespeichert wird die Spur pro Welt in mods\minimap_mod\cave_trails, mit ESL Loader in
+esl\data\minimap_mod\cave_trails (lokale Welten nach
 Speicherplatz, z. B. local-0.bin; auf einem Server online.bin). Löschen der Datei setzt die
 Höhlenkarte dieser Welt zurück. Dateien nicht umbenennen: die Datei gehört zu ihrem Namen,
-ein neuer cave_world-Name beginnt eine neue Spur. Einstellungen in shroudtopia.json unter minimap_mod:
+ein neuer cave_world-Name beginnt eine neue Spur. Einstellungen in shroudtopia.json unter minimap_mod
+oder in ESL Loader bei der Minimap:
 cave_map (an/aus), cave_view_key, cave_world (eigener Name für die Welt, z. B. "meinserver"),
 cave_map_save (false = nichts speichern), cave_layout (full, near oder off), cave_levels (all oder
 current), cave_detect_log (Protokollzeilen), cave_trace (Messdatei für Fehlermeldungen, ohne echte
@@ -625,7 +634,7 @@ Live-Test offen: Bitte erst einschalten, wenn das im Spiel geprüft ist.
 Grenzen: Ein eigener Keller oder ein Felsüberhang kann als Höhle zählen; dafür gibt es F7.
 Im Grundriss können auch Überhänge erscheinen (Riesenbäume, Pilze, Felsbögen); Gebäude, Wasser
 und dein eigenes Terraforming fehlen darin.
-Höhlen, die man nur durch einen tiefen Sprung oder mit dem Enterhaken erreicht, können im Grundriss fehlen.
+Kleine oder niedrige Höhlen, die man nur durch einen tiefen Sprung erreicht, können im Grundriss fehlen.
 Böden, die bis 2,5 m über oder unter deinem liegen (ein Absatz, eine Galerie), sind so hell wie deine
 Etage.
 Stehst du in einer Höhle länger als etwa 4 Sekunden unter einem offenen Loch, kann kurz die normale

@@ -339,8 +339,8 @@ namespace
         caveLogLines.clear();
         serviceUntilLine();
         Check(g_caveLayout != nullptr && g_caveLayout->GetState() == MinimapCaveLayout::Provider::State::Ready &&
-            logged("[Minimap] cave layout ready | mode=full | file=embervale_caves.bin (14.8 MB, 38897 chunks, 10288769 floor cells) | "
-                "build=27093864 data=1317040 | load=") && std::strcmp(g_caveLayout->Status(), "full") == 0 && g_caveLayout->Changed(),
+            logged("[Minimap] cave layout ready | mode=full | file=embervale_caves.bin (15.8 MB, 39129 chunks, 10905845 floor cells) | "
+                "build=27410447 data=1326332 | load=") && std::strcmp(g_caveLayout->Status(), "full") == 0 && g_caveLayout->Changed(),
             "the mod folder's embervale_caves.bin is loaded in the background: one ready line, status full, Changed once");
         Check(!g_caveLayout->Changed(), "Changed is reported once");
         g_caveLayoutMode.store(static_cast<int>(MinimapCaveLayout::Mode::Near));

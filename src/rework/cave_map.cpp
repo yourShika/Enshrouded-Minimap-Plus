@@ -32,6 +32,7 @@ namespace MinimapCaveMap
         constexpr std::uint32_t kViewMaxStepMs = 250;      // one sample counts at most this long (pauses count nothing)
         constexpr std::uint32_t kSkyMs = 1300;             // + 100 ms sample + 500 ms Update period: at most 1.9 s
         constexpr std::uint32_t kSkyNearRockMs = 4000;     // maybe a lit gap in a cave
+        constexpr std::uint32_t kUnderRoofMs = 10000;     // at terrain height on the plan: a hall of a tower, or an arch
         constexpr std::uint32_t kRestlessMs = 5000, kRestlessWindowMs = 30000;   // the same after two view changes in the last 30 s
         constexpr std::uint32_t kBandMs = 10000;           // neither sky nor rock (a gorge floor): only after a walk
         constexpr float kBandTravel = 15.0f;
@@ -209,11 +210,13 @@ namespace MinimapCaveMap
         const bool hall = s.state == State::Hall;
         if (!hall && !Finite(s.depth))
             return false;                                   // no terrain: no evidence
-        const bool onGround = Finite(s.ground) && s.y >= s.ground - 1.0f;
         const bool mapped = plan.known && plan.mapped;
+        // A cellar in a slope is as high as the terrain around it: there the plan knows better.
+        const bool inside = mapped && plan.inside;
+        const bool onGround = !inside && Finite(s.ground) && s.y >= s.ground - 1.0f;
         const bool nearRock = !onGround && (!plan.known || plan.nearRock);
         const bool sky = !hall && s.depth <= kSkyDepth && (!mapped || onGround);
-        const bool deep = hall || s.depth > kDeepDepth;
+        const bool deep = hall || inside || s.depth > kDeepDepth;
         const bool rock = mapped && !onGround;
 
         if (hall && !m_cave)
@@ -221,7 +224,7 @@ namespace MinimapCaveMap
         if (jump)
         {
             ClearEvidence();
-            const bool under = hall || s.depth > kJumpDepth || (rock && s.depth > kSkyDepth);
+            const bool under = hall || inside || s.depth > kJumpDepth || (rock && s.depth > kSkyDepth);
             // Out of a cave everything counts as the surface that is not deep and not at a mapped cave.
             if (m_cave ? sky || !(deep || rock || nearRock) : under)
                 return Switch("jump", s.tick, s.tick, change);
@@ -250,11 +253,13 @@ namespace MinimapCaveMap
             m_band.Add(dt, s.tick);
             m_bandTravel += moved;
         }
-        // Near rock the sky proves less, and even less when the view flipped back a moment ago.
+        // Near rock the sky proves less, and even less when the view flipped back a moment ago. On the plan at
+        // the height of the terrain there is a roof: the hall of a tower, or an arch.
         const bool restless = m_changes == 2 && AgeMs(s.tick, m_changeTicks[1]) < kRestlessWindowMs;
-        const std::uint32_t need = !nearRock ? kSkyMs : restless ? kRestlessMs : kSkyNearRockMs;
-        if (m_sky.ms >= need)
-            return Switch(nearRock ? "sky near rock" : "sky", m_sky.since, s.tick, change);
+        const bool underRoof = mapped && onGround;
+        const std::uint32_t need = underRoof ? kUnderRoofMs : !nearRock ? kSkyMs : restless ? kRestlessMs : kSkyNearRockMs;
+        if (sky && m_sky.ms >= need)   // not on the way out of the light, where less is needed
+            return Switch(underRoof ? "sky under roof" : nearRock ? "sky near rock" : "sky", m_sky.since, s.tick, change);
         return m_band.ms >= kBandMs && m_bandTravel >= kBandTravel && Switch("walked out", m_band.since, s.tick, change);
     }
 

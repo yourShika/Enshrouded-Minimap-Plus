@@ -20,7 +20,7 @@ Installieren
    bleibt erhalten.
 3. Das Spiel starten.
 
-Das Menü auf F9 gehört nicht mehr zur Minimap. Aktualisiere den Mod, der es
+Das Menü auf F9 gehört nicht mehr zur Minimap. Aktualisiere die Mod, die es
 benutzt, ebenfalls auf Version 2.0.0.
 
 Tasten
@@ -36,12 +36,16 @@ Vorgaben stehen in mods\minimap_mod\mod.json.
 Höhlen
 In einer Höhle zeigt die Karte alle Etagen gleichzeitig: deine hell, die anderen
 dunkler. Draußen auf offenem Gelände kommt die normale Karte nach höchstens
-2 Sekunden zurück. An zwei Stellen dauert es länger:
+2 Sekunden zurück. An drei Stellen dauert es länger:
 - am Hang direkt neben dem Höhleneingang etwa 4 bis 5 Sekunden,
 - in Schluchten und offenen Ruinen, die tiefer als das Gelände ringsum liegen,
-  etwa 10 Sekunden, und nur, wenn du dabei läufst.
+  etwa 10 Sekunden, und nur, wenn du dabei läufst,
+- unter Felsbögen und Riesenbäumen und in der hohen Halle mitten in einem Turm
+  etwa 10 Sekunden.
 Mit F7 wechselst du dort sofort zur Oberfläche.
-Der Test im Spiel ist für diese Version noch offen.
+Diese Version wurde mehrere Stunden allein mit ESL Loader gespielt. Nur ohne das
+Spiel geprüft sind dieses Paket für Shroudtopia und die neuesten Änderungen für
+Keller und für Höhlen ohne Grundriss.
 
 Entfernen
 Den Ordner mods\minimap_mod löschen. Darin liegt auch cave_trails mit deinen
@@ -63,5 +67,6 @@ Projektseite: https://github.com/yourShika/Enshrouded-Minimap-Plus
 
 Inoffizielles Fanprojekt, nicht mit Keen Games verbunden. Die Kartendaten
 stammen aus den Spieldateien und gehören Keen Games (siehe
-Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md). Quelltext: MIT-Lizenz (siehe
+Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md). Lizenz: nur
+nicht-kommerzielle Nutzung (siehe
 Enshrouded-Minimap-Plus-LICENSE.txt). Nutzung auf eigene Gefahr.

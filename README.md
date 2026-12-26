@@ -19,16 +19,14 @@ switches to the floor plan of the cave and the paths you have walked.
   <a href="https://github.com/yourShika/Enshrouded-Minimap-Plus/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/yourShika/Enshrouded-Minimap-Plus?label=release&color=D09C4E"></a>
   <img alt="Windows 10 and 11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-3F8579">
   <img alt="Enshrouded build 27410447" src="https://img.shields.io/badge/Enshrouded-build%2027410447-3F8579">
-  <img alt="Loader: Shroudtopia 0.1.1 or Enshrouded Modloader" src="https://img.shields.io/badge/loader-Shroudtopia%200.1.1%20%7C%20Enshrouded%20Modloader-3F8579">
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-15211F"></a>
+  <img alt="Loader: Shroudtopia 0.1.1 or ESL Loader" src="https://img.shields.io/badge/loader-Shroudtopia%200.1.1%20%7C%20ESL%20Loader-3F8579">
+  <a href="LICENSE"><img alt="Non-commercial license" src="https://img.shields.io/badge/license-non--commercial-15211F"></a>
 </p>
 
 > [!NOTE]
-> **This page describes version 2.0.0, which is not released yet.** The offline tests pass and the game was started with
-> it up to the main menu; playing in a world is still open. The newest download is
-> [1.0.0](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases/tag/v1.0.0), for Shroudtopia 0.1.1 only, with
-> [its own README](https://github.com/yourShika/Enshrouded-Minimap-Plus/tree/v1.0.0). The Enshrouded Modloader (0.9.0) has
-> no download yet.
+> **How far 2.0.0 is tested:** played for several hours alone in a world of its own, with ESL Loader. The newest changes to the
+> cave view, in a cellar and in caves without a floor plan, were only checked without the game, and so was the package for
+> Shroudtopia. If the view is wrong, F7 switches it.
 
 ---
 
@@ -83,17 +81,18 @@ Visual C++ 2015-2022 Redistributable (x64)** (most PCs with Steam games have it)
    Your cave paths in `mods\minimap_mod\cave_trails` can stay.
 4. Start the game. The minimap appears at the bottom right once you are in a world.
 
-### With the Enshrouded Modloader
+### With ESL Loader
 
-1. Close Enshrouded and open the launcher of the [Enshrouded Modloader](https://github.com/yourShika/Enshrouded-Modloader).
-2. Choose "Paket installieren" and pick the zip that ends in `-esl.zip`. Do not extract it.
-3. Start the game from the launcher with a profile in which the minimap is on.
+1. Close Enshrouded and open [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) 0.11.0 or later (it was called
+   Enshrouded Modloader before). The first time, press "ESL Loader einrichten" (set up) on the page "Mods".
+2. Drag the zip that ends in `-esl.zip` into the window and press "Installieren" (install). Do not extract it.
+3. Press "Spielen" (play). The minimap is on after it is installed.
 
 Settings and cave paths of a Shroudtopia installation are taken over; the old files stay. Only one minimap runs at a time: [moving
-from Shroudtopia](docs/compatibility.md#moving-from-shroudtopia-to-the-enshrouded-modloader).
+from Shroudtopia](docs/compatibility.md#moving-from-shroudtopia-to-esl-loader).
 
-**Remove it:** delete `mods\minimap_mod`, or choose "Entfernen" in the launcher. With Shroudtopia, copy `cave_trails` first if you
-want to keep your cave paths.
+**Remove it:** with Shroudtopia, delete `mods\minimap_mod`; copy `cave_trails` first if you want to keep your cave paths. In ESL
+Loader, press "…" next to the minimap and then "Entfernen …" (remove).
 
 ## Keys
 
@@ -108,8 +107,8 @@ opposite the N; fast travel, a portal, a respawn or leaving the world goes back 
 
 ## Settings
 
-With Shroudtopia they are in `shroudtopia.json` in the game folder, under `mods` › `minimap_mod`; with the Enshrouded Modloader on
-the settings page of the launcher. Almost everything applies while you play. The ones you may want first:
+With Shroudtopia they are in `shroudtopia.json` in the game folder, under `mods` › `minimap_mod`; in ESL Loader press
+"Einstellungen" (settings) next to the minimap. Almost everything applies while you play. The ones you may want first:
 
 | Setting | Values | Default |
 | --- | --- | --- |
@@ -127,9 +126,9 @@ the settings page of the launcher. Almost everything applies while you play. The
   player's world some parts are not verified and may stay off (smoke, no markers).
 - **Other players and pings are not drawn** on current game builds, although there are settings for them.
 - **After a game update** parts that no longer fit switch themselves off and the game keeps running. The log says why.
-- **The floor plan** comes from game build 27093864. Buildings, water and your own digging are not in it, and overhangs such as
+- **The floor plan** comes from game build 27410447. Buildings, water and your own digging are not in it, and overhangs such as
   giant trees can show up. A cellar can count as a cave: press `F7`.
-- **Back from a cave** takes longer than 2 seconds next to a cave mouth, in gorges and in ruins without a roof. `F7` switches at
+- **Back from a cave** takes longer than 2 seconds next to a cave mouth, under an arch, in gorges and in ruins without a roof. `F7` switches at
   once.
 - **Together with [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** update both to 2.0.0. The menu on
   `F9` is no longer part of the minimap.
@@ -175,13 +174,18 @@ Tests, options and the map of the repository: [docs/building.md](docs/building.m
 
 ## License
 
-The source code is under the [MIT License](LICENSE): Copyright (c) 2024 Miguel Oppermann (the original project) and Copyright (c)
-2026 yourShika and contributors. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Copyright (c) 2026 yourShika, [non-commercial license](LICENSE), from version 2.0.0 on:
+
+- **Allowed:** use, copy and change it for yourself, free of charge.
+- **Only with prior written permission of yourShika:** selling it, paid products or services, work for clients, SaaS and every
+  other commercial use. To ask, open an issue.
+- The original project, Copyright (c) 2024 Miguel Oppermann, the work of Nick Herks and the files in `sdk/` stay under the MIT
+  License, and so does version 1.0.0. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 **Game data.** The files in `assets/` and in the zips that come from the game (map textures, marker icons, the POI table, the shroud
 and height layers, the cave floor plans `embervale_caves.bin`), the Hollow Halls table in `src/rework/cave_halls_table.h` and
 `tools/cavedata/halls_27093864.json` are derived from the game files of *Enshrouded*. They are the property of Keen Games, are
-**not** covered by the MIT license and are included only so that the mod can work with the game and draw the game's own map. They
+**not** covered by these licenses and are included only so that the mod can work with the game and draw the game's own map. They
 will be removed on request of the rights holder.
 
 **An unofficial fan project,** not affiliated with, endorsed by or supported by Keen Games. Enshrouded is a trademark of its owners.

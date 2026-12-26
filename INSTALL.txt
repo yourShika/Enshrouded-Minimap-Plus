@@ -8,9 +8,10 @@ Project page: https://github.com/yourShika/Enshrouded-Minimap-Plus
 Requirements
 ------------
 - Windows 10/11 64-bit, Steam version of Enshrouded. Made for build 27410447;
-  the offline tests pass, the test in the game is still open.
+  the offline tests pass. This version was played with ESL Loader; this package
+  for Shroudtopia is only checked without the game.
 - The Shroudtopia mod loader in the game folder (winmm.dll and shroudtopia.dll
-  next to enshrouded.exe), tested with Shroudtopia 0.1.1. Download:
+  next to enshrouded.exe), version 0.1.1. Download:
   https://github.com/s0t7x/shroudtopia/releases
 - Microsoft Visual C++ 2015-2022 Redistributable (x64), current version
   (most PCs with Steam games already have it).
@@ -88,5 +89,5 @@ you want to keep that one.
 
 Not affiliated with Keen Games. Use at your own risk. The map data files are
 derived from Enshrouded's game files and belong to Keen Games (see
-Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md). Source code: MIT License (see
-Enshrouded-Minimap-Plus-LICENSE.txt).
+Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md). For non-commercial
+use only (see Enshrouded-Minimap-Plus-LICENSE.txt).

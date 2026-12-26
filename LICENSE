@@ -1,22 +1,48 @@
-MIT License
+Enshrouded Minimap Plus License (non-commercial)
 
-Copyright (c) 2024 Miguel Oppermann
-Copyright (c) 2026 yourShika and contributors
+Copyright (c) 2026 yourShika
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This license applies to Enshrouded Minimap Plus from version 2.0.0 on.
+"The software" means its source code, its programs and its documentation, except for the parts
+listed in section 4.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. What you may do
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+You may use, copy and change the software free of charge, for personal purposes or for internal
+purposes that are not commercial. Playing with it, also together with friends and on a server that
+you run without earning money from it, is such a use. Keep this license and the notices of others
+with every copy.
+
+2. What needs permission first
+
+You need the prior written permission of yourShika for every commercial use. That includes:
+
+- selling or reselling the software, or a changed version of it
+- making money with it in any other way, for example with paid access, paid downloads or
+  subscriptions
+- using it in paid products or services, in work for clients, in hosted or SaaS products, or in
+  any other commercial offering
+
+Everything else that this license does not allow, such as publishing copies of your own, needs
+permission as well. What GitHub's terms allow in a public repository, such as a fork on GitHub,
+stays allowed.
+
+Ask yourShika for permission: open an issue at
+https://github.com/yourShika/Enshrouded-Minimap-Plus
+
+3. No warranty
+
+The software is provided "as is", without warranty of any kind, express or implied. As far as the
+law allows, yourShika is not liable for any claim, damage or other liability that comes from the
+software or its use. Your permission ends if you break this license.
+
+4. Parts with other terms
+
+- The original project Enshrouded Minimap, Copyright (c) 2024 Miguel Oppermann, the contributions of
+  Nick Herks and the interface headers of Shroudtopia stay under the MIT License. The notices are in
+  `THIRD-PARTY-NOTICES.md`.
+- Data that comes from Enshrouded belongs to Keen Games.
+- The files in `sdk/` are under the MIT License (`sdk/LICENSE.txt`), so that everybody can make mods
+  for ESL Loader with them.
+- Version 1.0.0 and every other state of this project that was published under the MIT License
+  before stays available under that license.

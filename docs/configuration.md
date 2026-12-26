@@ -36,9 +36,9 @@
 The file holds the settings of your other mods, too: change only the block of the minimap. `mods\minimap_mod\mod.json` lists
 all defaults under `shroudtopia` › `default`.
 
-**Enshrouded Modloader.** On the settings page of the launcher (labels in German). They are kept per profile in
+**ESL Loader.** Press "Einstellungen" (settings) next to the minimap (labels in German). They are kept per profile in
 `esl\config\<profile>\minimap_mod\settings.json`, as one object without the `mods` and `minimap_mod` around it. `active` and
-`legacy_render_hooks` are not on that page: a mod is turned on and off in the profile.
+`legacy_render_hooks` are not on that page: you turn a mod on and off with the switch next to it.
 
 **For both:** the mod reads the file again every second, so changes apply while you play. Only `live_hooks` needs a restart of the
 game, and `cave_world_profiles` counts from the next time you enter a world. A setting you leave out has its default. The mod
@@ -116,7 +116,7 @@ The cave map needs `map_style: "pergament"`.
 <p align="center"><sub>Drawn by the mod's own renderer outside the game, version 1.0.0 (only your own level).</sub></p>
 
 **Where the paths are:** `mods\minimap_mod\cave_trails\<world>.bin` with Shroudtopia, `esl\data\minimap_mod\cave_trails\<world>.bin`
-with the Enshrouded Modloader. To reset the cave map of a world, close the game and delete its file. Do not rename the files: each
+with ESL Loader. To reset the cave map of a world, close the game and delete its file. Do not rename the files: each
 one belongs to its name.
 
 ## Classic look

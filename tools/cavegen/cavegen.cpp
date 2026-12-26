@@ -1,5 +1,5 @@
 #define _CRT_SECURE_NO_WARNINGS
-// cavegen.cpp - offline cave floor-plan generator for Enshrouded (game build 27093864).
+// cavegen.cpp - offline cave floor-plan generator for Enshrouded (game build 27410447).
 //
 // Reads the user's own local game files READ-ONLY:
 //   enshrouded.kfc (KFC4 directory), enshrouded_NNN.dat (raw content), and the zstd-decompressed
@@ -11,7 +11,7 @@
 //
 // Modes:
 //   cavegen verify  <kfcDir> <gameDir> <resCacheDir> <tilesDir> <out.txt>
-//   cavegen gen     <kfcDir> <gameDir> <resCacheDir> <height.u16> <out.bin> [--threads N] [--tiles a,b,..|--rect tx0,tz0,tx1,tz1] [--minutes M]
+//   cavegen gen     <kfcDir> <gameDir> <resCacheDir> <height.u16> <out.bin> [--threads N] [--tiles a,b,..|--rect tx0,tz0,tx1,tz1] [--minutes M] [--places]
 //   cavegen report  <in.bin> <height.u16> <pois.tsv> <log_positions.txt> <pngDir> [--fill-bench]
 //   cavegen guardtest <scratchDir>   (the output guard; writes only <scratchDir>\cavegen_guardtest)
 //
@@ -738,6 +738,7 @@ namespace Rule
     constexpr int kCeilMax = 384;       // ceiling at most 192 m above the floor (night-temple cavern: 101 m)
     constexpr u32 kHallMinArea = 50;    // m2: hall-only components smaller than this are dropped
     constexpr double kHallMaxEdge = 0.7; // hall-only components with more edge cells than this are slivers
+    constexpr int kDropMinHead = 7;     // 3.5 m mean headroom: what else a cave behind a drop needs to be kept
     constexpr int kReach = 8;           // 4 m: step for the reachability graph (drops / small climbs), 8-neighbour
     constexpr int kMerge = 3;           // 1.5 m (0.5 m units): merge / step connectivity
     constexpr int kMinArea = 4;         // connected cells per floor band (drop < 4 m2)
@@ -747,17 +748,28 @@ namespace Rule
     constexpr int kMaxFloors = 64;
     constexpr int kMaxWalls = 6;
     constexpr double kBelowTerrain = 1.0;  // m below the lenient (3x3 max) heightmap surface
+    // "Inside" (MarkInside): how far a floor is from the open sky, walked over floors.
+    constexpr int kLowCeil = 24;        // 12 m: a higher roof at the height of the terrain is open land (a tree, an arch)
+    constexpr u32 kDoorway = 4 * 5;     // 4 m from the open (fifths of a metre): the inside starts here ...
+    constexpr u32 kDeepInside = 10 * 5; // ... in a place that reaches at least 10 m from the open
+    constexpr u32 kInsideMinArea = 200; // m2 below the terrain in such a place; less is a house on uneven ground
 }
 
 // ------------------------------------------------------------------ generator
 
 constexpr int kPad = 4;                 // cells (one 4 m block) of margin around a tile
 constexpr int kReg = 128 + 2 * kPad;    // 136
+constexpr u32 kTall = 0x40000000u;      // TileOut::walk: under a high roof at the height of the terrain
+constexpr u32 kWalkKey = 0x3FFF1FFFu;   // its cell and height
 
-struct Cand { u16 h; u16 flags; };      // flags: 1 keep, 2 hall, 4 no ceiling
+struct Cand { u16 h; u16 flags; u16 top; };   // flags: 1 keep, 2 hall, 4 no ceiling; top: the ceiling's height
 struct TileOut
 {
     std::vector<u32> entries;           // (lz*128+lx) << 16 | yk, sorted
+    std::vector<u16> tops;              // the ceilings of the entries, until ReachFilter
+    // For MarkInside, cell << 16 | h | flags, sorted by cell and height: the floors above plus the covered
+    // floors that are not below the terrain (0x2000). 0x4000: edge, 0x8000: next to the open sky, kTall.
+    std::vector<u32> walk;
     u64 exits = 0, cand = 0, kept = 0, noise = 0, overflow = 0, walls = 0, terrainRejected = 0, hallNoCeil = 0, bricksNotOk = 0, decodeErr = 0;
     u32 maxA = 0, maxFloors = 0;
     bool done = false;
@@ -781,9 +793,18 @@ struct Worker
     std::vector<Cand> cand;
     std::vector<u32> oStart;    // open (no ceiling) floors per region cell
     std::vector<u16> open;
+    std::vector<u32> aStart, uStart;    // per region cell: covered floors not below the terrain; the open
+    std::vector<u16> above, outside;
     BlockDec bd;
     int W = 0;
 };
+
+// Can a player get from one floor to the other one in the neighbouring cell? By a step of up to 4 m, or
+// by falling (climbing, gliding) into the lower one's shaft: its air reaches 2 m above the higher floor.
+static inline bool Joined(int h1, int top1, int h2, int top2)
+{
+    return std::abs(h1 - h2) <= Rule::kReach || (h1 < h2 ? h2 + Rule::kHeadroom <= top1 : h1 + Rule::kHeadroom <= top2);
+}
 
 // Solid: material != 0 and density >= 128; materials >= 0x80 (built voxels, e.g. temple floors with
 // density 119 that the player stands on) are solid whenever density != 0.
@@ -913,6 +934,10 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
     wk.cand.clear();
     wk.oStart.assign((size_t)kReg * kReg + 1, 0);
     wk.open.clear();
+    wk.aStart.assign((size_t)kReg * kReg + 1, 0);
+    wk.above.clear();
+    wk.uStart.assign((size_t)kReg * kReg + 1, 0);
+    wk.outside.clear();
     const double ox = (double)tx * 128 - kPad, oz = (double)tz * 128 - kPad;   // world coords of region cell 0
     const bool hallTile = NearHallXZ(ox - 1, oz - 1, ox + kReg + 1, oz + kReg + 1);
     for (int pz = 0; pz < kReg; ++pz)
@@ -921,6 +946,8 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
             const size_t ci = (size_t)pz * kReg + px;
             wk.cStart[ci] = (u32)wk.cand.size();
             wk.oStart[ci] = (u32)wk.open.size();
+            wk.aStart[ci] = (u32)wk.above.size();
+            wk.uStart[ci] = (u32)wk.outside.size();
             const u64* s = &wk.cells[ci * W];
             const double wx = ox + px, wz = oz + pz;
             if (wx < 0 || wz < 0 || wx >= 10240 || wz >= 10240) continue;
@@ -951,8 +978,14 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
                         if (fy < terr - Rule::kBelowTerrain) accept = true;
                         else if (px >= kPad && px < kPad + 128 && pz >= kPad && pz < kPad + 128) ++to.terrainRejected;
                     }
-                    if (accept && a0 < 8192) wk.cand.push_back({ (u16)a0, fl });
+                    if (accept && a0 < 8192) wk.cand.push_back({ (u16)a0, fl, (u16)std::min(c, 0xFFFF) });
                     else if (!accept && hall < 0 && a0 < 8192) wk.open.push_back((u16)a0);   // open sky / terrain-rejected
+                    if (hall < 0 && a0 < 8192)
+                    {
+                        if (!ceil) wk.outside.push_back((u16)a0);
+                        else if (!accept || (head > Rule::kLowCeil && fy >= g.hm->Texel((int)std::floor(wx / 8.0), (int)std::floor((10240.0 - wz - 0.5) / 8.0)) - 1.0))
+                            wk.above.push_back((u16)(a0 | (accept ? 0x4000 : 0) | (head > Rule::kLowCeil ? 0x8000 : 0)));
+                    }
                 }
                 if (c < 0) break;
                 pos = c;
@@ -960,6 +993,8 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
         }
     wk.cStart[(size_t)kReg * kReg] = (u32)wk.cand.size();
     wk.oStart[(size_t)kReg * kReg] = (u32)wk.open.size();
+    wk.aStart[(size_t)kReg * kReg] = (u32)wk.above.size();
+    wk.uStart[(size_t)kReg * kReg] = (u32)wk.outside.size();
     // pass 3: noise filter (connected area >= 4 cells, 4-neighbour, step <= 1.5 m), bounded BFS
     auto candRange = [&](int px, int pz, u32& b, u32& e) {
         size_t ci = (size_t)pz * kReg + px;
@@ -1002,7 +1037,19 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
     // pass 4: kept floors (capped) of the tile's own cells, with edge (rock wall next to it) and exit marks
     std::vector<u32>& ent = to.entries;
     ent.clear();
-    u16 fl[256];
+    to.tops.clear();
+    to.walk.clear();
+    auto nextToOpen = [&](int px, int pz, int h) {
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const size_t ci = (size_t)(pz + dz) * kReg + (px + dx);
+                for (u32 q = wk.uStart[ci]; q < wk.uStart[ci + 1]; ++q)
+                    if (std::abs((int)wk.outside[q] - h) <= Rule::kReach) return true;
+            }
+        return false;
+    };
+    Cand fl[256];
     for (int lz = 0; lz < 128; ++lz)
         for (int lx = 0; lx < 128; ++lx)
         {
@@ -1013,14 +1060,14 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
             for (u32 k = b; k < e; ++k)
             {
                 ++to.cand;
-                if (wk.cand[k].flags & 1) { if (nf < 256) fl[nf++] = wk.cand[k].h; else ++to.overflow; }
+                if (wk.cand[k].flags & 1) { if (nf < 256) fl[nf++] = wk.cand[k]; else ++to.overflow; }
                 else ++to.noise;
             }
-            std::sort(fl, fl + nf);
+            std::sort(fl, fl + nf, [](const Cand& a, const Cand& b2) { return a.h < b2.h; });
             int nk = 0;
             for (int t = 0; t < nf; ++t)
             {
-                if (nk > 0 && fl[t] - fl[nk - 1] <= Rule::kMerge) continue;   // merge (never happens with 2 m headroom)
+                if (nk > 0 && fl[t].h - fl[nk - 1].h <= Rule::kMerge) continue;   // merge (never happens with 2 m headroom)
                 fl[nk++] = fl[t];
             }
             if (nk > Rule::kMaxFloors) { to.overflow += nk - Rule::kMaxFloors; nk = Rule::kMaxFloors; }
@@ -1029,16 +1076,16 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
             const u32 cell = (u32)(lz * 128 + lx) << 16;
             for (int t = 0; t < nk; ++t)
             {
-                const int h = fl[t];
+                const int h = fl[t].h, top = fl[t].top;
                 bool exit = false, edge = false;
                 for (int dz = -1; dz <= 1; ++dz)
                     for (int dx = -1; dx <= 1; ++dx)
                     {
                         if (!dx && !dz) continue;
                         const size_t ci = (size_t)(pz + dz) * kReg + (px + dx);
-                        // exit: an open (no ceiling) floor next to it within 4 m
+                        // exit: an open (no ceiling) floor next to it, a step or a drop away
                         for (u32 q = wk.oStart[ci]; q < wk.oStart[ci + 1] && !exit; ++q)
-                            if (std::abs((int)wk.open[q] - h) <= Rule::kReach) exit = true;
+                            if (Joined(h, top, wk.open[q], 0)) exit = true;
                         // edge: the neighbour is rock within 2 m above h and has no kept floor near h
                         if (!edge)
                         {
@@ -1051,14 +1098,38 @@ static void ProcessTile(Gen& g, u32 tx, u32 tz, Worker& wk)
                 if (exit) ++to.exits;
                 if (edge) ++to.walls;
                 ent.push_back(cell | (u32)h | 0x2000u | (edge ? 0x4000u : 0u) | (exit ? 0x8000u : 0u));
+                to.tops.push_back((u16)top);
+                bool tall = false;
+                for (u32 q = wk.aStart[(size_t)pz * kReg + px]; q < wk.aStart[(size_t)pz * kReg + px + 1]; ++q)
+                    tall |= wk.above[q] == (h | 0xC000);
+                to.walk.push_back(cell | (u32)h | (nextToOpen(px, pz, h) ? 0x8000u : 0u) | (tall ? kTall : 0u));
+            }
+            for (u32 k = wk.aStart[(size_t)pz * kReg + px]; k < wk.aStart[(size_t)pz * kReg + px + 1]; ++k)
+            {
+                if (wk.above[k] & 0x4000) continue;   // in the plan already
+                const int h = wk.above[k] & 0x1FFF;
+                bool edge = false;
+                for (int dz = -1; dz <= 1 && !edge; ++dz)
+                    for (int dx = -1; dx <= 1 && !edge; ++dx)
+                    {
+                        const size_t ci = (size_t)(pz + dz) * kReg + (px + dx);
+                        bool cont = false;
+                        for (u32 q = wk.cStart[ci]; q < wk.cStart[ci + 1]; ++q)
+                            cont |= (wk.cand[q].flags & 1) && std::abs((int)wk.cand[q].h - h) <= Rule::kMerge;
+                        for (u32 q = wk.aStart[ci]; q < wk.aStart[ci + 1]; ++q)
+                            cont |= std::abs((int)(wk.above[q] & 0x1FFF) - h) <= Rule::kMerge;
+                        edge = !cont && AnySolid(&wk.cells[ci * W], W, h, h + Rule::kHeadroom);
+                    }
+                to.walk.push_back(cell | (u32)h | 0x2000u | (edge ? 0x4000u : 0u) | (nextToOpen(px, pz, h) ? 0x8000u : 0u) | (wk.above[k] & 0x8000 ? kTall : 0u));
             }
         }
-    std::sort(ent.begin(), ent.end());
+    // ent is in the order of cell and height
+    std::sort(to.walk.begin(), to.walk.end(), [](u32 a, u32 b) { return (a & kWalkKey) < (b & kWalkKey); });
     to.done = true;
 }
 
 // ------------------------------------------------------------------ reachability filter (global)
-// Floors are joined over 8-neighbours with |dh| <= 4 m. A component is kept when it holds an exit mark
+// Floors are joined over 8-neighbours by steps of up to 4 m and by drops (Joined). A component is kept when it holds an exit mark
 // (open floor next to it) or a floor inside a hall box (halls are entered by teleport). Sealed voids
 // inside the terrain (thin layered gaps under whole valleys) have neither and are dropped. Walls are
 // kept only next to a kept floor (|dh| <= 1.5 m).
@@ -1071,14 +1142,16 @@ struct UF2
 
 struct ReachStats { u64 floorsIn = 0, floorsKept = 0, compsKept = 0, compsDropped = 0, wallsIn = 0, wallsKept = 0, hallComps = 0, exitComps = 0, hallSlivers = 0; };
 
+static bool g_listParts = false;
 static void ReachFilter(std::vector<TileOut>& out, ReachStats& rs)
 {
     std::vector<u64> base(6401, 0);
     for (u32 i = 0; i < 6400; ++i) base[i + 1] = base[i] + out[i].entries.size();
     const u64 N = base[6400];
-    UF2 uf;
+    UF2 uf, steps;                      // joined by steps and drops; by steps only
     uf.p.resize((size_t)N);
     for (u64 i = 0; i < N; ++i) uf.p[(size_t)i] = (u32)i;
+    steps.p = uf.p;
     auto range = [&](i32 x, i32 z, u32& ti, size_t& b, size_t& e) {
         b = e = 0; ti = 0;
         if (x < 0 || z < 0 || x >= 10240 || z >= 10240) return;
@@ -1105,37 +1178,50 @@ static void ReachFilter(std::vector<TileOut>& out, ReachStats& rs)
                 range(x + dx[d], z + dz[d], tj, b, e);
                 const auto& w = out[tj].entries;
                 for (size_t q = b; q < e; ++q)
-                    if (isFloor(w[q]) && std::abs((int)(w[q] & 0x1FFF) - h) <= Rule::kReach) uf.Union((u32)(base[ti] + k), (u32)(base[tj] + q));
+                {
+                    const int h2 = (int)(w[q] & 0x1FFF);
+                    if (!isFloor(w[q]) || !Joined(h, out[ti].tops[k], h2, out[tj].tops[q])) continue;
+                    uf.Union((u32)(base[ti] + k), (u32)(base[tj] + q));
+                    if (std::abs(h2 - h) <= Rule::kReach) steps.Union((u32)(base[ti] + k), (u32)(base[tj] + q));
+                }
             }
         }
     }
-    std::vector<u8> flag((size_t)N, 0);   // per root: 1 exit, 2 hall, 4 seen
-    std::vector<u32> area((size_t)N, 0), edges((size_t)N, 0);
-    for (u32 ti = 0; ti < 6400; ++ti)
+    // Parts are joined by steps alone. Without an exit of its own a part is kept when it is a real room of a
+    // hall, or a real cave behind a drop: thin cracks (nearly every cell is an edge cell), tiny pockets and
+    // low gaps in the rock are dropped.
+    struct Part
     {
-        const auto& v = out[ti].entries;
-        for (size_t k = 0; k < v.size(); ++k)
+        u32 area = 0, edges = 0, at = 0;
+        u64 head = 0;
+        bool exit = false, hall = false;
+        bool Room() const { return area >= Rule::kHallMinArea && edges <= Rule::kHallMaxEdge * area; }
+        bool Kept() const { return exit || (Room() && (hall || head >= (u64)Rule::kDropMinHead * area)); }
+    };
+    std::vector<Part> parts((size_t)N);
+    for (u32 ti = 0; ti < 6400; ++ti)
+        for (size_t k = 0; k < out[ti].entries.size(); ++k)
         {
-            if (!isFloor(v[k])) continue;
-            u32 cell = v[k] >> 16;
-            double x = (double)((ti % 80) * 128 + cell % 128), z = (double)((ti / 80) * 128 + cell / 128);
-            u8 f = 4;
-            if (v[k] & 0x8000u) f |= 1;
-            if (x < 2700 && z > 7900 && HallAt(x + 0.5, (v[k] & 0x1FFF) * 0.5, z + 0.5) >= 0) f |= 2;
-            const u32 root = uf.Find((u32)(base[ti] + k));
-            flag[root] |= f;
-            ++area[root];
-            if (v[k] & 0x4000u) ++edges[root];
+            const u32 v = out[ti].entries[k], cell = v >> 16;
+            const int h = v & 0x1FFF;
+            const u32 x = (ti % 80) * 128 + cell % 128, z = (ti / 80) * 128 + cell / 128;
+            Part& p = parts[steps.Find((u32)(base[ti] + k))];
+            ++p.area;
+            p.edges += (v & 0x4000u) != 0;
+            p.head += out[ti].tops[k] - h;
+            p.at = z * 10240 + x;
+            p.exit |= (v & 0x8000u) != 0;
+            p.hall |= x < 2700 && z > 7900 && HallAt(x + 0.5, h * 0.5, z + 0.5) >= 0;
         }
-    }
-    // hall-only components (no exit): keep real rooms, drop slivers (thin cracks in the hall rock:
-    // nearly every cell is an edge cell) and tiny pockets
+    std::vector<u8> flag((size_t)N, 0);   // per root of uf: 1 exit, 2 a room of a hall, 4 seen
     for (u64 i = 0; i < N; ++i)
-        if ((flag[(size_t)i] & 7) == (2 | 4))
-        {
-            const double ef = area[(size_t)i] ? (double)edges[(size_t)i] / area[(size_t)i] : 1.0;
-            if (area[(size_t)i] < Rule::kHallMinArea || ef > Rule::kHallMaxEdge) { flag[(size_t)i] &= ~2; ++rs.hallSlivers; }
-        }
+    {
+        const Part& p = parts[(size_t)i];
+        if (p.area == 0) continue;        // not a root of steps
+        u8& f = flag[uf.Find((u32)i)];
+        f |= 4 | (p.exit ? 1 : 0) | (p.hall && p.Room() ? 2 : 0);
+        rs.hallSlivers += p.hall && !p.exit && !p.Room();
+    }
     for (u64 i = 0; i < N; ++i)
         if (flag[(size_t)i] & 4)
         {
@@ -1143,6 +1229,9 @@ static void ReachFilter(std::vector<TileOut>& out, ReachStats& rs)
             if (flag[(size_t)i] & 2) ++rs.hallComps;
             else if (flag[(size_t)i] & 1) ++rs.exitComps;
         }
+    if (g_listParts)
+        for (const Part& p : parts)
+            if (!p.exit && p.area >= 300) std::printf("part %u m2 edge %.2f head %.1f %s at %u/%u\n", p.area, (double)p.edges / p.area, 0.5 * p.head / p.area, p.Kept() ? "kept" : "dropped", p.at % 10240, p.at / 10240);
     // keep reachable floors; strip the exit mark
     for (u32 ti = 0; ti < 6400; ++ti)
     {
@@ -1152,7 +1241,8 @@ static void ReachFilter(std::vector<TileOut>& out, ReachStats& rs)
         for (size_t k = 0; k < v.size(); ++k)
         {
             ++rs.floorsIn;
-            if (flag[uf.Find((u32)(base[ti] + k))] & 3)
+            const u32 i = (u32)(base[ti] + k);
+            if ((flag[uf.Find(i)] & 3) && parts[steps.Find(i)].Kept())
             {
                 res.push_back(v[k] & ~0x8000u);
                 ++rs.floorsKept;
@@ -1162,6 +1252,143 @@ static void ReachFilter(std::vector<TileOut>& out, ReachStats& rs)
         }
         std::sort(res.begin(), res.end());
         out[ti].entries.swap(res);
+        std::vector<u16>().swap(out[ti].tops);
+    }
+}
+
+// ------------------------------------------------------------------ inside (global, after ReachFilter)
+// A cellar in a slope lies as high as the terrain around it, so its height alone does not tell it from
+// open land. What does is the way out: a place is "inside" when it is at least 4 m from the open (walked
+// over covered floors, 8-neighbours with |dh| <= 4 m) and part of a place that reaches 10 m or more from
+// it and has at least 200 m2 below the terrain. Its floors get mark 0x8000; those that are not below the
+// terrain (the upper rooms of the cellar) join the plan.
+struct InsideStats { u64 marked = 0, added = 0, places = 0, houses = 0; };
+
+static void MarkInside(std::vector<TileOut>& out, InsideStats& is, bool list)
+{
+    std::vector<u64> base(6401, 0);
+    for (u32 i = 0; i < 6400; ++i)
+    {
+        // without the floors that ReachFilter dropped
+        std::vector<u32> kept;
+        kept.reserve(out[i].entries.size());
+        for (u32 e : out[i].entries) kept.push_back(e & kWalkKey);
+        std::sort(kept.begin(), kept.end());
+        auto& w = out[i].walk;
+        w.erase(std::remove_if(w.begin(), w.end(), [&](u32 v) { return !(v & 0x2000u) && !std::binary_search(kept.begin(), kept.end(), v & kWalkKey); }), w.end());
+        base[i + 1] = base[i] + w.size();
+    }
+    const size_t N = (size_t)base[6400];
+    std::vector<u16> tileOf(N);
+    for (u32 i = 0; i < 6400; ++i) std::fill(tileOf.begin() + (size_t)base[i], tileOf.begin() + (size_t)base[i + 1], (u16)i);
+    auto node = [&](size_t i) { return out[tileOf[i]].walk[i - (size_t)base[tileOf[i]]]; };
+    auto place = [&](size_t i, i32& x, i32& z) {
+        const u32 cell = (node(i) & kWalkKey) >> 16, t = tileOf[i];
+        x = (i32)((t % 80) * 128 + cell % 128); z = (i32)((t / 80) * 128 + cell / 128);
+    };
+    auto neighbours = [&](size_t i, auto&& f) {
+        i32 x, z;
+        place(i, x, z);
+        const int h = node(i) & 0x1FFF;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const i32 nx = x + dx, nz = z + dz;
+                if ((!dx && !dz) || nx < 0 || nz < 0 || nx >= 10240 || nz >= 10240) continue;
+                const u32 t = (u32)(nz / 128) * 80 + (u32)(nx / 128), cell = (u32)((nz % 128) * 128 + nx % 128);
+                const auto& w = out[t].walk;
+                for (auto it = std::lower_bound(w.begin(), w.end(), cell, [](u32 a, u32 c) { return ((a & kWalkKey) >> 16) < c; }); it != w.end() && ((*it & kWalkKey) >> 16) == cell; ++it)
+                    if (std::abs((int)(*it & 0x1FFF) - h) <= Rule::kReach) f((size_t)base[t] + (size_t)(it - w.begin()), dx && dz ? 7u : 5u);
+            }
+    };
+    std::vector<u8> seen(N, 0);
+    std::vector<u32> part;
+    // The way to the open in fifths of a metre, not told apart beyond kDeepInside; 0xFF: no way.
+    std::vector<u8> dist(N);
+    const auto measure = [&](auto&& isOpen) {
+        std::fill(dist.begin(), dist.end(), (u8)0xFF);
+        std::vector<std::vector<u32>> bucket(Rule::kDeepInside + 1);
+        for (size_t i = 0; i < N; ++i)
+            if ((node(i) & 0x8000u) || isOpen(i)) { dist[i] = 0; bucket[0].push_back((u32)i); }
+        for (u32 d = 0; d <= Rule::kDeepInside; ++d)
+            for (size_t q = 0; q < bucket[d].size(); ++q)
+            {
+                const u32 i = bucket[d][q];
+                if (dist[i] != d) continue;
+                neighbours(i, [&](size_t j, u32 step) {
+                    const u32 nd = std::min(d + step, Rule::kDeepInside);
+                    if (nd < dist[j]) { dist[j] = (u8)nd; bucket[nd].push_back((u32)j); }
+                });
+            }
+    };
+    // Spreads part over the neighbours that f accepts.
+    const auto spread = [&](auto&& f) {
+        for (size_t q = 0; q < part.size(); ++q)
+            neighbours(part[q], [&](size_t j, u32) { if (!seen[j] && f(j)) { seen[j] = 1; part.push_back((u32)j); } });
+    };
+
+    // 1. The marks. Every floor under a high roof counts as open here: a tree, an arch, a bridge.
+    measure([&](size_t i) { return (node(i) & kTall) != 0; });
+    const auto farIn = [&](size_t k) { return dist[k] >= Rule::kDoorway; };
+    std::vector<u32> marked;
+    for (size_t i = 0; i < N; ++i)
+    {
+        if (seen[i] || !farIn(i)) continue;
+        part.assign(1, (u32)i);
+        seen[i] = 1;
+        spread(farIn);
+        u32 deep = 0, below = 0;
+        for (u32 k : part)
+        {
+            deep += dist[k] >= Rule::kDeepInside;
+            below += !(node(k) & 0x2000u);
+        }
+        if (!deep) continue;
+        i32 x, z;
+        place(i, x, z);
+        if (list && part.size() - below >= 20)
+            std::printf("place %d/%.1f/%d below %u above %u deep %u\n", x, (node(i) & 0x1FFF) * 0.5, z, below, (u32)part.size() - below, deep);
+        if (below < Rule::kInsideMinArea) { ++is.houses; continue; }
+        ++is.places;
+        marked.insert(marked.end(), part.begin(), part.end());
+    }
+    is.marked = marked.size();
+
+    // 2. The rest of such a building joins the plan without a mark: the high hall in the middle of a tower. A
+    // high roof is open here only where the ground under it borders on the open sky.
+    std::fill(seen.begin(), seen.end(), (u8)0);
+    std::vector<bool> open(N, false);
+    for (size_t i = 0; i < N; ++i)
+    {
+        if (seen[i] || !(node(i) & kTall)) continue;
+        part.assign(1, (u32)i);
+        seen[i] = 1;
+        spread([&](size_t j) { return (node(j) & kTall) != 0; });
+        if (std::any_of(part.begin(), part.end(), [&](u32 k) { return (node(k) & 0x8000u) != 0; }))
+            for (u32 k : part) open[k] = true;
+    }
+    measure([&](size_t i) { return (bool)open[i]; });
+    std::fill(seen.begin(), seen.end(), (u8)0);
+    for (u32 k : marked) seen[k] = 1;
+    part = marked;
+    spread(farIn);
+    for (size_t q = 0; q < part.size(); ++q)
+    {
+        const u32 k = part[q], v = node(k);
+        const bool mark = q < marked.size();
+        if (v & 0x2000u) { out[tileOf[k]].entries.push_back((v & (kWalkKey | 0x6000u)) | (mark ? 0x8000u : 0u)); ++is.added; }
+        else if (mark) seen[k] = 2;
+    }
+    for (u32 t = 0; t < 6400; ++t)
+    {
+        const auto& w = out[t].walk;
+        auto& ent = out[t].entries;
+        for (u32& e : ent)
+        {
+            const auto it = std::lower_bound(w.begin(), w.end(), e & kWalkKey, [](u32 a, u32 b) { return (a & kWalkKey) < b; });
+            if (seen[(size_t)base[t] + (size_t)(it - w.begin())] == 2) e |= 0x8000u;
+        }
+        std::sort(ent.begin(), ent.end());
     }
 }
 
@@ -1174,9 +1401,9 @@ static void BuildFile(const std::vector<TileOut>& out, u32 dataVersion, Built& b
     const u32 CPA = 320;
     std::vector<u8>& f = bo.file;
     f.assign(64 + 4ull * CPA * CPA, 0);
-    struct Cell { u16 h; u8 edge; };
+    struct Cell { u16 h; u8 edge; bool inside; };
     std::vector<std::vector<Cell>> cells(32);
-    struct Str { u32 x0; std::vector<u16> h; std::vector<u8> e; bool used; };
+    struct Str { u32 x0; std::vector<u16> h; std::vector<u8> e; bool inside; bool used; };
     u32 chunkCount = 0, strandCount = 0, floorCount = 0;
     std::vector<u8> data;
     std::vector<Str> open, next, done;
@@ -1199,7 +1426,7 @@ static void BuildFile(const std::vector<TileOut>& out, u32 dataVersion, Built& b
                 {
                     u32 cell = *it >> 16;
                     if (cell >= lz * 128 + lx0 + 32) break;
-                    cells[cell - (lz * 128 + lx0)].push_back({ (u16)(*it & 0x1FFF), (u8)((*it >> 14) & 1) });
+                    cells[cell - (lz * 128 + lx0)].push_back({ (u16)(*it & 0x1FFF), (u8)((*it >> 14) & 1), (*it & 0x8000u) != 0 });
                 }
                 for (auto& v : cells) std::sort(v.begin(), v.end(), [](const Cell& a, const Cell& b) { return a.h < b.h; });
                 // greedy strands: extend the open strand with the closest height (|dh| <= 7 units)
@@ -1214,7 +1441,7 @@ static void BuildFile(const std::vector<TileOut>& out, u32 dataVersion, Built& b
                             int best = -1, bd = 1 << 30;
                             for (size_t k = 0; k < open.size(); ++k)
                             {
-                                if (open[k].used) continue;
+                                if (open[k].used || open[k].inside != c.inside) continue;
                                 int d = std::abs((int)open[k].h.back() - (int)c.h);
                                 if (d <= 7 && d < bd) { bd = d; best = (int)k; }
                             }
@@ -1227,7 +1454,7 @@ static void BuildFile(const std::vector<TileOut>& out, u32 dataVersion, Built& b
                                 next.push_back(std::move(s2));
                                 open[best].h.clear();
                             }
-                            else next.push_back({ x, { c.h }, { c.edge }, false });
+                            else next.push_back({ x, { c.h }, { c.edge }, c.inside, false });
                         }
                     for (auto& o : open) if (!o.used && !o.h.empty()) done.push_back(std::move(o));
                     open.swap(next);
@@ -1238,7 +1465,7 @@ static void BuildFile(const std::vector<TileOut>& out, u32 dataVersion, Built& b
                     const u32 len = (u32)s2.h.size();
                     bool anyEdge = false;
                     for (u8 e : s2.e) anyEdge |= e != 0;
-                    data.push_back((u8)(s2.x0 | (anyEdge ? 32 : 0)));
+                    data.push_back((u8)(s2.x0 | (anyEdge ? 32 : 0) | (s2.inside ? 64 : 0)));
                     data.push_back((u8)len);
                     const u16 hk = (u16)(s2.h[0] | 0x2000);
                     data.push_back((u8)hk); data.push_back((u8)(hk >> 8));
@@ -1300,9 +1527,9 @@ static void LoadEntries(const EmCave::Reader& rd, std::vector<std::vector<u32>>&
             if (!c) continue;
             std::vector<u32>& t = tiles[(cz / 4) * 80 + cx / 4];
             for (u32 r = 0; r < 32; ++r)
-                EmCave::Reader::ForRow(c, r, [&](u32 x, u32 h, bool edge) {
+                EmCave::Reader::ForRow(c, r, [&](u32 x, u32 h, bool edge, bool inside) {
                     u32 lx = (u32)(cx % 4) * 32 + x, lz = (u32)(cz % 4) * 32 + r;
-                    t.push_back(((lz * 128 + lx) << 16) | h | 0x2000u | (edge ? 0x4000u : 0u));
+                    t.push_back(((lz * 128 + lx) << 16) | h | 0x2000u | (edge ? 0x4000u : 0u) | (inside ? 0x8000u : 0u));
                 });
         }
     for (auto& t : tiles) std::sort(t.begin(), t.end());
@@ -1311,7 +1538,7 @@ static void LoadEntries(const EmCave::Reader& rd, std::vector<std::vector<u32>>&
 // ------------------------------------------------------------------ gen mode
 
 static int RunGen(const std::wstring& kfcDir, const std::wstring& game, const std::wstring& resDir, const std::wstring& heightPath, const std::wstring& outPath,
-                  int threads, std::vector<u32> only, double minutes)
+                  int threads, std::vector<u32> only, double minutes, bool listPlaces)
 {
     const double t0 = Now();
     AssertWritable(outPath);
@@ -1390,12 +1617,20 @@ static int RunGen(const std::wstring& kfcDir, const std::wstring& game, const st
     }
     const double tGen = Now() - t0;
     ReachStats rs;
+    g_listParts = listPlaces;
     {
         double tr = Now();
         ReachFilter(g.out, rs);
         std::printf("reachability: floors %llu -> %llu | components kept %llu (exit %llu, hall %llu), dropped %llu (sealed; hall slivers %llu) | edge floors %llu -> %llu | %.1f s\n",
                     (unsigned long long)rs.floorsIn, (unsigned long long)rs.floorsKept, (unsigned long long)rs.compsKept, (unsigned long long)rs.exitComps,
                     (unsigned long long)rs.hallComps, (unsigned long long)rs.compsDropped, (unsigned long long)rs.hallSlivers, (unsigned long long)rs.wallsIn, (unsigned long long)rs.wallsKept, Now() - tr);
+    }
+    {
+        double tr = Now();
+        InsideStats is;
+        MarkInside(g.out, is, listPlaces);
+        std::printf("inside: %llu floors in %llu places, %llu of them not below the terrain (added) | left out: %llu houses | %.1f s\n",
+                    (unsigned long long)is.marked, (unsigned long long)is.places, (unsigned long long)is.added, (unsigned long long)is.houses, Now() - tr);
     }
     // totals
     TileOut tot;
@@ -2077,12 +2312,13 @@ int wmain(int argc, wchar_t** argv)
         if (mode == L"verify" && argc >= 7) return RunVerify(argv[2], argv[3], argv[4], argv[5], argv[6]);
         if (mode == L"gen" && argc >= 7)
         {
-            int threads = 4; double minutes = 0;
+            int threads = 4; double minutes = 0; bool listPlaces = false;
             std::vector<u32> only;
             for (int i = 7; i < argc; ++i)
             {
                 std::wstring a = argv[i];
                 if (a == L"--threads" && i + 1 < argc) threads = std::max(1, _wtoi(argv[++i]));
+                else if (a == L"--places") listPlaces = true;
                 else if (a == L"--minutes" && i + 1 < argc) minutes = _wtof(argv[++i]);
                 else if (a == L"--tiles" && i + 1 < argc)
                 {
@@ -2097,7 +2333,7 @@ int wmain(int argc, wchar_t** argv)
                     for (int z = r[1]; z <= r[3]; ++z) for (int x = r[0]; x <= r[2]; ++x) only.push_back((u32)(z * 80 + x));
                 }
             }
-            return RunGen(argv[2], argv[3], argv[4], argv[5], argv[6], threads, only, minutes);
+            return RunGen(argv[2], argv[3], argv[4], argv[5], argv[6], threads, only, minutes, listPlaces);
         }
         if (mode == L"column" && argc >= 7) return RunColumn(argv[2], argv[3], argv[4], _wtof(argv[5]), _wtof(argv[6]));
         if (mode == L"report" && argc >= 7)

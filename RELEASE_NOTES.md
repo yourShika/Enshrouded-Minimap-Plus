@@ -2,27 +2,34 @@
 
 An update of the in-game minimap. It runs with the
 [Shroudtopia mod loader](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 as before, and now also
-with the Enshrouded Modloader.
+with ESL Loader.
 
-**Not tested in a world yet.** The offline tests pass, and the game starts with it up to the main menu; the points marked "live test open" still need
-a session in the game.
+**How far it is tested:** all offline tests pass, and it was played for several hours alone in a world of its own, with
+ESL Loader. Only checked without the game: the newest changes to the cave view (in a cellar and in caves without a floor
+plan), the hotkeys and the map while another window is in front, the cave map per server, and the package for Shroudtopia.
+
+**New license:** from 2.0.0 on, free for non-commercial use only. Selling it or any other commercial use needs the prior
+written permission of yourShika, see `LICENSE`. The original project, the work of Nick Herks and version 1.0.0 stay under
+the MIT License.
 
 ## What is new
 
-- **No more blinking in the background** (live test open). While you type in another window, the map
+- **No more blinking in the background**. While you type in another window, the map
   stays as it was. Before, it followed the mouse pointer of the other program.
-- **Hotkeys only count while the game is in front** (live test open). Typing `+`, `-`, `*`, F7 or F10
+- **Hotkeys only count while the game is in front**. Typing `+`, `-`, `*`, F7 or F10
   elsewhere no longer changes the minimap.
-- **Enshrouded Modloader** (live test open): own package `-esl.zip` with a settings page. Settings and
+- **ESL Loader**: own package `-esl.zip` with a settings page. Settings and
   cave trails are taken over from Shroudtopia.
-- **The cave view follows you faster** (live test open). Back on open ground the surface map
+- **The cave view follows you faster**. Back on open ground the surface map
   returns within 2 seconds instead of about 13 (exceptions: see "Known limits"), and a menu or a lost
   position no longer starts the wait again. A mapped cave shows after about 2 seconds instead of 8. A
   shallow cave stays a cave.
-- **All cave levels at once** (live test open): your level is bright, the others are darker the farther
+- **Cellars and deep caves**: a cellar in a slope no longer shows the surface map, and large caves that
+  you reach only by a long drop are now in the floor plan. Before, the map around you stayed black there.
+- **All cave levels at once**: your level is bright, the others are darker the farther
   they are above or below you, and it changes smoothly on stairs. `cave_levels: "current"` brings back
   the old picture.
-- **A cave map per server** (`cave_world_profiles`, off, live test open): the mod knows a server again
+- **A cave map per server** (`cave_world_profiles`, off): the mod knows a server again
   and gives each its own trail; a new world in an old save slot starts a fresh one. Nothing is deleted.
 - **`cave_trace`** (off): a small file for bug reports about a wrong switch, without real places or
   names.
@@ -45,16 +52,18 @@ copy the file from `cave_trails\v1` one folder up. It replaces the newer map the
   builds; their memory layout is only known for the old client 1076226.
 - As a client in another player's world, several features are unverified and fail closed
   (smoke, no markers).
-- The cave floor plan is generated from build 27093864's world data. Buildings, water and your
-  own terraforming are not in it; overhangs (giant trees, arches) can appear in it; caves reached
-  only by a long drop or the grappling hook can be missing. A basement or overhang can switch the
+- The cave floor plan is generated from build 27410447's world data. Buildings, water and your
+  own terraforming are not in it; overhangs (giant trees, arches) can appear in it; small or
+  low caves reached only by a long drop can be missing. A basement or overhang can switch the
   view to "cave" (use F7). Standing under a hole in a cave roof for more than about 4 seconds can show
   the surface map for a moment, and running in and out of a mouth every two seconds switches the view
   every time.
-- Two places need longer than 2 seconds for the way back to the surface map. On a slope right next to
+- Three places need longer than 2 seconds for the way back to the surface map. On a slope right next to
   a cave mouth it takes about 4 seconds, or 5 after a quick in and out. In gorges and in ruins without
   a roof whose floor lies 1 to 8 m below the terrain around it takes about 10 seconds and 15 m of
-  walking; while you stand still the cave view stays. F7 switches at once.
+  walking; while you stand still the cave view stays. Under a roof at the height of the land around it
+  (an arch, a big tree) it takes about 10 seconds. So the high hall in the middle of a tower shows the
+  surface map when you stay in it longer than that. F7 switches at once.
 - Game updates can switch features off until the mod is updated; the game keeps running and the log
   names the reason.
 - Only SDR and HDR10 swapchains are drawn on; other HDR modes show no minimap.
@@ -64,7 +73,7 @@ copy the file from `cave_trails\v1` one folder up. It replaces the newer map the
 | File | For |
 |---|---|
 | `Enshrouded-Minimap-Plus-v2.0.0-shroudtopia.zip` | extract into the game folder |
-| `Enshrouded-Minimap-Plus-v2.0.0-esl.zip` | install with the launcher of the Enshrouded Modloader |
+| `Enshrouded-Minimap-Plus-v2.0.0-esl.zip` | drag it into the window of ESL Loader (0.11.0 or newer) |
 
 The SHA-256 of each zip is in the `.sha256.txt` file next to it. The map data in the zips is derived
 from Enshrouded's game files and belongs to Keen Games; it is included only for interoperability (see

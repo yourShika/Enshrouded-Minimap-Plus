@@ -90,9 +90,10 @@ namespace MinimapCaveLayout
         const bool hasEdges = (p[0] & 32u) != 0;
         s.len = p[1];
         const std::uint16_t hk = Rd16(p + 2);
-        if (s.len == 0 || s.x0 + s.len > 32 || (p[0] & 0xC0u) != 0 || (hk >> 13) != 1)
+        if (s.len == 0 || s.x0 + s.len > 32 || (p[0] & 0x80u) != 0 || (hk >> 13) != 1)
             return false;
         s.h0 = hk & 0x1FFFu;
+        s.inside = (p[0] & 64u) != 0;
         const std::uint32_t nd = s.len / 2, ne = hasEdges ? (s.len + 7) / 8 : 0;   // ceil((len-1)/2) == len/2
         s.bytes = 4 + nd + ne;
         if (static_cast<std::size_t>(end - p) < s.bytes)
@@ -206,11 +207,11 @@ namespace MinimapCaveLayout
             return 0;
         const std::uint32_t lx = static_cast<std::uint32_t>(x & 31);
         std::uint32_t n = 0;
-        ForRow(c, static_cast<std::uint32_t>(z & 31), [&](std::uint32_t cx, std::uint32_t h, bool edge) {
+        ForRow(c, static_cast<std::uint32_t>(z & 31), [&](std::uint32_t cx, std::uint32_t h, bool edge, bool inside) {
             if (cx != lx)
                 return;
             if (n < max && out != nullptr)
-                out[n] = static_cast<std::uint16_t>(h | kEntryFloor | (edge ? kEntryEdge : 0));
+                out[n] = static_cast<std::uint16_t>(h | kEntryFloor | (edge ? kEntryEdge : 0) | (inside ? kEntryInside : 0));
             ++n;
         });
         return n;
@@ -224,7 +225,7 @@ namespace MinimapCaveLayout
         out.known = true;
         constexpr std::int32_t kReach = 3;
         const std::int32_t px = static_cast<std::int32_t>(std::floor(x)), pz = static_cast<std::int32_t>(std::floor(z));
-        bool stands[3][3] = {};
+        bool stands[3][3] = {}, enclosed[3][3] = {};
         for (std::int32_t cz = pz - kReach; cz <= pz + kReach; ++cz)
         {
             if (cz < 0)
@@ -234,22 +235,23 @@ namespace MinimapCaveLayout
                 const std::uint8_t* c = Chunk(chunkX, cz >> 5);
                 if (c == nullptr)
                     continue;
-                ForRow(c, static_cast<std::uint32_t>(cz & 31), [&](std::uint32_t lx, std::uint32_t h, bool) {
+                ForRow(c, static_cast<std::uint32_t>(cz & 31), [&](std::uint32_t lx, std::uint32_t h, bool, bool inside) {
                     const std::int32_t dx = chunkX * 32 + static_cast<std::int32_t>(lx) - px, dz = cz - pz;
                     if (dx * dx + dz * dz > kReach * kReach)
                         return;
                     const float dy = std::fabs(static_cast<float>(h) * 0.5f - y);
                     out.nearRock = out.nearRock || dy <= 3.0f;
                     if (dy <= 1.5f && std::abs(dx) <= 1 && std::abs(dz) <= 1)
+                    {
                         stands[dz + 1][dx + 1] = true;
+                        enclosed[dz + 1][dx + 1] |= inside;
+                    }
                 });
             }
         }
-        int cells = 0;
-        for (const auto& row : stands)
-            for (const bool cell : row)
-                cells += cell ? 1 : 0;
-        out.mapped = cells >= 3;
+        const auto cells = [](const bool (&grid)[3][3]) { return std::count(&grid[0][0], &grid[0][0] + 9, true); };
+        out.mapped = cells(stands) >= 3;
+        out.inside = cells(enclosed) >= 3;
         return out;
     }
 

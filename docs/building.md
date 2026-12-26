@@ -53,7 +53,7 @@ The two GPU tests draw offscreen on the first discrete graphics card and are onl
 | `src/vk_layer/` | the Vulkan layer |
 | `shaders/` | HLSL sources of the shaders |
 | `include/` | Shroudtopia headers |
-| `sdk/` | interface of the Enshrouded Modloader (frozen copy, checked by hash) |
+| `sdk/` | interface of ESL Loader (frozen copy, checked by hash) |
 | `packaging/` | manifest, settings page and German guides of the zips |
 | `assets/` | data that is copied next to the DLL |
 | `tools/` | data generators, validators and the offscreen GPU test |

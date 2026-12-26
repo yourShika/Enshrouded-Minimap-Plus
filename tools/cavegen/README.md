@@ -15,10 +15,11 @@ game.
 | `../../src/rework/cave_layout.h/.cpp` | the reader (`MinimapCaveLayout::Reader`), shared by the generator and the minimap |
 | `../../src/rework/cave_halls_table.h` | the Hollow Halls boxes (floors there need a ceiling but not the terrain rule) |
 
-The current file: game build 27093864, kfc data 1317040, 15,537,028 bytes,
-SHA-256 `bd6f428466e3d88a680075450cd33a5b621c1794f8dfac1092639ec51fab56a3`, 38,897 chunks,
-1,396,356 strands, 10,288,769 floor cells (up to 12 per cell). Regenerating it from the same game
-files gives the same bytes (checked on 2026-12-06: the repo build reproduced it exactly).
+The current file: game build 27410447, kfc data 1326332, 16,610,432 bytes,
+SHA-256 `7af5ce54ff1f03334db008c4d5703b9f8c73a5a00112f576a0c81bfc6111c0db`, 39,129 chunks,
+1,572,830 strands, 10,905,845 floor cells (up to 13 per cell). Regenerating it from the same game
+files gives the same bytes. The voxel world of data 1317040 (build 27093864) is the same: with the rules of
+then, both give the same floors (checked on 2026-12-26).
 
 ## Regenerate (after a game update)
 
@@ -39,10 +40,10 @@ folder it makes under `<scratch>`). Use a scratch folder outside the repo for th
 2. Build (x64 Native Tools prompt, repo root):
 
    ```
-   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tools\cavegen\cavegen.cpp src\rework\cave_layout.cpp /Fe:build\tools\cavegen.exe
+   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tools\cavegen\cavegen.cpp src\rework\cave_layout.cpp src\rework\cave_map.cpp src\rework\cave_levels.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tools\cavegen.exe
    ```
 
-3. Generate (about 30 s with 4 threads; the run ends with `self-test: PASS`):
+3. Generate (about a minute with 4 threads; `--places` lists the parts and places the rules looked at; the run ends with `self-test: PASS`):
 
    ```
    start /low /wait /b build\tools\cavegen.exe gen "<Enshrouded folder>" "<Enshrouded folder>" <scratch>\cache assets\embervale_height_1280.u16 <scratch>\embervale_caves.bin --threads 4
@@ -58,7 +59,7 @@ folder it makes under `<scratch>`). Use a scratch folder outside the repo for th
      prints the hall areas, the cave regions and the floors at logged positions, and draws PNGs;
    - the minimap accepts the file only when its header names the game build and data version the
      mod is made for (`MinimapCaveLayout::kExpectedBuild` / `kExpectedData` in
-     `src/rework/cave_layout.h`, the same data version as `CaveHalls::kDataVersion`). It compares
+     `src/rework/cave_layout.h`). It compares
      the file with these constants only; it does not see the build the game runs. After a game
      update that changes the voxel world, regenerate the file, update both constants with it, and
      check the Hollow Halls table (`docs/cave-detect.md`);
@@ -80,5 +81,5 @@ the Python reference decoder, which is not in the repo),
   the old plan (a file made for another build than the mod's is refused: trail only).
 - The plan shows the floors within 3.5 m of the player's floor (the trail's band): a floor 2.5 to
   3.5 m above or below is drawn as the same level.
-- Reachability is walk-based (steps up to 4 m); a cave entered only by a long drop or by grappling,
-  with no open floor next to it, is dropped. The Hollow Halls are exempt.
+- A cave that only a drop of more than 4 m leads to is dropped when it is small, thin or low (FORMAT.md):
+  most of those are gaps in the rock. The Hollow Halls are exempt.

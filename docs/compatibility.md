@@ -6,7 +6,7 @@
 
 | Build | State |
 | --- | --- |
-| 27410447 | 2.0.0 is made for it. The offline tests pass and the game was started with it up to the main menu. Playing in a world is not tested yet. |
+| 27410447 | 2.0.0 is made for it. The offline tests pass, and it was played for several hours alone with ESL Loader. |
 | 27234833, 27093864 | 1.0.0 was tested in the game. |
 
 The build is in Steam under Enshrouded › Properties › Updates.
@@ -16,7 +16,7 @@ off, for example only smoke and no markers, and the log names the reason. The ga
 [Releases](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases) for a newer version.
 
 **Map data.** The map textures, the shroud and the terrain heights come from the game data of the December 2026 builds (27054636 and
-later), the cave floor plans from build 27093864. The mod does not see which build you play. When an update changes the world, the
+later), the cave floor plans from build 27410447. The mod does not see which build you play. When an update changes the world, the
 plan may differ from the game until the data is made again ([how](building.md#new-game-data-after-an-update)).
 
 ## System
@@ -35,25 +35,26 @@ One of the two is enough.
 | Loader | State |
 | --- | --- |
 | [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 | 1.0.0 was tested in the game with it. Loads `mods\minimap_mod\minimap_mod.dll`. |
-| [Enshrouded Modloader](https://github.com/yourShika/Enshrouded-Modloader) 0.9.0 or newer | For 2.0.0 and newer, with the `-esl.zip`. |
+| [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) 0.11.0 or newer (called Enshrouded Modloader before) | For 2.0.0 and newer, with the `-esl.zip`. |
 
 Only one copy of the minimap runs in a game, whatever loader starts it.
 
-### Moving from Shroudtopia to the Enshrouded Modloader
+### Moving from Shroudtopia to ESL Loader
 
-The launcher takes over your settings and cave paths. The old files stay where they are. While Shroudtopia still loads the old
-copy, the new one does not start, and the launcher says so:
+ESL Loader takes over your settings and cave paths. The old files stay where they are. While Shroudtopia still loads the old
+copy, the new one does not start, and ESL Loader says so:
 
-1. Open the page "Andere Loader" in the launcher.
-2. Click "Shroudtopia ausschalten" and confirm.
+1. Close the game and open the page "Andere Loader" (other loaders) in ESL Loader.
+2. Find the old minimap in the list of Shroudtopia and switch it off.
 
-This turns off **every** mod that Shroudtopia loads. "Änderung zurücknehmen" on the same page brings them back.
+The other mods of Shroudtopia stay on. You can also switch Shroudtopia off as a whole. "Zurücknehmen" (take back) on the same page
+undoes the last change. This was checked with copies of the real files, not in the game yet.
 
 ### EML
 
 EML does not load `minimap_mod.dll`; `src\mod.lua` in the mod folder is there only so that EML finds a file that does nothing. With EML
 installed as well, keep a loader from the table for the minimap. If the game crashes at the start with EML's `dbghelp.dll`, try its
-`dinput8.dll` instead. That works only next to Shroudtopia: the Enshrouded Modloader uses the name `dinput8.dll` itself.
+`dinput8.dll` instead. That works only next to Shroudtopia: ESL Loader uses the name `dinput8.dll` itself.
 
 ## Other mods
 
@@ -63,7 +64,7 @@ installed as well, keep a loader from the table for the minimap. If the game cra
   and replace the whole folder.
 - **Other Shroudtopia mods** run next to it. When another mod uses `F10` or `F7`, change the key
   ([how](configuration.md#keys)). `+`, `-` and numpad `*` are fixed.
-- More about mods and loaders: the [documentation of the Enshrouded Modloader](https://github.com/yourShika/Enshrouded-Modloader/tree/main/docs).
+- More about mods and loaders: the [documentation of ESL Loader](https://github.com/yourShika/Enshrouded-Modloader/tree/main/docs).
 
 ## Multiplayer
 

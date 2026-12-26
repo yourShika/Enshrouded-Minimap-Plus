@@ -19,16 +19,14 @@ Höhlen zeigt sie den Grundriss der Höhle und die Wege, die du gelaufen bist.
   <a href="https://github.com/yourShika/Enshrouded-Minimap-Plus/releases"><img alt="Neueste Version" src="https://img.shields.io/github/v/release/yourShika/Enshrouded-Minimap-Plus?label=Version&color=D09C4E"></a>
   <img alt="Windows 10 und 11, 64 Bit" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-3F8579">
   <img alt="Enshrouded Build 27410447" src="https://img.shields.io/badge/Enshrouded-Build%2027410447-3F8579">
-  <img alt="Loader: Shroudtopia 0.1.1 oder Enshrouded Modloader" src="https://img.shields.io/badge/Loader-Shroudtopia%200.1.1%20%7C%20Enshrouded%20Modloader-3F8579">
-  <a href="LICENSE"><img alt="MIT-Lizenz" src="https://img.shields.io/badge/Lizenz-MIT-15211F"></a>
+  <img alt="Loader: Shroudtopia 0.1.1 oder ESL Loader" src="https://img.shields.io/badge/Loader-Shroudtopia%200.1.1%20%7C%20ESL%20Loader-3F8579">
+  <a href="LICENSE"><img alt="Nicht-kommerzielle Lizenz" src="https://img.shields.io/badge/Lizenz-nicht--kommerziell-15211F"></a>
 </p>
 
 > [!NOTE]
-> **Diese Seite beschreibt Version 2.0.0, die noch nicht veröffentlicht ist.** Die Tests ohne Spiel sind bestanden, und das
-> Spiel startete damit bis ins Hauptmenü; das Spielen in einer Welt ist noch nicht geprüft. Der neueste Download ist
-> [1.0.0](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases/tag/v1.0.0), nur für Shroudtopia 0.1.1, mit
-> [eigener Anleitung](https://github.com/yourShika/Enshrouded-Minimap-Plus/tree/v1.0.0). Für den Enshrouded Modloader (0.9.0)
-> gibt es noch keinen Download.
+> **So weit ist 2.0.0 getestet:** mehrere Stunden allein in einer eigenen Welt gespielt, mit ESL Loader. Die neuesten Änderungen an
+> der Höhlenansicht, im Keller und in Höhlen ohne Grundriss, sind nur ohne das Spiel geprüft, ebenso das Paket für Shroudtopia.
+> Zeigt sie einmal das Falsche, schaltest du mit F7 um.
 
 ---
 
@@ -88,18 +86,20 @@ bei Microsoft nach „Latest supported Visual C++ Redistributable“ suchen) und
    vorhandene Dateien. Deine Höhlenwege in `mods\minimap_mod\cave_trails` können bleiben.
 4. Starte das Spiel. Die Minimap erscheint unten rechts, sobald du in einer Welt bist.
 
-### Mit dem Enshrouded Modloader
+### Mit ESL Loader
 
-1. Beende Enshrouded und öffne den Launcher des [Enshrouded Modloaders](https://github.com/yourShika/Enshrouded-Modloader).
-2. Wähle „Paket installieren“ und dann die Zip, die mit `-esl.zip` endet. Nicht entpacken.
-3. Starte das Spiel im Launcher mit einem Profil, in dem die Minimap an ist.
+1. Beende Enshrouded und öffne [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) ab Version 0.11.0 (hieß vorher
+   Enshrouded Modloader). Beim ersten Mal klicke auf der Seite „Mods“ auf „ESL Loader einrichten“.
+2. Zieh die Zip, die mit `-esl.zip` endet, in das Fenster und klicke auf „Installieren“. Nicht entpacken.
+3. Klicke auf „Spielen“. Die Minimap ist nach dem Installieren schon an.
 
 Einstellungen und Höhlenwege aus Shroudtopia werden übernommen, die alten Dateien bleiben liegen. Es läuft immer nur eine Minimap.
-Lädt Shroudtopia die alte noch, öffne im Launcher „Andere Loader“ und wähle „Shroudtopia ausschalten“. Das schaltet alle Mods von
-Shroudtopia aus; dort nimmst du es auch wieder zurück.
+Lädt Shroudtopia die alte noch, öffne in ESL Loader die Seite „Andere Loader“ und schalte dort bei Shroudtopia die alte Minimap aus.
+Andere Mods bleiben an. Mit „Zurücknehmen“ auf derselben Seite machst du das rückgängig. Im Spiel ist dieser Schritt noch nicht
+geprüft.
 
-**Entfernen:** Lösche `mods\minimap_mod`, oder wähle im Launcher „Entfernen“. Bei Shroudtopia kopiere vorher `cave_trails`, wenn du
-deine Höhlenwege behalten willst.
+**Entfernen:** Bei Shroudtopia lösche `mods\minimap_mod`; kopiere vorher `cave_trails`, wenn du deine Höhlenwege behalten willst. In
+ESL Loader klicke bei der Minimap auf „…“ und dann auf „Entfernen …“.
 
 ## Tasten
 
@@ -115,8 +115,8 @@ Schnellreise, Portal, Wiederbelebung oder beim Verlassen der Welt gilt wieder di
 
 ## Einstellungen
 
-Mit Shroudtopia stehen sie im Spielordner in `shroudtopia.json` unter `mods` › `minimap_mod`, mit dem Enshrouded Modloader auf der
-Seite „Einstellungen“ im Launcher. Fast alles wirkt sofort. Die wichtigsten:
+Mit Shroudtopia stehen sie im Spielordner in `shroudtopia.json` unter `mods` › `minimap_mod`, in ESL Loader klickst du
+bei der Minimap auf „Einstellungen“. Fast alles wirkt sofort. Die wichtigsten:
 
 | Einstellung | Werte | Vorgabe |
 | --- | --- | --- |
@@ -136,10 +136,11 @@ Seite „Einstellungen“ im Launcher. Fast alles wirkt sofort. Die wichtigsten:
   Einstellungen dafür gibt es schon.
 - **Nach einem Spiel-Update** schalten sich Teile, die nicht mehr passen, selbst ab, und das Spiel läuft weiter. Das Protokoll nennt
   den Grund.
-- **Der Grundriss** stammt aus Spiel-Build 27093864. Gebäude, Wasser und selbst Gegrabenes fehlen darin, und Überhänge wie
+- **Der Grundriss** stammt aus Spiel-Build 27410447. Gebäude, Wasser und selbst Gegrabenes fehlen darin, und Überhänge wie
   Riesenbäume können auftauchen. Ein Keller kann als Höhle zählen: dann hilft `F7`.
 - **Zurück aus der Höhle** dauert es am Hang neben dem Eingang etwa 4 bis 5 Sekunden. In Schluchten und offenen Ruinen, die tiefer
-  als das Gelände ringsum liegen, sind es etwa 10 Sekunden, und nur, wenn du läufst. `F7` wechselt sofort.
+  als das Gelände ringsum liegen, sind es etwa 10 Sekunden, und nur, wenn du läufst. Unter
+  Felsbögen und Riesenbäumen und in der hohen Halle mitten in einem Turm sind es auch etwa 10 Sekunden. `F7` wechselt sofort.
 - **Höhlenkarte zurücksetzen:** Beende das Spiel und lösche die Datei der Welt in `cave_trails`. Alle Server teilen sich
   normalerweise eine Karte. `cave_world_profiles` führt für jeden eine eigene, ist im Spiel aber noch nicht geprüft und darum aus.
 - **Zusammen mit [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** Aktualisiere beide auf 2.0.0. Das
@@ -158,8 +159,8 @@ Seite „Einstellungen“ im Launcher. Fast alles wirkt sofort. Die wichtigsten:
 | [Selbst bauen](docs/building.md) | Bauen, Tests, Aufbau, neue Kartendaten nach einem Update | Englisch |
 | [Änderungen](CHANGELOG.md) | was in jeder Version neu ist | Englisch |
 
-**Probleme?** Das Protokoll ist mit Shroudtopia `shroudtopia.log` im Spielordner, mit dem Enshrouded Modloader
-`esl\logs\esl-client.log`. Die Zeilen der Minimap beginnen mit `[Minimap]`. Hilft die Fehlersuche nicht, [melde den
+**Probleme?** Das Protokoll ist mit Shroudtopia `shroudtopia.log` im Spielordner, mit ESL Loader
+`esl\logs\esl-client.log`, im Fenster unter „Hilfe › Protokoll“. Die Zeilen der Minimap beginnen mit `[Minimap]`. Hilft die Fehlersuche nicht, [melde den
 Fehler](https://github.com/yourShika/Enshrouded-Minimap-Plus/issues/new/choose), gern auf Deutsch.
 
 ## Selbst bauen
@@ -190,13 +191,18 @@ Tests, Optionen und der Aufbau des Repositorys: [docs/building.md](docs/building
 
 ## Lizenz
 
-Der Quelltext steht unter der [MIT-Lizenz](LICENSE): Copyright (c) 2024 Miguel Oppermann (das ursprüngliche Projekt) und Copyright
-(c) 2026 yourShika und Mitwirkende. Siehe [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (auf Englisch).
+Copyright (c) 2026 yourShika, [nicht-kommerzielle Lizenz](LICENSE) (englisch), ab Version 2.0.0:
+
+- **Erlaubt:** für dich selbst kostenlos nutzen, kopieren und ändern.
+- **Nur mit vorheriger schriftlicher Erlaubnis von yourShika:** Verkauf, bezahlte Produkte und Dienste, Arbeit für Kunden, SaaS und
+  jede andere kommerzielle Nutzung. Zum Fragen öffne ein Issue.
+- Das ursprüngliche Projekt, Copyright (c) 2024 Miguel Oppermann, die Arbeit von Nick Herks und die Dateien in `sdk/` bleiben unter
+  der MIT-Lizenz, Version 1.0.0 ebenfalls. Siehe [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) (auf Englisch).
 
 **Spieldaten.** Die Dateien in `assets/` und in den Zips, die aus dem Spiel stammen (Kartenbilder, Symbole, Ortsliste, Schleier- und
 Höhendaten, die Grundrisse `embervale_caves.bin`), die Tabelle der Hallen in `src/rework/cave_halls_table.h` und
 `tools/cavedata/halls_27093864.json` sind aus den Spieldateien von *Enshrouded* abgeleitet. Sie gehören Keen Games, fallen **nicht**
-unter die MIT-Lizenz und liegen nur bei, damit die Mod mit dem Spiel zusammenarbeiten und dessen eigene Karte zeichnen kann. Auf
+unter diese Lizenzen und liegen nur bei, damit die Mod mit dem Spiel zusammenarbeiten und dessen eigene Karte zeichnen kann. Auf
 Wunsch des Rechteinhabers werden sie entfernt.
 
 **Ein inoffizielles Fanprojekt,** nicht mit Keen Games verbunden und von Keen Games weder unterstützt noch gebilligt. Enshrouded ist

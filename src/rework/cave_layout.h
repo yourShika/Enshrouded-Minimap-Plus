@@ -28,19 +28,20 @@ namespace MinimapCaveLayout
     // ------------------------------------------------------------------ format EMCAVL01
 
     constexpr char kMagic[8] = { 'E', 'M', 'C', 'A', 'V', 'L', '0', '1' };
-    constexpr std::uint32_t kVersion = 1;
+    constexpr std::uint32_t kVersion = 2;                   // 2: inside strands
     constexpr std::uint32_t kHeaderBytes = 64;
     constexpr std::uint32_t kChunkHeadBytes = 76;           // u16 minH, maxH, strandCount, dataBytes; u16 rowStart[33]; u16 pad
     constexpr std::uint32_t kCrcOffset = 56;
     // The game this mod is made for: the file must have been generated from the same game data.
-    constexpr std::uint32_t kExpectedBuild = 27093864;      // enshrouded.exe build
-    constexpr std::uint32_t kExpectedData = 1317040;        // kfc data version (CaveHalls::kDataVersion)
+    constexpr std::uint32_t kExpectedBuild = 27410447;      // enshrouded.exe build
+    constexpr std::uint32_t kExpectedData = 1326332;        // kfc data version
     constexpr std::size_t kMaxFileBytes = 64u * 1024u * 1024u;
     constexpr const char* kFileName = "embervale_caves.bin";
 
     // Cell entry (CellEntries): bits 0..12 floor height in 0.5 m units (the top of the floor voxel,
-    // where the feet are), bit 13 = floor (always set), bit 14 = edge (rock wall in an 8-neighbour cell).
-    constexpr std::uint16_t kEntryFloor = 0x2000, kEntryEdge = 0x4000;
+    // where the feet are), bit 13 = floor (always set), bit 14 = edge (rock wall in an 8-neighbour cell),
+    // bit 15 = inside (the way to the open sky is long, PlanEvidence::inside).
+    constexpr std::uint16_t kEntryFloor = 0x2000, kEntryEdge = 0x4000, kEntryInside = 0x8000;
     inline std::uint32_t EntryHeight(std::uint16_t e) { return e & 0x1FFFu; }
     inline bool EntryEdge(std::uint16_t e) { return (e & kEntryEdge) != 0; }
 
@@ -69,6 +70,7 @@ namespace MinimapCaveLayout
         const std::uint8_t* deltas = nullptr;               // (len-1) signed nibbles, low nibble first
         const std::uint8_t* edges = nullptr;                // len bits LSB first, or nullptr (no edge cell)
         std::uint32_t bytes = 0;                            // encoded size
+        bool inside = false;                                // all its cells are inside
     };
     // Parses the strand at p (end = row end). Returns false when malformed.
     bool ParseStrand(const std::uint8_t* p, const std::uint8_t* end, Strand& s);
@@ -104,7 +106,7 @@ namespace MinimapCaveLayout
         // The chunk record of chunk (cx, cz) (32 m), or nullptr when empty or outside the world.
         const std::uint8_t* Chunk(std::int32_t cx, std::int32_t cz) const;
 
-        // Calls f(x, h, edge) for every floor cell of row r (0..31, r = 0 south) of chunk record c;
+        // Calls f(x, h, edge, inside) for every floor cell of row r (0..31, r = 0 south) of chunk record c;
         // x = 0..31 inside the chunk, h in 0.5 m units.
         template <class F> static void ForRow(const std::uint8_t* c, std::uint32_t r, F&& f)
         {
@@ -121,7 +123,7 @@ namespace MinimapCaveLayout
                 {
                     if (k != 0)
                         h += Nibble(s.deltas, k - 1);
-                    f(s.x0 + k, static_cast<std::uint32_t>(h), s.edges != nullptr ? ((s.edges[k >> 3] >> (k & 7)) & 1) != 0 : false);
+                    f(s.x0 + k, static_cast<std::uint32_t>(h), s.edges != nullptr ? ((s.edges[k >> 3] >> (k & 7)) & 1) != 0 : false, s.inside);
                 }
                 p += s.bytes;
             }
@@ -132,7 +134,7 @@ namespace MinimapCaveLayout
 
         // The view's evidence (MinimapCaveMap::PlanEvidence) for a player at (x, y, z): mapped = a floor
         // within 1.5 m of y in at least 3 of the 3x3 cells around, nearRock = one within 3 m of y in a
-        // cell at most 3 m away. known is set. No allocation.
+        // cell at most 3 m away, inside = as mapped, with inside floors only. known is set. No allocation.
         MinimapCaveMap::PlanEvidence Probe(float x, float y, float z) const;
 
         // MinimapCaveMap::CaveUnderlay::FillLevels for a window of size 1..kMaxLevelWindow; nearTiles (see
@@ -158,7 +160,7 @@ namespace MinimapCaveLayout
     };
 
     // The header's build and data version against kExpectedBuild / kExpectedData. reason: "wrong build
-    // (file 27063612 data 1300000, mod 27093864 data 1317040)".
+    // (file 27063612 data 1300000, mod 27410447 data 1326332)".
     bool CheckBuild(const Header& header, std::string& reason);
 
     // ------------------------------------------------------------------ near mask
@@ -206,8 +208,8 @@ namespace MinimapCaveLayout
     // Validates bytes already in memory (tests). out.bytes takes them.
     void ValidateBytes(std::vector<std::uint8_t> bytes, LoadResult& out);
 
-    // "[Minimap] cave layout ready | mode=full | file=embervale_caves.bin (14.8 MB, 38897 chunks, 10288769 floor cells) |
-    //  build=27093864 data=1317040 | load=61 ms" or "[Minimap] cave layout unavailable | reason=... | mode=full |
+    // "[Minimap] cave layout ready | mode=full | file=embervale_caves.bin (15.8 MB, 39129 chunks, 10905845 floor cells) |
+    //  build=27410447 data=1326332 | load=61 ms" or "[Minimap] cave layout unavailable | reason=... | mode=full |
     //  the cave view shows the trail only"
     std::size_t FormatLoadLine(char* out, std::size_t size, const LoadResult& result, Mode mode);
 
