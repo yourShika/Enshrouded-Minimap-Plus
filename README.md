@@ -17,9 +17,9 @@ switches to the floor plan of the cave and the paths you have walked.
 
 <p align="center">
   <a href="https://github.com/yourShika/Enshrouded-Minimap-Plus/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/yourShika/Enshrouded-Minimap-Plus?label=release&color=D09C4E"></a>
-  <img alt="Windows 10 and 11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-3F8579">
-  <img alt="Enshrouded build 27410447" src="https://img.shields.io/badge/Enshrouded-build%2027410447-3F8579">
-  <img alt="Loader: Shroudtopia 0.1.1 or ESL Loader" src="https://img.shields.io/badge/loader-Shroudtopia%200.1.1%20%7C%20ESL%20Loader-3F8579">
+  <img alt="Windows x64" src="https://img.shields.io/badge/platform-Windows%20x64-3F8579">
+  <img alt="Loader: ESL Loader or Shroudtopia 0.1.1" src="https://img.shields.io/badge/loader-ESL%20Loader%20%7C%20Shroudtopia%200.1.1-3F8579">
+  <a href="docs/compatibility.md"><img alt="Enshrouded build 27410447" src="https://img.shields.io/badge/Enshrouded%20build-27410447-3F8579"></a>
   <a href="LICENSE"><img alt="Non-commercial license" src="https://img.shields.io/badge/license-non--commercial-15211F"></a>
 </p>
 
@@ -72,6 +72,15 @@ builds.</sub></p>
 You need Windows 10 or 11 (64-bit; Linux, Wine and Proton are not tested), the Steam version of Enshrouded, the current **Microsoft
 Visual C++ 2015-2022 Redistributable (x64)** (most PCs with Steam games have it) and **one** of the two loaders.
 
+### With ESL Loader
+
+1. Close Enshrouded and open [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) 0.11.0 or later (it was called
+   Enshrouded Modloader before). The first time, press "ESL Loader einrichten" (set up) on the page "Mods".
+2. Take the zip that ends in `-esl.zip` from
+   [Releases](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases), drag it into the window and press "Installieren"
+   (install). Do not extract it.
+3. Press "Spielen" (play). The minimap is on after it is installed.
+
 ### With Shroudtopia
 
 1. Install [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 and start the game once with it.
@@ -81,15 +90,8 @@ Visual C++ 2015-2022 Redistributable (x64)** (most PCs with Steam games have it)
    Your cave paths in `mods\minimap_mod\cave_trails` can stay.
 4. Start the game. The minimap appears at the bottom right once you are in a world.
 
-### With ESL Loader
-
-1. Close Enshrouded and open [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) 0.11.0 or later (it was called
-   Enshrouded Modloader before). The first time, press "ESL Loader einrichten" (set up) on the page "Mods".
-2. Drag the zip that ends in `-esl.zip` into the window and press "Installieren" (install). Do not extract it.
-3. Press "Spielen" (play). The minimap is on after it is installed.
-
 Settings and cave paths of a Shroudtopia installation are taken over; the old files stay. Only one minimap runs at a time: [moving
-from Shroudtopia](docs/compatibility.md#moving-from-shroudtopia-to-esl-loader).
+from Shroudtopia](docs/compatibility.md#moving-from-shroudtopia-to-esl-loader). Not checked in the game yet.
 
 **Remove it:** with Shroudtopia, delete `mods\minimap_mod`; copy `cave_trails` first if you want to keep your cave paths. In ESL
 Loader, press "…" next to the minimap and then "Entfernen …" (remove).
@@ -130,8 +132,10 @@ With Shroudtopia they are in `shroudtopia.json` in the game folder, under `mods`
   giant trees can show up. A cellar can count as a cave: press `F7`.
 - **Back from a cave** takes longer than 2 seconds next to a cave mouth, under an arch, in gorges and in ruins without a roof. `F7` switches at
   once.
-- **Together with [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** update both to 2.0.0. The menu on
-  `F9` is no longer part of the minimap.
+- **Resetting a cave map:** quit the game and delete the file of that world in `cave_trails`. Normally all servers share one map.
+  `cave_world_profiles` keeps one for each, but it is not checked in the game yet and therefore off.
+- **Together with [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** update both to 2.0.0 or later.
+  The menu on `F9` is no longer part of the minimap.
 - **It never touches your saves** and writes only log lines, cave paths and, if you turn it on, a trace file.
 
 ## Documentation

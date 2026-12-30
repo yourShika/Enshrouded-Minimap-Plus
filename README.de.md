@@ -17,9 +17,9 @@ Höhlen zeigt sie den Grundriss der Höhle und die Wege, die du gelaufen bist.
 
 <p align="center">
   <a href="https://github.com/yourShika/Enshrouded-Minimap-Plus/releases"><img alt="Neueste Version" src="https://img.shields.io/github/v/release/yourShika/Enshrouded-Minimap-Plus?label=Version&color=D09C4E"></a>
-  <img alt="Windows 10 und 11, 64 Bit" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-3F8579">
-  <img alt="Enshrouded Build 27410447" src="https://img.shields.io/badge/Enshrouded-Build%2027410447-3F8579">
-  <img alt="Loader: Shroudtopia 0.1.1 oder ESL Loader" src="https://img.shields.io/badge/Loader-Shroudtopia%200.1.1%20%7C%20ESL%20Loader-3F8579">
+  <img alt="Windows x64" src="https://img.shields.io/badge/Plattform-Windows%20x64-3F8579">
+  <img alt="Loader: ESL Loader oder Shroudtopia 0.1.1" src="https://img.shields.io/badge/Loader-ESL%20Loader%20%7C%20Shroudtopia%200.1.1-3F8579">
+  <a href="docs/compatibility.md"><img alt="Enshrouded-Build 27410447" src="https://img.shields.io/badge/Enshrouded--Build-27410447-3F8579"></a>
   <a href="LICENSE"><img alt="Nicht-kommerzielle Lizenz" src="https://img.shields.io/badge/Lizenz-nicht--kommerziell-15211F"></a>
 </p>
 
@@ -77,6 +77,14 @@ Du brauchst Windows 10 oder 11 (64 Bit; Linux, Wine und Proton sind nicht geprü
 **Microsoft Visual C++ 2015-2022 Redistributable (x64)** (auf den meisten Spiele-PCs schon da; sonst
 bei Microsoft nach „Latest supported Visual C++ Redistributable“ suchen) und **einen** der beiden Loader.
 
+### Mit ESL Loader
+
+1. Beende Enshrouded und öffne [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) ab Version 0.11.0 (hieß vorher
+   Enshrouded Modloader). Beim ersten Mal klicke auf der Seite „Mods“ auf „ESL Loader einrichten“.
+2. Lade unter [Releases](https://github.com/yourShika/Enshrouded-Minimap-Plus/releases) die Zip, die mit `-esl.zip` endet, zieh
+   sie in das Fenster und klicke auf „Installieren“. Nicht entpacken.
+3. Klicke auf „Spielen“. Die Minimap ist nach dem Installieren schon an.
+
 ### Mit Shroudtopia
 
 1. Installiere [Shroudtopia](https://github.com/s0t7x/shroudtopia/releases) 0.1.1 und starte das Spiel einmal damit.
@@ -85,13 +93,6 @@ bei Microsoft nach „Latest supported Visual C++ Redistributable“ suchen) und
 3. Entpacke sie **in den Spielordner** (Steam: Rechtsklick auf Enshrouded › Verwalten › Lokale Dateien durchsuchen) und ersetze
    vorhandene Dateien. Deine Höhlenwege in `mods\minimap_mod\cave_trails` können bleiben.
 4. Starte das Spiel. Die Minimap erscheint unten rechts, sobald du in einer Welt bist.
-
-### Mit ESL Loader
-
-1. Beende Enshrouded und öffne [ESL Loader](https://github.com/yourShika/Enshrouded-Modloader) ab Version 0.11.0 (hieß vorher
-   Enshrouded Modloader). Beim ersten Mal klicke auf der Seite „Mods“ auf „ESL Loader einrichten“.
-2. Zieh die Zip, die mit `-esl.zip` endet, in das Fenster und klicke auf „Installieren“. Nicht entpacken.
-3. Klicke auf „Spielen“. Die Minimap ist nach dem Installieren schon an.
 
 Einstellungen und Höhlenwege aus Shroudtopia werden übernommen, die alten Dateien bleiben liegen. Es läuft immer nur eine Minimap.
 Lädt Shroudtopia die alte noch, öffne in ESL Loader die Seite „Andere Loader“ und schalte dort bei Shroudtopia die alte Minimap aus.
@@ -143,8 +144,8 @@ bei der Minimap auf „Einstellungen“. Fast alles wirkt sofort. Die wichtigste
   Felsbögen und Riesenbäumen und in der hohen Halle mitten in einem Turm sind es auch etwa 10 Sekunden. `F7` wechselt sofort.
 - **Höhlenkarte zurücksetzen:** Beende das Spiel und lösche die Datei der Welt in `cave_trails`. Alle Server teilen sich
   normalerweise eine Karte. `cave_world_profiles` führt für jeden eine eigene, ist im Spiel aber noch nicht geprüft und darum aus.
-- **Zusammen mit [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** Aktualisiere beide auf 2.0.0. Das
-  Menü auf `F9` gehört nicht mehr zur Minimap.
+- **Zusammen mit [Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** Aktualisiere beide auf 2.0.0 oder
+  neuer. Das Menü auf `F9` gehört nicht mehr zur Minimap.
 - **Spielstände ändert sie nie.** Sie schreibt nur Zeilen ins Protokoll, deine Höhlenwege und, wenn du es einschaltest, eine
   Aufzeichnung für die Fehlersuche.
 

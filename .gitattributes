@@ -12,7 +12,7 @@
 *.json text eol=lf
 *.lua text eol=lf
 /LICENSE text eol=lf
-/INSTALL.txt text eol=lf
+/packaging/INSTALL-shroudtopia.txt text eol=lf
 /THIRD-PARTY-NOTICES.md text eol=lf
 
 # frozen SDK copy, compared by hash

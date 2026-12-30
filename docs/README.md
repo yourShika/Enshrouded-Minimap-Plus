@@ -11,7 +11,7 @@
 | [compatibility.md](compatibility.md) | Game builds, loaders, other mods, multiplayer, going back to 1.0.0 | English |
 | [cave-map.md, last section](cave-map.md#für-spieler-höhlenmodus) | The cave view, explained for players | German |
 | [ANLEITUNG-shroudtopia.txt](../packaging/ANLEITUNG-shroudtopia.txt), [ANLEITUNG-esl.txt](../packaging/ANLEITUNG-esl.txt) | The guides that are in the two zips | German |
-| [INSTALL.txt](../INSTALL.txt) | The guide that is in the Shroudtopia zip | English |
+| [INSTALL-shroudtopia.txt](../packaging/INSTALL-shroudtopia.txt) | The guide that is in the Shroudtopia zip | English |
 
 **For developers**
 

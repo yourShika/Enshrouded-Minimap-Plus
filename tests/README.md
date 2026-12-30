@@ -37,7 +37,7 @@ cl /nologo /O2 /EHsc /W4 /std:c++17 /I src tests\cave_worlds_test.cpp src\rework
 node tools\mapdata\verify_mapdata.js --assets assets --out build\mapdata_preview
 ```
 
-`cave_detect_test` covers the log-only cave detector (`docs/cave-detect.md`): the terrain
+`cave_detect_test` covers the cave detector (`docs/cave-detect.md`): the terrain
 sample on a synthetic grid and on the real height layer, the timers and the hysteresis, a
 wrapping clock, gaps, jumps, the Hollow Halls boxes and their naming, the rate limits (also
 the lost line of a feed with gaps of 2.5 s), the `game_flag` inference, the fields taken from

@@ -61,7 +61,7 @@ mods\minimap_mod\mod.json under "shroudtopia" > "default". Examples:
      "cave_levels": "all"
    }
 
-All keys are explained in the README on the project page.
+All settings are explained in docs/configuration.md on the project page.
 
 Problems
 --------

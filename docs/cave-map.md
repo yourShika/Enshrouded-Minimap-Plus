@@ -19,7 +19,7 @@ files; no game memory is read for it and none is written.
   format in `tools/cavegen/` (`README.md`, `FORMAT.md`), the data in `assets/embervale_caves.bin`.
 - Levels: `src/rework/cave_levels.h/.cpp` (the raster of all levels, pure). World profiles:
   `src/rework/cave_worlds.h/.cpp` (section 2.8). Trace: `src/rework/cave_trace.h` (section 5.3).
-- Signal: the step-1 detector (`docs/cave-detect.md`), unchanged, plus a 64-entry sample ring
+- Signal: the cave detector (`docs/cave-detect.md`) plus a 64-entry sample ring
   it fills for the map.
 - Tests: `tests/cave_map_test.cpp`, `cave_layout_test.cpp`, `cave_levels_test.cpp` and
   `cave_worlds_test.cpp` (no game, no GPU), the cave cases of
@@ -504,7 +504,7 @@ Always (rare):
 [Minimap] Pergament cave view ready | raster=256 | slots=3 | levels=all
 [Minimap] Pergament cave levels unavailable | reason=vkCreateGraphicsPipelines failed | showing the current level only
 [Minimap] Pergament cave view unavailable | reason=vkCreateGraphicsPipelines failed
-[Minimap] cave view key | cave_view_key "F9" rejected (F1, F12, Numpad *, the toggle key or unknown); using F7
+[Minimap] cave view key | cave_view_key "F12" rejected (F1, F12, Numpad *, the toggle key or unknown); using F7
 [Minimap] cave zoom step=7
 ```
 World profiles (section 2.8); the first line when they are off, the others when they are on. The altars
@@ -587,9 +587,9 @@ Hintergrund, und die Wege, die du gelaufen bist, erscheinen als helle Pergament-
 selbst gegrabenen Keller dauert es etwa 6 Sekunden. Du siehst alle Etagen gleichzeitig: Deine ist
 hell, die anderen sind dunkler, je weiter sie über oder unter dir liegen. Goldene Pfeile zeigen,
 wo es steil hoch (Pfeil nach oben) oder runter (Pfeil nach unten) geht, ein heller Ring
-zeigt, wo du von draußen hereingekommen bist. Deine Pins, der markierte Punkt, Todesmarker
-und Mitspieler bleiben sichtbar. Spätestens 2 Sekunden, nachdem du wieder unter freiem Himmel bist,
-kommt die normale Karte zurück.
+zeigt, wo du von draußen hereingekommen bist. Deine Pins, der markierte Punkt und Todesmarker
+bleiben sichtbar. Spätestens 2 Sekunden, nachdem du wieder unter freiem Himmel bist, kommt die
+normale Karte zurück.
 
 Grundriss: Unter deiner Spur zeigt die Karte den Grundriss der Höhle: begehbarer Boden als blasses
 Pergament, Felswände als dunkle Tintenlinie. Das gilt auch in den Hallen der Erloschenen. Liegen

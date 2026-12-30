@@ -1,13 +1,8 @@
-# Cave detection, step 1: log only
+# Cave detection
 
-Since 2026-12-05 the minimap writes a few log lines when the player goes underground or into
-a Hollow Hall ("Hallen der Erloschenen"). **Nothing is drawn and nothing changes in the game.**
-The lines go to `shroudtopia.log` like every other `[Minimap]` line. They are the evidence
-for step 2 (what the disc should show in caves), collected in the real game first.
-
-> **Step 2 is the cave map, see `docs/cave-map.md`.** The detector now also fills a small sample
-> ring for it, and it keeps stepping for the cave map when `cave_detect_log=false` (then only
-> its log lines are off). The lines below are unchanged.
+The detector decides whether the player is on the surface, underground or in a Hollow Hall
+("Hallen der Erloschenen"). It drives the cave view (see [cave-map.md](cave-map.md)) and writes
+`[Minimap] cave ...` lines about what it sees.
 
 - Code: `src/rework/cave_detect.h/.cpp` (namespace `MinimapCave`), the Hollow Halls table
   `src/rework/cave_halls_table.h` (generated, see below), the integration in `src/dllmain.cpp`
@@ -141,6 +136,9 @@ every gap, and `suppressed` every dropped line (a dropped lost line counts once,
 with it). A world change, Deactivate
 and Unload reset the detector (the next session logs `ready` again).
 
+The lines cost nothing measurable: the game thread does one atomic load per frame and a
+small step 10 times per second; lines are only formatted on the Update thread.
+
 ## 4. The Hollow Halls table
 
 `src/rework/cave_halls_table.h` holds the 14 BigDungeon boxes of SceneResource 509feadb and
@@ -155,52 +153,3 @@ node tools\cavedata\gen_halls.js --kfc-dir <folder with enshrouded.kfc and enshr
 Two `CHECK OK` lines and exit 0 = unchanged. Exit 1 = a box or an id changed: regenerate with
 `--out <folder>` (and `--loca-de`/`--loca-en` for the names), review the diff, commit the new
 table. Checked on 27093864 and 27063612 (both unchanged).
-
-## 5. In-game test plan
-
-Play normally with the mod installed; nothing needs to be switched on. Afterwards send the
-`[Minimap] cave` lines of `shroudtopia.log` (and say roughly what you did when). For each
-spot, what to look for:
-
-1. **A Hollow Hall, several floors down.** Enter through the hall entrance: expect a
-   `cave jump` of several km to x < 2000, z > 7900, then `state=hall` with the right name,
-   `zone=outside` and `game_flag=1` (the `state=hall` line itself may still say `0` or `?`;
-   the `game_flag 0->1` line or the next summary confirms it). Go down several floors:
-   `state` must stay `hall` (no new line per floor). Read the floors from the `y` of
-   `player=` and from `y_range` in the summary every 30 s, not from `depth`: in the halls
-   `depth` is marked `(corner terrain)` and follows the corner's terrain under the player.
-   `boxes` shows which box holds the player. If `game_flag` stays `0` in the hall on the
-   dedicated server, the dungeon flag does not reach the client. Leave the hall: a jump back and
-   `state=surface` (or `underground`) directly.
-2. **A normal cave.** Walk in: `state=underground` about 2 s after the ground is more than
-   8 m above you; `pos age` should stay small; `game_flag` should stay `0`. Walk out:
-   `state=surface` about 3 s after leaving.
-3. **A night temple** (or another dungeon under the open map): as the cave. Note whether
-   `game_flag` turns `1` there (it would mean the game treats it like a hall).
-4. **False alarms**, each for some seconds; the wanted result is no `underground` line:
-   - under a **rock arch** or overhang,
-   - at the **foot of a cliff**,
-   - in your **own cellar** (dug or built under your base),
-   - **gliding into a gorge** (a fast drop below the surrounding terrain),
-   - **diving** in deep water.
-   - **Surface places that the depth rule flags on the map data** (bericht 5.3). Whether
-     they are really underground is still open. Some are in the 8 to 20 m band, where the
-     thresholds decide: the farm at 5756/815/5307 (x/y/z, 8.9 m), the enemy camp at
-     6014/798/2383 (10.0 m), the town at 8304/951/4280 (11.8 m) and the flame shrine at
-     4909/792/3053 (8.2 m). Stand there for some seconds and say what the place looks like
-     (open ground, a cellar, a cave mouth).
-   If a line appears, its `depth`, `terrain_y` and `cell` show why.
-5. **A position jump of about 2 km.** The log of 2026-12-04 has a few spots where the
-   position was about 2 km off for about 5 s (`proof=none d=2013.4m`). If the minimap's
-   sample jumps like that underground, expect a `cave jump | dist=` of about 2000 m, then at
-   once `state=surface (was underground) | held=0.0s`, and about 5 s later
-   `state=underground (was surface) | held=0.0s`, usually without a second jump line (one
-   jump line per 5 s; if the wrong position lasts longer, a second one appears). The
-   surface line ends the summary period, so the next summary does not count these jumps.
-   That is the position feed, not a false alarm of the depth rule.
-6. Optional: open the F9 menu or the ESC menu underground for more than 5 s. `position lost`
-   and `markers=stale (..., hook ...)` show whether the camera hook and the marker system
-   pause.
-
-The lines cost nothing measurable: the game thread does one atomic load per frame and a
-small step 10 times per second; lines are only formatted on the Update thread.

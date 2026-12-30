@@ -1,4 +1,4 @@
-// cave_detect_test: MinimapCave without the game (docs/cave-detect.md 5).
+// cave_detect_test: MinimapCave without the game (docs/cave-detect.md).
 // Build (developer prompt, repo root):
 //   cl /nologo /O2 /EHsc /W4 /std:c++17 /I src /I tools tests\cave_detect_test.cpp src\rework\cave_detect.cpp src\rework\map_layers.cpp /Fe:build\tests\cave_detect_test.exe
 // Usage: cave_detect_test.exe <folder with assets\embervale_height_1280.u16 and

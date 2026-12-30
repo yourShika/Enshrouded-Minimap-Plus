@@ -58,8 +58,8 @@ installed as well, keep a loader from the table for the minimap. If the game cra
 
 ## Other mods
 
-- **[Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** update both mods to 2.0.0 together. Loot Magnet
-  1.x needs the menu on `F9` that was in the minimap 1.x and is gone since 2.0.0.
+- **[Enshrouded Loot Magnet](https://github.com/yourShika/Enshrouded-Loot-Magnet):** update both mods to 2.0.0 or later together.
+  Loot Magnet 1.x needs the menu on `F9` that was in the minimap 1.x and is gone since 2.0.0.
 - **Other versions of this minimap,** such as the original one by elxokker, use the same folder `mods\minimap_mod`. Install only one,
   and replace the whole folder.
 - **Other Shroudtopia mods** run next to it. When another mod uses `F10` or `F7`, change the key

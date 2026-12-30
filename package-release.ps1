@@ -7,8 +7,8 @@
   assets\mod.json.
 
     Enshrouded-Minimap-Plus-v<version>-shroudtopia.zip   mods/minimap_mod/... for the game folder
-    Enshrouded-Minimap-Plus-v<version>-esl.zip           esl.mod.json in the root, for the Enshrouded
-                                                         Modloader. The manifest is made from
+    Enshrouded-Minimap-Plus-v<version>-esl.zip           esl.mod.json in the root, for ESL Loader.
+                                                         The manifest is made from
                                                          packaging\esl.mod.template.json, the
                                                          version and the hashes of all files.
 
@@ -104,10 +104,10 @@ $files["mods/minimap_mod/src/mod.lua"] = Read-PackageFile "assets\src\mod.lua"
 $files["Enshrouded-Minimap-Plus-LICENSE.txt"] = Read-PackageFile "LICENSE"
 $files["Enshrouded-Minimap-Plus-THIRD-PARTY-NOTICES.md"] = Read-PackageFile "THIRD-PARTY-NOTICES.md"
 $files["Enshrouded-Minimap-Plus-ANLEITUNG.txt"] = Read-PackageFile "packaging\ANLEITUNG-shroudtopia.txt"
-$files["Enshrouded-Minimap-Plus-INSTALL.txt"] = Read-PackageFile "INSTALL.txt"
+$files["Enshrouded-Minimap-Plus-INSTALL.txt"] = Read-PackageFile "packaging\INSTALL-shroudtopia.txt"
 Write-Zip "Enshrouded-Minimap-Plus-v$version-shroudtopia" $files
 
-# Enshrouded Modloader
+# ESL Loader
 $package = [ordered]@{}
 foreach ($entry in $runtime.GetEnumerator()) { $package[$entry.Key] = $entry.Value }
 $package["esl.settings.json"] = Read-PackageFile "packaging\esl.settings.json"
